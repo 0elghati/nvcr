@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.0](https://github.com/0elghati/nvcr/compare/v1.6.0...v1.7.0) (2026-12-18)
+
+
+### Features
+
+* **release:** publish nvcr.fx.v1 and DCVC-UF engine bundles ([#256](https://github.com/0elghati/nvcr/issues/256)) ([cc9fcc1](https://github.com/0elghati/nvcr/commit/cc9fcc158b79978201e36f9ed16cda4ac6cf9f40))
+
+
+### Performance Improvements
+
+* **fx:** tile and thread the nvcr.fx.v1 CPU executor ([#296](https://github.com/0elghati/nvcr/issues/296)) ([1a02b46](https://github.com/0elghati/nvcr/commit/1a02b46b69d782b8ba4f866551895b1f8706c667))
+
 ## [1.6.0](https://github.com/0elghati/nvcr/compare/v1.5.1...v1.6.0) (2026-11-14)
 
 
