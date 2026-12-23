@@ -49,10 +49,14 @@ class InstallerTests(unittest.TestCase):
                 info.size = len(artifact_script)
                 output.addfile(info, io.BytesIO(artifact_script))
 
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            (fixtures / f"{PACKAGE}.sha256").write_text(
-                f"{digest}  {PACKAGE}\n", encoding="utf-8"
-            )
+            content = archive.read_bytes()
+            digest = hashlib.sha256(content).hexdigest()
+            for name in {PACKAGE} | {
+                asset["name"].removesuffix(".sha256")
+                for release in releases or [] for asset in release["assets"]
+            }:
+                (fixtures / name).write_bytes(content)
+                (fixtures / f"{name}.sha256").write_text(f"{digest}  {name}\n", encoding="utf-8")
 
             mock_curl = mock_bin / "curl"
             mock_curl.write_text(
@@ -126,16 +130,16 @@ esac
 
     @staticmethod
     def release(tag: str, packaged: bool, **fields: bool) -> dict:
-        """A release whose package, if any, is the fixture archive."""
+        """A release that has, or lacks, this platform's package."""
         name = f"nvcr-{tag}-{PACKAGE_FAMILY}.tar.gz"
         assets = [
-            {"name": name + suffix, "browser_download_url": f"fixture://{PACKAGE}{suffix}"}
+            {"name": name + suffix, "browser_download_url": f"fixture://{name}{suffix}"}
             for suffix in ("", ".sha256") if packaged
         ]
         return {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets} | fields
 
     def test_latest_skips_releases_without_this_platform(self) -> None:
-        result, _ = self.run_installer(tag="latest", releases=[
+        result, arguments = self.run_installer(tag="latest", releases=[
             self.release("engine-assets", True),
             self.release("v1.9.0", False),
             self.release("v1.10.0", False),
@@ -144,12 +148,16 @@ esac
             self.release("v1.0.6", True),
             self.release("v1.0.7", True),
         ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("install", arguments)
         self.assertIn(f"v1.10.0 has no {PACKAGE_FAMILY} package; using v1.0.7", result.stderr)
         self.assertIn("Installing NVCR v1.0.7", result.stdout)
 
     def test_latest_uses_the_newest_release_when_it_is_complete(self) -> None:
-        result, _ = self.run_installer(tag="latest", releases=[
+        result, arguments = self.run_installer(tag="latest", releases=[
             self.release("v1.0.7", True), self.release("v1.7.0", True)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("install", arguments)
         self.assertNotIn("has no", result.stderr)
         self.assertIn("Installing NVCR v1.7.0", result.stdout)
 
