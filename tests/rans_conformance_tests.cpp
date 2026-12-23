@@ -111,6 +111,53 @@ void golden_test(bool split) {
     expect(codec.finish_decode().has_value(), "upstream rANS stream ends at its initial state");
 }
 
+// Skipped latents take no bits and decode to zero: the stream equals the one
+// for the remaining symbols alone, whatever is left to code.
+void skipped_latents_test(bool split) {
+    constexpr auto skipped = nvcr::dcvcrt::RansCodec::skipped_index;
+    const std::vector<std::vector<std::uint8_t>> cases{
+        {skipped, 0, 1, skipped, skipped, 1, 0, skipped},
+        {0, skipped, skipped, skipped, skipped, skipped, skipped, skipped},
+        std::vector<std::uint8_t>(8, skipped)};
+    constexpr std::array<std::int8_t, 8> values{0, 2, -1, 0, 0, 1, -2, 0};
+    constexpr std::array<std::int8_t, 12> z_values{-1, 0, 1, 2, 0, -1, 1, 3, -2, 0, 1, -1};
+    for (const auto& indexes : cases) {
+        std::vector<std::int8_t> symbols(values.begin(), values.end());
+        std::vector<std::int16_t> all, coded;
+        for (std::size_t index = 0; index < indexes.size(); ++index) {
+            if (indexes[index] == skipped) symbols[index] = 0;
+            all.push_back(static_cast<std::int16_t>(
+                static_cast<std::uint16_t>(symbols[index]) << 8U | indexes[index]));
+            if (indexes[index] != skipped) coded.push_back(all.back());
+        }
+        std::vector<std::vector<std::byte>> streams;
+        nvcr::dcvcrt::RansCodec codec;
+        expect(codec.set_use_two_coders(split).has_value(), "skip test selects the coder mode");
+        auto group = codec.add_cdf(make_cdf());
+        expect(group.has_value(), "skip test installs its CDF");
+        if (!group) return;
+        for (const auto& input : {all, coded}) {
+            codec.reset_encoder();
+            expect(codec.encode_y(input, group.value()).has_value() &&
+                       codec.encode_z(z_values, group.value(), 0, 6).has_value(),
+                   "symbols with skipped latents encode");
+            auto stream = codec.finish_encode();
+            expect(stream.has_value(), "stream with skipped latents finishes");
+            if (!stream) return;
+            streams.push_back(std::move(stream.value()));
+        }
+        expect(streams[0] == streams[1], "skipped latents add nothing to the stream");
+        expect(codec.set_stream(streams[0]).has_value(), "stream with skipped latents is accepted");
+        auto decoded = codec.decode_y(indexes, group.value());
+        expect(decoded.has_value() && std::ranges::equal(decoded.value(), symbols),
+               "skipped latents decode to zero in place");
+        auto decoded_z = codec.decode_z(z_values.size(), group.value(), 0, 6);
+        expect(decoded_z.has_value() && std::ranges::equal(decoded_z.value(), z_values),
+               "symbols after skipped latents decode");
+        expect(codec.finish_decode().has_value(), "stream with skipped latents ends cleanly");
+    }
+}
+
 void wide_cdf_test() {
     std::vector<std::int8_t> symbols(4096);
     std::vector<std::uint8_t> indexes(symbols.size(), 0);
@@ -410,6 +457,8 @@ void index_mismatch_test(bool split) {
 int main() {
     golden_test(false);
     golden_test(true);
+    skipped_latents_test(false);
+    skipped_latents_test(true);
     wide_cdf_test();
     validation_test();
     for (const bool split : {false, true}) {

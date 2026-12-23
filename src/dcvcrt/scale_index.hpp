@@ -147,6 +147,9 @@
 
 namespace nvcr::dcvcrt {
 
+// The index of a latent the encoder skips; tables have 128 rows.
+inline constexpr std::uint8_t skipped_scale_index = 0xFF;
+
 inline constexpr float exact_scale_min = 0.11F;
 inline constexpr float exact_scale_max = 16.0F;
 inline constexpr float exact_scale_thresholds[127] = {NVCR_DCVCRT_SCALE_THRESHOLDS};

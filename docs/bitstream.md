@@ -46,7 +46,13 @@ before backend execution. An I-frame marks a state reset. Timestamps, time bases
 packet side data, and container metadata are not part of `NVAU`.
 
 The TensorRT backend currently encapsulates entropy data in isolated internal
-`NVI1` and `NVP1` payload layouts. They are NVCR implementation formats, not
+`NVI1` and `NVP1` payload layouts, each a magic value, width, height, effective
+QP and flags (`u32` each) before the rANS stream. Bit 0 of the flags selects two
+entropy coders and, in `NVP1`, bit 1 a frame reference. The next bit (`NVI1`
+bit 1, `NVP1` bit 2) says the frame leaves out every latent whose predicted
+scale is at most 0.12; the decoder sets those to zero residuals. Native encoders
+set it, exact-numerics encoders do not, and readers up to 1.7.0 reject it as
+malformed. They are NVCR implementation formats, not
 upstream DCVC-RT frame records. A pinned framing-only bidirectional probe decoded
 structurally but failed reconstruction quality from the first I frame, so v1
 makes no upstream byte or payload-interchangeability promise. `NVAU` versioning

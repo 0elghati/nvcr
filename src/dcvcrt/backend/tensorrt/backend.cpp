@@ -675,7 +675,7 @@ Result<CodecEncodeResult> encode_intra(
             y_device.storage.data, current_scales, current_means, mask.value().storage.data,
             nullptr, symbols_full.value().storage.data, reconstructed.value().storage.data,
             scales_full.value().storage.data,
-            prior_count, 0.0F, stream);
+            prior_count, orchestration.skip_threshold(), stream);
         if (status != cudaSuccess) return cuda_error("cuda_ops::process_with_mask", status);
 
         auto symbols = allocate_device_tensor_scratch("symbols", reduced_shape);
@@ -744,7 +744,7 @@ Result<CodecEncodeResult> encode_intra(
         status = cuda_ops::build_encode_indexes(
             encoded_symbols[stage_index]->storage.data, encoded_scales[stage_index]->storage.data,
             static_cast<std::int16_t*>(index_devices[stage_index].data), reduced_count,
-            0.0F, stream, orchestration.exact_indexes());
+            orchestration.skip_threshold(), stream, orchestration.exact_indexes());
         if (status != cudaSuccess) return cuda_error("cuda_ops::build_encode_indexes", status);
     }
 
@@ -855,6 +855,7 @@ Result<CodecDecodeResult> decode_intra(
     auto parsed = orchestration.parse_payload(payload);
     if (!parsed) return parsed.error();
     const auto info = parsed.value();
+    const float skip_threshold = info.skips_latents ? latent_skip_threshold : 0.0F;
     const auto padded_height = round_up(static_cast<std::int32_t>(info.height), 16);
     const auto padded_width = round_up(static_cast<std::int32_t>(info.width), 16);
     const auto y_height = padded_height / 16;
@@ -945,7 +946,7 @@ Result<CodecDecodeResult> decode_intra(
         if (!indexes_device) return indexes_device.error();
         status = cuda_ops::build_decode_indexes(
             scales.value().storage.data, static_cast<std::uint8_t*>(indexes_device.value().data),
-            reduced_count, 0.0F, stream, orchestration.exact_indexes());
+            reduced_count, skip_threshold, stream, orchestration.exact_indexes());
         if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes I", status);
         const auto stage_slot = static_cast<std::size_t>(stage);
         auto& indexes = image_decode_staging.indexes[stage_slot];
@@ -1219,7 +1220,7 @@ Result<CodecEncodeResult> encode_predicted(
         y_device.storage.data, scales_values, means_values, mask0.value().storage.data,
         nullptr, symbols_full0.value().storage.data, y_hat_device.value().storage.data,
         scales_full0.value().storage.data, prior_count,
-        0.0F, stream);
+        orchestration.skip_threshold(), stream);
     if (status != cudaSuccess) return cuda_error("cuda_ops::process_with_mask", status);
 
     const auto reduced_shape = make_dims(64, y_height, y_width);
@@ -1272,7 +1273,7 @@ Result<CodecEncodeResult> encode_predicted(
         y_device.storage.data, spatial_values, spatial_values + prior_count,
         mask1.value().storage.data, nullptr, symbols_full1.value().storage.data,
         reconstructed1.value().storage.data,
-        scales_full1.value().storage.data, prior_count, 0.0F, stream);
+        scales_full1.value().storage.data, prior_count, orchestration.skip_threshold(), stream);
     if (status != cudaSuccess) return cuda_error("cuda_ops::process_with_mask", status);
     auto symbols1 = allocate_device_tensor_scratch("symbols1", reduced_shape);
     auto scales1 = allocate_device_tensor_scratch("scales1", reduced_shape);
@@ -1296,13 +1297,13 @@ Result<CodecEncodeResult> encode_predicted(
     if (!indexes1_device) return indexes1_device.error();
     status = cuda_ops::build_encode_indexes(
         symbols0.value().storage.data, scales0.value().storage.data,
-        static_cast<std::int16_t*>(indexes0_device.value().data), reduced_count, 0.0F, stream,
-        orchestration.exact_indexes());
+        static_cast<std::int16_t*>(indexes0_device.value().data), reduced_count,
+        orchestration.skip_threshold(), stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_encode_indexes", status);
     status = cuda_ops::build_encode_indexes(
         symbols1.value().storage.data, scales1.value().storage.data,
-        static_cast<std::int16_t*>(indexes1_device.value().data), reduced_count, 0.0F, stream,
-        orchestration.exact_indexes());
+        static_cast<std::int16_t*>(indexes1_device.value().data), reduced_count,
+        orchestration.skip_threshold(), stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_encode_indexes", status);
     auto z_buffer_ready = z_symbols_buffer.ensure(z_count, "z_symbols");
     if (!z_buffer_ready) return z_buffer_ready.error();
@@ -1406,6 +1407,7 @@ Result<CodecDecodeResult> decode_predicted(
     auto parsed = orchestration.parse_payload(payload);
     if (!parsed) return parsed.error();
     const auto info = parsed.value();
+    const float skip_threshold = info.skips_latents ? latent_skip_threshold : 0.0F;
     if (!device_dpb.frame) {
         return Error(ErrorCode::invalid_state, "decoder device DPB is unavailable",
                      std::string(subsystem));
@@ -1497,7 +1499,7 @@ Result<CodecDecodeResult> decode_predicted(
     if (!indexes0_device) return indexes0_device.error();
     status = cuda_ops::build_decode_indexes(
         scales0.value().storage.data, static_cast<std::uint8_t*>(indexes0_device.value().data),
-        reduced_count, 0.0F, stream, orchestration.exact_indexes());
+        reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes0 = decode_staging.indexes[0];
     auto copied = copy_async(
@@ -1567,7 +1569,7 @@ Result<CodecDecodeResult> decode_predicted(
     if (!indexes1_device) return indexes1_device.error();
     status = cuda_ops::build_decode_indexes(
         scales1.value().storage.data, static_cast<std::uint8_t*>(indexes1_device.value().data),
-        reduced_count, 0.0F, stream, orchestration.exact_indexes());
+        reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes1 = decode_staging.indexes[1];
     copied = copy_async(
@@ -1791,6 +1793,7 @@ public:
                 configuration.artifacts.intra_engine_path);
             if (!intra_ready) return intra_ready.error();
             intra_orchestration.set_exact_indexes(normative.value().has_value());
+            intra_orchestration.set_skip_latents(!normative.value().has_value());
             auto stages_ready = intra_orchestration.bind_stages(loaded_stages);
             if (!stages_ready) return stages_ready.error();
 
@@ -1799,6 +1802,7 @@ public:
                 configuration.artifacts.intra_engine_path);
             if (!predicted_ready) return predicted_ready.error();
             predicted_orchestration.set_exact_indexes(normative.value().has_value());
+            predicted_orchestration.set_skip_latents(!normative.value().has_value());
             stages_ready = predicted_orchestration.bind_stages(loaded_stages);
             if (!stages_ready) return stages_ready.error();
 

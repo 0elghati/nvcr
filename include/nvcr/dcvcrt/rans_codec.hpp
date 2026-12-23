@@ -28,6 +28,9 @@ public:
     RansCodec(const RansCodec&) = delete;
     RansCodec& operator=(const RansCodec&) = delete;
 
+    // Marks a latent the encoder leaves out of the stream.
+    static constexpr std::uint8_t skipped_index = 0xFF;
+
     [[nodiscard]] Result<void> set_use_two_coders(bool enabled);
     [[nodiscard]] bool uses_two_coders() const noexcept;
 
@@ -36,6 +39,7 @@ public:
 
     // Each int16 contains the signed symbol in the high byte and the CDF row
     // index in the low byte, exactly as produced by DCVC-RT build_index_enc.
+    // Entries whose index is skipped_index are not coded.
     [[nodiscard]] Result<void> encode_y(
         std::span<const std::int16_t> combined_symbols,
         std::size_t cdf_group);
@@ -48,6 +52,7 @@ public:
     void reset_encoder() noexcept;
 
     [[nodiscard]] Result<void> set_stream(std::span<const std::byte> bitstream);
+    // Returns one symbol per index; skipped_index entries decode to zero.
     [[nodiscard]] Result<std::vector<std::int8_t>> decode_y(
         std::span<const std::uint8_t> indexes,
         std::size_t cdf_group);

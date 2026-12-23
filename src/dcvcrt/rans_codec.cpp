@@ -1,6 +1,7 @@
 #include "nvcr/dcvcrt/rans_codec.hpp"
 
 #include "rans.h"
+#include "scale_index.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -12,6 +13,8 @@
 
 namespace nvcr::dcvcrt {
 namespace {
+
+static_assert(RansCodec::skipped_index == skipped_scale_index);
 
 constexpr std::int32_t cdf_total = 1 << 16;
 // Two-coder streams overlap at most this many identical trailing bytes.
@@ -159,22 +162,25 @@ Result<void> RansCodec::encode_y(
     if (impl_->encoder_finished) {
         return Error(ErrorCode::invalid_state, "reset encoder before reuse", "dcvcrt.rans");
     }
-    for (const auto combined : combined_symbols) {
-        const auto row = static_cast<std::uint16_t>(combined) & 0xffU;
-        if (row >= impl_->cdf_rows[cdf_group]) return invalid("y symbol has invalid CDF index");
-    }
-    if (combined_symbols.empty()) return {};
-    if (impl_->use_two_coders && combined_symbols.size() < 2) {
-        return invalid("two-coder y input must contain at least two symbols");
-    }
     try {
-        const auto half = combined_symbols.size() / 2;
-        impl_->encoder0->encode_y(copy_span(combined_symbols.first(
-            impl_->use_two_coders ? half : combined_symbols.size())),
+        std::vector<std::int16_t> coded(combined_symbols.size());
+        std::size_t count = 0;
+        for (const auto combined : combined_symbols) {
+            const auto row = static_cast<std::uint16_t>(combined) & 0xffU;
+            if (row != skipped_index && row >= impl_->cdf_rows[cdf_group]) {
+                return invalid("y symbol has invalid CDF index");
+            }
+            coded[count] = combined;
+            count += row != skipped_index ? 1U : 0U;
+        }
+        const std::span<const std::int16_t> symbols(coded.data(), count);
+        const auto half = count / 2;
+        impl_->encoder0->encode_y(
+            copy_span(symbols.first(impl_->use_two_coders ? half : count)),
             static_cast<int>(cdf_group));
         if (impl_->use_two_coders) {
             impl_->encoder1->encode_y(
-                copy_span(combined_symbols.subspan(half)), static_cast<int>(cdf_group));
+                copy_span(symbols.subspan(half)), static_cast<int>(cdf_group));
         }
         impl_->encoder_has_symbols = true;
         return {};
@@ -321,21 +327,24 @@ Result<std::vector<std::int8_t>> RansCodec::decode_y(
         return Error(ErrorCode::invalid_state, "set rANS stream before decoding", "dcvcrt.rans");
     }
     if (cdf_group >= impl_->cdf_rows.size()) return invalid("unknown CDF group");
-    for (const auto row : indexes) {
-        if (row >= impl_->cdf_rows[cdf_group]) return invalid("y decode index exceeds CDF rows");
-    }
-    if (indexes.empty()) return std::vector<std::int8_t>{};
-    if (impl_->use_two_coders && indexes.size() < 2) {
-        return invalid("two-coder y indexes must contain at least two entries");
-    }
     try {
-        const auto half = indexes.size() / 2;
+        std::vector<std::uint8_t> coded(indexes.size());
+        std::size_t count = 0;
+        for (const auto row : indexes) {
+            if (row != skipped_index && row >= impl_->cdf_rows[cdf_group]) {
+                return invalid("y decode index exceeds CDF rows");
+            }
+            coded[count] = row;
+            count += row != skipped_index ? 1U : 0U;
+        }
+        const std::span<const std::uint8_t> rows(coded.data(), count);
+        const auto half = count / 2;
         if (impl_->use_two_coders) {
             impl_->decoder1->decode_y(
-                copy_span(indexes.subspan(half)), static_cast<int>(cdf_group));
+                copy_span(rows.subspan(half)), static_cast<int>(cdf_group));
         }
         impl_->decoder0->decode_y(
-            copy_span(indexes.first(impl_->use_two_coders ? half : indexes.size())),
+            copy_span(rows.first(impl_->use_two_coders ? half : count)),
             static_cast<int>(cdf_group));
         const auto result0 = impl_->decoder0->get_decoded_tensor();
         std::vector<std::int8_t> output = std::move(*result0);
@@ -344,6 +353,12 @@ Result<std::vector<std::int8_t>> RansCodec::decode_y(
             output.insert(output.end(), result1->begin(), result1->end());
         }
         if (auto valid = impl_->check_decoders(); !valid) return valid.error();
+        // Spread the coded symbols back over their positions, last one first.
+        output.resize(indexes.size());
+        for (std::size_t index = indexes.size(); count < index;) {
+            --index;
+            output[index] = indexes[index] == skipped_index ? std::int8_t{0} : output[--count];
+        }
         return output;
     } catch (const std::exception& exception) {
         return failure("decoding y", exception);
