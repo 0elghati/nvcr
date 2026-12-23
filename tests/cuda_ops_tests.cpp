@@ -350,6 +350,7 @@ void host_parity_test(cudaStream_t stream) {
     upload(device_means, means, stream);
 
     for (std::int32_t stage = 0; stage < 4; ++stage) {
+        const float threshold = stage % 2 == 0 ? 0.0F : 2.0F;
         std::vector<host::Half> mask(count);
         std::vector<host::Half> symbols(count);
         std::vector<host::Half> reconstructed(count);
@@ -361,13 +362,13 @@ void host_parity_test(cudaStream_t stream) {
         std::vector<std::uint8_t> decode_indexes(count / 4);
         expect(host::make_four_way_mask(mask, host_shape, stage) &&
                    host::process_with_mask(values, scales, means, mask, {}, symbols,
-                                           reconstructed, masked_scales, 0.0F) &&
+                                           reconstructed, masked_scales, threshold) &&
                    host::reduce_channel_quarters(symbols, reduced_symbols, host_shape) &&
                    host::reduce_channel_quarters(masked_scales, reduced_scales, host_shape) &&
                    host::reduce_masked_quarters(scales, mask, decoder_scales, host_shape) &&
                    host::build_encode_indexes(
-                       reduced_symbols, reduced_scales, encode_indexes, 0.0F) &&
-                   host::build_decode_indexes(decoder_scales, decode_indexes, 0.0F),
+                       reduced_symbols, reduced_scales, encode_indexes, threshold) &&
+                   host::build_decode_indexes(decoder_scales, decode_indexes, threshold),
                "host mask pipeline");
 
         DeviceBuffer device_mask(bytes);
@@ -384,7 +385,7 @@ void host_parity_test(cudaStream_t stream) {
         expect_cuda(cuda::process_with_mask(
             device_values.data, device_scales.data, device_means.data, device_mask.data,
             nullptr, device_symbols.data, device_reconstructed.data,
-            device_masked_scales.data, count, 0.0F, stream), "parity process_with_mask");
+            device_masked_scales.data, count, threshold, stream), "parity process_with_mask");
         expect_cuda(cuda::reduce_channel_quarters(
             device_symbols.data, device_reduced_symbols.data, shape, stream),
             "parity reduce symbols");
@@ -396,11 +397,11 @@ void host_parity_test(cudaStream_t stream) {
             "parity reduce masked scales");
         expect_cuda(cuda::build_encode_indexes(
             device_reduced_symbols.data, device_reduced_scales.data,
-            static_cast<std::int16_t*>(device_encode_indexes.data), count / 4, 0.0F, stream),
+            static_cast<std::int16_t*>(device_encode_indexes.data), count / 4, threshold, stream),
             "parity encode indexes");
         expect_cuda(cuda::build_decode_indexes(
             device_decoder_scales.data, static_cast<std::uint8_t*>(device_decode_indexes.data),
-            count / 4, 0.0F, stream), "parity decode indexes");
+            count / 4, threshold, stream), "parity decode indexes");
 
         compare("four_way_mask", download<host::Half>(device_mask, count, stream), mask, true);
         compare("process_with_mask symbols",

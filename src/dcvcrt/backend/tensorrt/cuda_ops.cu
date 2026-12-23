@@ -448,7 +448,7 @@ __global__ void build_encode_indexes_kernel(
     if (index >= count) return;
     const float scale = load_half(scales, index);
     if (force_zero_threshold > 0.0F && scale <= force_zero_threshold) {
-        output[index] = 0;
+        output[index] = skipped_scale_index;
         return;
     }
     const auto symbol = static_cast<std::int16_t>(load_half(symbols, index));
@@ -466,7 +466,7 @@ __global__ void build_decode_indexes_kernel(
     if (index >= count) return;
     const float scale = load_half(scales, index);
     output[index] = force_zero_threshold > 0.0F && scale <= force_zero_threshold
-        ? 0
+        ? skipped_scale_index
         : (exact ? exact_index(scale) : scale_index(scale));
 }
 

@@ -215,6 +215,7 @@ void encoder_decoder_symmetry_test() {
             means[index] = ops::to_half(latent(generator) * 0.25F);
         }
         for (std::int32_t stage = 0; stage < stages; ++stage) {
+            const float threshold = stage % 2 == 0 ? 0.0F : 2.0F;
             std::vector<Half> mask(count), symbols_full(count), reconstructed(count);
             std::vector<Half> masked_scales(count), symbols(reduced), reduced_scales(reduced);
             std::vector<std::int16_t> encode_indexes(reduced);
@@ -223,19 +224,19 @@ void encoder_decoder_symmetry_test() {
             const bool prepared = quarters ?
                 ops::make_four_way_mask(mask, shape, stage) &&
                     ops::process_with_mask(values, scales, means, mask, {}, symbols_full,
-                                           reconstructed, masked_scales, 0.0F) &&
+                                           reconstructed, masked_scales, threshold) &&
                     ops::reduce_channel_quarters(symbols_full, symbols, shape) &&
                     ops::reduce_channel_quarters(masked_scales, reduced_scales, shape) &&
                     ops::reduce_masked_quarters(scales, mask, decoder_scales, shape) :
                 ops::make_two_way_mask(mask, shape, stage) &&
                     ops::process_with_mask(values, scales, means, mask, {}, symbols_full,
-                                           reconstructed, masked_scales, 0.0F) &&
+                                           reconstructed, masked_scales, threshold) &&
                     ops::reduce_channel_halves(symbols_full, symbols, shape) &&
                     ops::reduce_channel_halves(masked_scales, reduced_scales, shape) &&
                     ops::reduce_masked_halves(scales, mask, decoder_scales, shape);
             expect(prepared, "mask processing accepts input");
-            expect(ops::build_encode_indexes(symbols, reduced_scales, encode_indexes, 0.0F) &&
-                       ops::build_decode_indexes(decoder_scales, decode_indexes, 0.0F),
+            expect(ops::build_encode_indexes(symbols, reduced_scales, encode_indexes, threshold) &&
+                       ops::build_decode_indexes(decoder_scales, decode_indexes, threshold),
                    "index building accepts input");
             bool indexes_match = true;
             for (std::size_t index = 0; index < reduced; ++index) {

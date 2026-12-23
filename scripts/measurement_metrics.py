@@ -127,7 +127,7 @@ def access_unit(data: bytes) -> dict:
     pw, ph, pq, pf = p.unpack('<IIII')
     if (pw, ph, pq) != (w, h, qp) or kind not in (0, 1) or (kind == 0) != (magic == b'NVI1'):
         raise ValueError('inconsistent access-unit/codec fields')
-    if not w or not h or w % 2 or h % 2 or pf > (1 if kind == 0 else 3): raise ValueError('invalid codec fields')
+    if not w or not h or w % 2 or h % 2 or pf > (3 if kind == 0 else 7): raise ValueError('invalid codec fields')
     return {'version': version, 'width': w, 'height': h, 'effective_qp': qp,
             'frame_type': 'I' if kind == 0 else 'P', 'two_entropy_coders': bool(pf & 1),
             'use_frame_reference': bool(pf & 2) if kind else True,
