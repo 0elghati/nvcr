@@ -50,7 +50,7 @@ not count as additional production codecs/providers or performance baselines.
 
 | Area | Status | Remaining gate |
 |---|---|---|
-| Runtime and stream contracts | Implemented | Maintain parser, reset, flush, delayed-output, and I/P coverage |
+| Runtime and stream contracts | Implemented. Since 2026-12-23 DCVC-RT writes predicted frames as compact units and the CLI writes `NVCS` version 2, 6 to 7 bytes of framing instead of 92. Files and units from 1.7.0 still decode with identical pictures; 1.7.0 rejects the new ones ([evidence](evidence/compact-framing-rtx4070-20261223.md)) | Maintain parser, reset, flush, delayed-output, and I/P coverage, and decoding of 1.7.0 streams. Open: compact units for DCVC-UF and MLVC |
 | TensorRT provider path | v2 extraction complete through B7 | Maintain the accepted ownership, byte, lifecycle, target, and performance gates; a second provider remains separate |
 | ONNX Runtime provider path | Experimental (C8) | CPU self-conformance and TensorRT regression pass. QNN HTP self-conformance passes on a Galaxy S25 (C9). Open: the CUDA execution provider, QNN measurements, and a stream-level provider identity so a mismatched decoder fails instead of reconstructing wrong frames (a stream change requiring separate approval) |
 | MLVC codec | Experimental (C10) | Upstream-runtime parity passes on x86 ONNX Runtime CPU. Runs on a Galaxy S25 NPU at about 300 fps (640x360); cross-target drift measured. Open: arm64 parity, DCVC-RT burst mode, ONNX Runtime CUDA, the standard MLVC model, NHWC bundles and encoder rate control; see the [MLVC integration](docs/mlvc-integration.md) |

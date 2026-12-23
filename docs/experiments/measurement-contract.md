@@ -178,13 +178,14 @@ as a cross-framework primary comparison.
 
 ## Bytes
 
-`measurement_metrics.nvcr_bytes` walks actual NVCS v1 records, PacketIO v1 metadata
-and payload lengths, NVAU v1 or v2, and NVI1/NVP1 private syntax. It reports:
+`measurement_metrics.nvcr_bytes` walks actual NVCS v1 or v2 records, PacketIO v1
+metadata and payload lengths, NVAU v1, v2 or compact units, and NVI1/NVP1 private
+syntax. It reports:
 
-- entropy bytes and 20-byte per-frame private syntax;
+- entropy bytes and per-frame private syntax (20 bytes, or 1 in a compact unit);
 - NVAU envelope, identifiers, dependencies/section table, and optional side data;
 - outer packet framing separately from variable key/value metadata;
-- sequence header and per-record 64-bit lengths;
+- sequence header and per-record lengths;
 - inclusive access-unit/packet sizes and complete file length.
 
 Only incremental components enter the reconciliation sum. A successful result
@@ -193,7 +194,8 @@ and actual rANS bytes and performs the same reconciliation. Both expose entropy
 BPP and complete-file BPP separately. Extra BPP uses width × height × frame
 count; overhead bytes per AU use the actual AU count; overhead fraction uses
 complete-file bytes; expansion uses entropy bytes. A zero entropy denominator
-is explicitly unavailable. The legacy 58-byte rule holds only for NVAU v1 with
+is explicitly unavailable. The legacy 58-byte rule holds only for streams written
+by 1.7.0 or earlier, or by an encoder without compact units: NVAU v1 with
 a six-byte identifier plus the current 20-byte private syntax; it never includes
 PacketIO or NVCS overhead. The production-writer fixture tests both NVAU versions
 and variable outer metadata/side sections. One-frame files are supported without
