@@ -1,4 +1,5 @@
 #include <nvcr/nvcr.hpp>
+#include "../cli/sequence_file.hpp"
 #include "payload.hpp"
 #include <filesystem>
 #include <fstream>
@@ -38,5 +39,16 @@ int main(int argc, char** argv) {
             if (!out) return 1;
         }
     }
-    return 0;
+    const std::vector<std::byte> entropy{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+    auto intra = nvcr::AccessUnitIO::serialize({"dcvcrt", 64, 64, 21, nvcr::FrameType::intra, true,
+        nvcr::dcvcrt::make_intra_payload(64, 64, 21, false, entropy)});
+    auto predicted = nvcr::AccessUnitIO::serialize_compact({"dcvcrt", 64, 64, 29, nvcr::FrameType::predicted, false,
+        nvcr::dcvcrt::compact_predicted_payload(
+            nvcr::dcvcrt::make_predicted_payload(64, 64, 29, false, true, entropy))});
+    std::ofstream out(std::filesystem::path(argv[1]) / "compact.nvcr", std::ios::binary);
+    nvcr::cli::SequenceWriter writer(out);
+    if (!intra || !predicted || !writer.write_header() ||
+        !writer.write({intra.value(), nvcr::Timestamp{0}, nvcr::FrameType::intra}) ||
+        !writer.write({predicted.value(), nvcr::Timestamp{40'000}, nvcr::FrameType::predicted})) return 1;
+    return out.flush() ? 0 : 1;
 }

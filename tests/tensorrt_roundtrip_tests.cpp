@@ -261,8 +261,12 @@ int main(int argc, char* argv[]) {
             std::cerr << "two-GOP encode produced the wrong frame type\n";
             return 1;
         }
-        auto access_unit = nvcr::AccessUnitIO::deserialize(next_packet.value().data());
-        if (!access_unit || access_unit.value().model_id != "dcvcrt") {
+        // An intra packet is a full access unit; a predicted one inherits from it.
+        const auto unit = next_packet.value().data();
+        auto access_unit = nvcr::AccessUnitIO::deserialize(unit);
+        const bool intra = expected_type == nvcr::FrameType::intra;
+        if (nvcr::AccessUnitIO::is_compact(unit) == intra || access_unit.has_value() != intra ||
+            (intra && access_unit.value().model_id != "dcvcrt")) {
             std::cerr << "runtime packet did not contain the expected access unit\n";
             return 1;
         }

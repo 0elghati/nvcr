@@ -119,4 +119,21 @@ Result<PredictedPayload> parse_predicted_payload(std::span<const std::byte> payl
                             payload.subspan(offset)};
 }
 
+std::vector<std::byte> compact_predicted_payload(std::span<const std::byte> payload) {
+    // The flags fit the first byte of their little-endian u32, the last header field.
+    std::vector<std::byte> output;
+    output.reserve(payload.size() - 19);
+    output.push_back(payload[16]);
+    output.insert(output.end(), payload.begin() + 20, payload.end());
+    return output;
+}
+
+std::vector<std::byte> expand_predicted_payload(
+    std::uint32_t width, std::uint32_t height, std::uint32_t qp,
+    std::span<const std::byte> compact) {
+    auto output = make_predicted_payload(width, height, qp, false, false, compact.subspan(1));
+    output[16] = compact.front();
+    return output;
+}
+
 }  // namespace nvcr::dcvcrt

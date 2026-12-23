@@ -73,6 +73,12 @@ class MeasurementTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('NVCR_WIRE_FIXTURE'),'production writer fixture supplied by CTest')
     def test_actual_cpp_writers(self):
         subprocess.run([os.environ['NVCR_WIRE_FIXTURE'],str(self.root)],check=True)
+        compact=self.root/'compact.nvcr'; b=metrics.nvcr_bytes(compact)
+        self.assertEqual(sum(b['incremental'].values()),compact.stat().st_size)
+        p=b['frames'][1]
+        self.assertEqual((p['frame_type'],p['effective_qp'],p['width'],p['use_frame_reference'],p['timestamp_us'],p['entropy_bytes']),('P',29,64,True,40000,4))
+        self.assertEqual(sum(p[k] for k in ('codec_syntax_bytes','nvau_envelope_bytes','packet_framing_bytes','sequence_record_length_bytes')),3+4+1)
+        compact.unlink()
         paths=list(self.root.glob('*.nvcr')); self.assertEqual(len(paths),4)
         for path in paths:
             b=metrics.nvcr_bytes(path)

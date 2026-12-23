@@ -1,9 +1,15 @@
 #include "payload.hpp"
+#include "session.hpp"
 
+#include <nvcr/nvcr.hpp>
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -18,9 +24,93 @@ bool bytes_equal(std::span<const std::byte> left, std::span<const std::byte> rig
         std::equal(left.begin(), left.end(), right.begin());
 }
 
+using Payloads = std::vector<std::vector<std::byte>>;
+
+// Records the payloads it encodes and is asked to decode; no codec runs.
+class RecordingBackend final : public nvcr::codec::CodecBackend {
+public:
+    RecordingBackend(Payloads& encoded, Payloads& decoded) : encoded_(encoded), decoded_(decoded) {}
+
+    nvcr::Result<void> initialize(const nvcr::RuntimeConfiguration&) override { return {}; }
+    nvcr::Result<nvcr::codec::CodecEncodeResult> encode(
+        const nvcr::Frame& frame, nvcr::FrameType type,
+        const nvcr::codec::SequenceStateView&) override {
+        const std::vector<std::byte> rans(8 + encoded_.size(), std::byte{0x5A});
+        encoded_.push_back(type == nvcr::FrameType::intra
+            ? nvcr::dcvcrt::make_intra_payload(frame.width(), frame.height(), 32, true, rans)
+            : nvcr::dcvcrt::make_predicted_payload(
+                  frame.width(), frame.height(), 40, true, encoded_.size() == 1, rans));
+        return nvcr::codec::CodecEncodeResult{
+            encoded_.back(), frame, {}, type == nvcr::FrameType::intra ? 32U : 40U};
+    }
+    nvcr::Result<nvcr::codec::CodecDecodeResult> decode(
+        std::span<const std::byte> payload, nvcr::FrameType type, nvcr::Timestamp timestamp,
+        const nvcr::codec::SequenceStateView&) override {
+        decoded_.emplace_back(payload.begin(), payload.end());
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        if (type == nvcr::FrameType::intra) {
+            auto info = nvcr::dcvcrt::parse_intra_payload(payload);
+            if (!info) return info.error();
+            width = info.value().width, height = info.value().height;
+        } else {
+            auto info = nvcr::dcvcrt::parse_predicted_payload(payload);
+            if (!info) return info.error();
+            width = info.value().width, height = info.value().height;
+        }
+        auto frame = nvcr::Frame::create(width, height, nvcr::PixelFormat::yuv420p8, timestamp);
+        if (!frame) return frame.error();
+        return nvcr::codec::CodecDecodeResult{std::move(frame.value()), {}};
+    }
+    nvcr::Result<void> flush() override { return {}; }
+    void reset() noexcept override {}
+
+private:
+    Payloads& encoded_;
+    Payloads& decoded_;
+};
+
+// The session writes predicted units in compact form and hands the backend the
+// payload it produced; a unit whose size differs from its sequence stays full.
+int session_framing_test() {
+    Payloads encoded;
+    Payloads decoded;
+    auto sessions = nvcr::dcvcrt::make_sessions(
+        nvcr::RuntimeConfiguration{}, std::make_unique<RecordingBackend>(encoded, decoded));
+    if (!sessions) return fail("sessions were not created");
+    auto& encoder = *sessions.value().encoder;
+    auto& decoder = *sessions.value().decoder;
+    std::vector<nvcr::Packet> packets;
+    for (const std::uint32_t height : {144U, 144U, 144U, 142U}) {
+        auto frame = nvcr::Frame::create(176, height, nvcr::PixelFormat::yuv420p8);
+        if (!frame || !encoder.send_frame(frame.value())) return fail("frame was not encoded");
+        auto packet = encoder.receive_access_unit();
+        if (!packet) return fail("no access unit was produced");
+        packets.push_back(std::move(packet.value()));
+    }
+    for (std::size_t index = 0; index < packets.size(); ++index) {
+        const bool compact = nvcr::AccessUnitIO::is_compact(packets[index].data());
+        if (compact != (index == 1 || index == 2)) return fail("wrong access-unit form");
+        // Marker, QP and flags replace the 20-byte payload header.
+        if (compact && packets[index].size() != encoded[index].size() - 20 + 3) {
+            return fail("compact access unit has unexpected overhead");
+        }
+        if (!decoder.send_access_unit(packets[index]) || !decoder.receive_frame()) {
+            return fail("access unit was not decoded");
+        }
+    }
+    if (decoded != encoded) return fail("backend payloads did not survive the access units");
+    if (!decoder.reset() || decoder.send_access_unit(packets[1])) {
+        return fail("compact access unit was accepted without its sequence");
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (session_framing_test() != 0) return 1;
+
     const std::vector<std::byte> rans{
         std::byte{0x10}, std::byte{0x20}, std::byte{0x30}, std::byte{0x40}};
 

@@ -1,3 +1,5 @@
+#include "../cli/sequence_file.hpp"
+
 #include <nvcr/nvcr.hpp>
 
 #include <algorithm>
@@ -6,6 +8,8 @@
 #include <iostream>
 #include <random>
 #include <span>
+#include <sstream>
+#include <string>
 #include <vector>
 
 int main() {
@@ -31,6 +35,16 @@ int main() {
         }
         static_cast<void>(nvcr::PacketIO::deserialize(input, parser_limit));
         static_cast<void>(nvcr::AccessUnitIO::deserialize(input, parser_limit));
+        const nvcr::AccessUnit sequence{
+            "dcvcrt", 176, 144, 32, nvcr::FrameType::intra, true, {std::byte{1}}};
+        if (!input.empty()) input.front() = nvcr::AccessUnitIO::compact_marker;
+        static_cast<void>(nvcr::AccessUnitIO::deserialize_compact(input, sequence, parser_limit));
+        std::istringstream file(
+            std::string(iteration % 2U == 0U ? "NVCS\1\0\0\0" : "NVCS\2\0\0\0", 8) +
+            std::string(reinterpret_cast<const char*>(input.data()), input.size()));
+        nvcr::cli::SequenceReader reader(file);
+        static_cast<void>(reader.read_header());
+        for (auto packet = reader.read(); packet && packet.value(); packet = reader.read()) {}
     }
 
     nvcr::Packet packet(

@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
 """Writes truncated and corrupted variants of a DCVC-UF .nvcr file (C13).
 
-Variants keep NVCR's framing consistent where the point is to reach the UF
-entropy decoder (record, packet and NVAU v1 lengths are rewritten), and break
-it where the point is the container parser. Each variant is listed in
-variants.json with what was changed; decode them with the sanitizer build of
-nvcr_dcvcuf_entropy_trace or the CLI.
+Variants are written as NVCS v1, whatever version was read. They keep NVCR's
+framing consistent where the point is to reach the UF entropy decoder (record,
+packet and NVAU v1 lengths are rewritten), and break it where the point is the
+container parser. Each variant is listed in variants.json with what was
+changed; decode them with the sanitizer build of nvcr_dcvcuf_entropy_trace or
+the CLI.
 """
 
 import argparse
 import json
 import random
 import struct
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from measurement_metrics import sequence_packets  # noqa: E402
 
 HEADER = b"NVCS\x01\x00\x00\x00"
 
 
 def split_records(data):
-    if data[:8] != HEADER:
-        raise ValueError("unsupported NVCR sequence header")
-    position, records = 8, []
-    while position < len(data):
-        (length,) = struct.unpack_from("<Q", data, position)
-        records.append(bytearray(data[position + 8:position + 8 + length]))
-        position += 8 + length
-    return records
+    """Every packet as an NVCR v1 record."""
+    return [bytearray(b"NVCR" + struct.pack("<HBBQHQ", 1, p["kind"], 0, p["timestamp"], 0,
+                                            len(p["access_unit"])) + p["access_unit"])
+            for p in sequence_packets(data)]
 
 
 def join(records):
@@ -73,8 +74,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=216)
     args = parser.parse_args()
-    data = args.stream.read_bytes()
-    records = split_records(data)
+    records = split_records(args.stream.read_bytes())
+    data = join(records)
     rng = random.Random(args.seed)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     variants = []

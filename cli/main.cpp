@@ -9,6 +9,7 @@
 #include <cuda_runtime_api.h>
 #endif
 
+#include "sequence_file.hpp"
 #include "session_driver.hpp"
 
 #include <algorithm>
@@ -36,9 +37,6 @@
 namespace {
 namespace fs = std::filesystem;
 
-constexpr char sequence_magic[] = {'N', 'V', 'C', 'S'};
-constexpr std::uint16_t sequence_version = 1;
-constexpr std::size_t maximum_record_bytes = 65U * 1024U * 1024U;
 
 enum class Command {
     encode,
@@ -657,65 +655,6 @@ struct QualityAccumulator final {
     }
 };
 
-bool write_u16(std::ostream& output, std::uint16_t value) {
-    const char bytes[] = {
-        static_cast<char>(value & 0xffU), static_cast<char>((value >> 8U) & 0xffU)};
-    output.write(bytes, sizeof(bytes));
-    return static_cast<bool>(output);
-}
-
-bool write_u64(std::ostream& output, std::uint64_t value) {
-    char bytes[8]{};
-    for (unsigned index = 0; index < 8U; ++index) {
-        bytes[index] = static_cast<char>((value >> (index * 8U)) & 0xffU);
-    }
-    output.write(bytes, sizeof(bytes));
-    return static_cast<bool>(output);
-}
-
-bool write_sequence_header(std::ostream& output) {
-    output.write(sequence_magic, sizeof(sequence_magic));
-    return write_u16(output, sequence_version) && write_u16(output, 0);
-}
-
-bool read_sequence_header(std::istream& input) {
-    char magic[sizeof(sequence_magic)]{};
-    input.read(magic, sizeof(magic));
-    char fields[4]{};
-    input.read(fields, sizeof(fields));
-    if (!input) return false;
-    if (!std::equal(std::begin(magic), std::end(magic), std::begin(sequence_magic))) return false;
-    const auto version = static_cast<std::uint16_t>(static_cast<unsigned char>(fields[0])) |
-        (static_cast<std::uint16_t>(static_cast<unsigned char>(fields[1])) << 8U);
-    const auto flags = static_cast<std::uint16_t>(static_cast<unsigned char>(fields[2])) |
-        (static_cast<std::uint16_t>(static_cast<unsigned char>(fields[3])) << 8U);
-    return version == sequence_version && flags == 0;
-}
-
-enum class RecordRead { record, end, error };
-
-RecordRead read_record(std::istream& input, std::vector<std::byte>& bytes) {
-    const int first = input.get();
-    if (first == std::char_traits<char>::eof()) {
-        return input.eof() ? RecordRead::end : RecordRead::error;
-    }
-    std::uint64_t size = static_cast<unsigned char>(first);
-    char rest[7]{};
-    input.read(rest, sizeof(rest));
-    if (!input) return RecordRead::error;
-    for (unsigned index = 1; index < 8U; ++index) {
-        size |= static_cast<std::uint64_t>(static_cast<unsigned char>(rest[index - 1])) <<
-            (index * 8U);
-    }
-    if (size == 0 || size > maximum_record_bytes ||
-        size > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
-        return RecordRead::error;
-    }
-    bytes.resize(static_cast<std::size_t>(size));
-    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    return input ? RecordRead::record : RecordRead::error;
-}
-
 // Generic CLI options apply on top of the selected codec's own defaults.
 void apply_common_options(const Options& options, nvcr::RuntimeConfiguration& configuration) {
     if (!options.provider_id.empty()) configuration.provider.id = options.provider_id;
@@ -869,8 +808,8 @@ bool warm_encoder(const Options& options, nvcr::Runtime& runtime, std::ifstream&
     return static_cast<bool>(input);
 }
 
-bool warm_decoder(const Options& options, nvcr::Runtime& runtime, std::ifstream& input,
-                  std::vector<std::byte>& wire) {
+bool warm_decoder(const Options& options, nvcr::Runtime& runtime,
+                  nvcr::cli::SequenceReader& reader, std::optional<nvcr::Packet>& packet) {
     if (options.warmup_frames == 0) return true;
     // Count decoded frames, not access units: one grouped access unit may
     // carry several frames.
@@ -880,20 +819,24 @@ bool warm_decoder(const Options& options, nvcr::Runtime& runtime, std::ifstream&
         ++warmed;
         return {};
     };
+    auto next_packet = [&] {
+        auto next = reader.read();
+        if (!next || !next.value()) return false;
+        packet = std::move(next.value());
+        return true;
+    };
     constexpr auto unlimited = std::numeric_limits<std::size_t>::max();
     for (bool first = true; warmed < options.warmup_frames; first = false) {
-        if (!first && read_record(input, wire) != RecordRead::record) return false;
-        auto packet = nvcr::PacketIO::deserialize(wire);
-        if (!packet || !nvcr::cli::send_access_unit_and_drain(
-                           runtime, packet.value(), discard, unlimited, ignored))
+        if (!first && !next_packet()) return false;
+        if (!nvcr::cli::send_access_unit_and_drain(
+                runtime, *packet, discard, unlimited, ignored))
             return false;
     }
     if (!nvcr::cli::flush_and_drain_decoder(runtime, discard, unlimited, ignored) ||
         !runtime.reset() || !measurement_sync(options))
         return false;
-    input.clear();
-    input.seekg(8);  // NVCS v1 sequence header; decode starts again at frame zero.
-    return read_record(input, wire) == RecordRead::record;
+    reader.rewind();  // decode starts again at frame zero
+    return next_packet();
 }
 
 int encode(const Options& options) {
@@ -924,7 +867,8 @@ int encode(const Options& options) {
         return 1;
     }
     std::ofstream output(options.output, std::ios::binary | std::ios::trunc);
-    if (!output || !write_sequence_header(output)) {
+    nvcr::cli::SequenceWriter writer(output);
+    if (!output || !writer.write_header()) {
         std::cerr << "nvcr: cannot create output: " << options.output << '\n';
         return 1;
     }
@@ -936,20 +880,8 @@ int encode(const Options& options) {
     std::chrono::nanoseconds codec_time{};
     std::optional<std::chrono::nanoseconds> first_output_time;
     auto emit_packet = [&](nvcr::Packet&& packet) -> nvcr::Result<void> {
-        auto wire = nvcr::PacketIO::serialize(packet);
-        if (!wire) return wire.error();
-        if (!write_u64(output, wire.value().size())) {
-            return nvcr::Error(
-                nvcr::ErrorCode::io_error, "failed writing packet length", "cli");
-        }
-        output.write(reinterpret_cast<const char*>(wire.value().data()),
-                     static_cast<std::streamsize>(wire.value().size()));
-        if (!output) {
-            return nvcr::Error(
-                nvcr::ErrorCode::io_error,
-                "failed writing access unit " + std::to_string(access_unit_index),
-                "cli");
-        }
+        auto written = writer.write(packet);
+        if (!written) return written.error();
         payload_bytes += packet.size();
         ++access_unit_index;
         return {};
@@ -1035,27 +967,24 @@ int decode(const Options& options) {
         std::cerr << "nvcr: cannot open input: " << options.input << '\n';
         return 1;
     }
-    if (!read_sequence_header(input)) {
+    nvcr::cli::SequenceReader reader(input);
+    if (!reader.read_header()) {
         std::cerr << "nvcr: invalid or unsupported NVCR sequence header\n";
         return 1;
     }
 
-    std::vector<std::byte> wire;
-    const auto first_status = read_record(input, wire);
-    if (first_status != RecordRead::record) {
+    auto first_read = reader.read();
+    if (!first_read || !first_read.value()) {
         std::cerr << "nvcr: NVCR sequence contains no complete packet records\n";
+        if (!first_read) std::cerr << "nvcr: " << first_read.error().describe() << '\n';
         return 1;
     }
-    auto first_packet = nvcr::PacketIO::deserialize(wire);
-    if (!first_packet) {
-        std::cerr << "nvcr: " << first_packet.error().describe() << '\n';
-        return 1;
-    }
+    std::optional<nvcr::Packet> packet = std::move(first_read.value());
     std::uint32_t encoded_width = 0;
     std::uint32_t encoded_height = 0;
     Options decode_options = options;
-    if (nvcr::AccessUnitIO::has_magic(first_packet.value().data())) {
-        auto access_unit = nvcr::AccessUnitIO::deserialize(first_packet.value().data());
+    if (nvcr::AccessUnitIO::has_magic(packet->data())) {
+        auto access_unit = nvcr::AccessUnitIO::deserialize(packet->data());
         if (!access_unit) {
             std::cerr << "nvcr: " << access_unit.error().describe() << '\n';
             return 1;
@@ -1087,7 +1016,7 @@ int decode(const Options& options) {
         std::cerr << "nvcr: " << runtime.error().describe() << '\n';
         return 1;
     }
-    if (!warm_decoder(options, runtime.value(), input, wire)) {
+    if (!warm_decoder(options, runtime.value(), reader, packet)) {
         std::cerr << "nvcr: decoder warm-up/reset failed\n";
         return 1;
     }
@@ -1176,30 +1105,24 @@ int decode(const Options& options) {
     bool have_record = true;
     while (options.frames == 0 || frame_index < options.frames) {
         if (!have_record) {
-            const auto status = read_record(input, wire);
-            if (status == RecordRead::end) {
-                break;
-            }
-            if (status == RecordRead::error) {
+            auto next = reader.read();
+            if (!next) {
                 std::cerr << "nvcr: malformed or truncated packet record "
-                          << access_unit_index << '\n';
+                          << access_unit_index << ": " << next.error().describe() << '\n';
                 return 1;
             }
+            if (!next.value()) break;
+            packet = std::move(next.value());
         }
         have_record = false;
         if (!measurement_sync(options)) return 1;
-        auto packet = nvcr::PacketIO::deserialize(wire);
-        if (!packet) {
-            std::cerr << "nvcr: " << packet.error().describe() << '\n';
-            return 1;
-        }
         const auto previous_time = codec_time;
         const auto previous_frame_index = frame_index;
         const auto output_limit = options.frames == 0
             ? std::numeric_limits<std::size_t>::max()
             : options.frames - frame_index;
         auto drained = nvcr::cli::send_access_unit_and_drain(
-            runtime.value(), packet.value(), emit_frame, output_limit, codec_time);
+            runtime.value(), *packet, emit_frame, output_limit, codec_time);
         if (!drained) {
             std::cerr << "nvcr: " << drained.error().describe() << '\n';
             return 1;
