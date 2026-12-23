@@ -1,8 +1,3 @@
-#include <nvcr/dcvcrt/adapter.hpp>
-#ifdef NVCR_CLI_HAS_DCVC_UF
-#include <nvcr/dcvcuf/backend.hpp>
-#endif
-#include <nvcr/mlvc/codec.hpp>
 #include <nvcr/bitstream/numerics_identity.hpp>
 #include <nvcr/nvcr.hpp>
 #ifdef NVCR_MEASUREMENT_CUDA
@@ -155,87 +150,13 @@ bool parse_fps(std::string_view text, std::int64_t& period_us) {
     return period_us > 0;
 }
 
-fs::path default_engine_root() {
-    if (const char* engine_root = std::getenv("NVCR_ENGINE_ROOT")) {
-        if (*engine_root != '\0') return fs::path(engine_root);
-    }
-    if (const char* xdg_data_home = std::getenv("XDG_DATA_HOME")) {
-        if (*xdg_data_home != '\0') return fs::path(xdg_data_home) / "nvcr" / "engines";
-    }
-    if (const char* home = std::getenv("HOME")) {
-        if (*home != '\0') return fs::path(home) / ".local" / "share" / "nvcr" / "engines";
-    }
-    return fs::path("engines");
-}
-
 std::string normalize_backend(std::string backend) {
     if (backend == "dcvc_rt" || backend == "dcvc-rt") return "dcvcrt";
     return backend;
 }
 
-std::string engine_profile_for_dimensions(std::uint32_t width, std::uint32_t height) {
-    if (width == 640U && height == 360U) return "360p";
-    if (width == 960U && height == 540U) return "540p";
-    if (width <= 176U && height <= 144U) return "qcif";
-    if (width <= 352U && height <= 288U) return "cif";
-    if (width <= 1280U && height <= 720U) return "720p";
-    if (width <= 1920U && height <= 1080U) return "1080p";
-    return {};
-}
-
-bool engine_bundle_exists(const fs::path& path) {
-    std::error_code error;
-    return fs::is_regular_file(path / "engine_manifest.json", error);
-}
-
-fs::path engine_profile_dir(
-    const fs::path& root, std::string_view backend, std::string_view profile) {
-    constexpr std::string_view precision_suffix = "-fp16";
-    std::string optimization_point(profile);
-    if (optimization_point.ends_with(precision_suffix)) {
-        optimization_point.resize(optimization_point.size() - precision_suffix.size());
-    }
-    const auto installed = root / "profiles" / backend / optimization_point;
-    if (engine_bundle_exists(installed)) return installed;
-
-    const auto legacy_installed =
-        root / "profiles" / backend / (optimization_point + std::string(precision_suffix));
-    if (engine_bundle_exists(legacy_installed)) return legacy_installed;
-
-    const auto build_tree = root / (std::string(backend) + "-" + optimization_point);
-    if (engine_bundle_exists(build_tree)) return build_tree;
-
-    return installed;
-}
-
-fs::path resolve_engine_dir(
-    const Options& options, std::uint32_t width, std::uint32_t height) {
-    if (!options.engine_dir.empty()) return options.engine_dir;
-    if (const char* engine_dir = std::getenv("NVCR_ENGINE_DIR")) {
-        if (*engine_dir != '\0') return fs::path(engine_dir);
-    }
-
-    const auto root = default_engine_root();
-    const std::string backend = options.backend == "default" ? "dcvcrt" : options.backend;
-    const std::string profile = options.engine_profile.empty()
-        ? engine_profile_for_dimensions(width, height)
-        : options.engine_profile;
-    if (profile.empty()) return {};
-    return engine_profile_dir(root, backend, profile);
-}
-
-void bootstrap_registry() {
-    nvcr::dcvcrt::register_codec();
-    nvcr::mlvc::register_codec();
-    nvcr::dcvcrt::register_execution_providers();
-#ifdef NVCR_CLI_HAS_DCVC_UF
-    nvcr::dcvcuf::register_codec();
-    nvcr::dcvcuf::register_execution_provider();
-#endif
-}
-
 int codec_list_command() {
-    bootstrap_registry();
+    nvcr::register_builtin_components();
     const auto codecs = nvcr::runtime::Registry::instance().codecs();
     if (codecs.empty()) {
         std::cout << "No codecs registered\n";
@@ -250,7 +171,7 @@ int codec_list_command() {
 }
 
 int codec_describe_command(std::string_view codec_id) {
-    bootstrap_registry();
+    nvcr::register_builtin_components();
     const auto entry = nvcr::runtime::Registry::instance().find_codec(codec_id);
     if (!entry) {
         std::cerr << "nvcr: unknown codec: " << codec_id << '\n';
@@ -273,7 +194,7 @@ int codec_describe_command(std::string_view codec_id) {
 }
 
 int provider_list_command() {
-    bootstrap_registry();
+    nvcr::register_builtin_components();
     const auto providers = nvcr::runtime::Registry::instance().providers();
     if (providers.empty()) {
         std::cout << "No providers registered\n";
@@ -289,7 +210,7 @@ int provider_list_command() {
 }
 
 int provider_describe_command(std::string_view provider_id) {
-    bootstrap_registry();
+    nvcr::register_builtin_components();
     const auto entry = nvcr::runtime::Registry::instance().find_provider(provider_id);
     if (!entry) {
         std::cerr << "nvcr: unknown provider: " << provider_id << '\n';
@@ -309,7 +230,7 @@ int provider_describe_command(std::string_view provider_id) {
 }
 
 int compatibility_check_command(std::string_view codec_id, std::string_view provider_id) {
-    bootstrap_registry();
+    nvcr::register_builtin_components();
     const bool ok =
         nvcr::runtime::Registry::instance().compatible(codec_id, provider_id);
     if (ok) {
@@ -657,10 +578,9 @@ struct QualityAccumulator final {
 
 // Generic CLI options apply on top of the selected codec's own defaults.
 void apply_common_options(const Options& options, nvcr::RuntimeConfiguration& configuration) {
-    if (!options.provider_id.empty()) configuration.provider.id = options.provider_id;
     configuration.provider.device_id = options.device_id;
     configuration.codec.intra_qp = options.qp;
-    configuration.codec.gop_size = options.gop_size;
+    if (options.gop_size_set) configuration.codec.gop_size = options.gop_size;
     configuration.provider.enable_profiling = options.profile;
     if (!options.numerics_profile.empty()) configuration.codec.numerics_profile = options.numerics_profile;
     configuration.runtime.log_level =
@@ -669,71 +589,17 @@ void apply_common_options(const Options& options, nvcr::RuntimeConfiguration& co
 
 nvcr::Result<nvcr::Runtime> create_runtime(
     const Options& options, std::uint32_t width, std::uint32_t height) {
-    bootstrap_registry();
-    if (!nvcr::runtime::Registry::instance().find_codec(options.codec_id)) {
-        return nvcr::Error(
-            nvcr::ErrorCode::dependency_unavailable,
-            "codec " + options.codec_id +
-                " is not registered in this NVCR build; see: nvcr codec list",
-            "cli");
-    }
-#ifdef NVCR_CLI_HAS_DCVC_UF
-    // Opt-in codec modules own their artifact, provider, and model identities.
-    if (options.codec_id == nvcr::dcvcuf::codec_descriptor().id) {
-        auto configuration = nvcr::dcvcuf::runtime_configuration(options.engine_dir);
-        if (!configuration) return configuration.error();
-        apply_common_options(options, configuration.value());
-        return nvcr::Runtime::create(configuration.value());
-    }
-#endif
-
-    // MLVC bundles hold every canvas size; there is no installed profile tree.
-    const bool mlvc = options.codec_id == nvcr::mlvc::codec_descriptor().id;
-    if (mlvc && options.engine_dir.empty() && std::getenv("NVCR_ENGINE_DIR") == nullptr) {
-        return nvcr::Error(
-            nvcr::ErrorCode::invalid_argument,
-            "MLVC needs --engine-dir pointing at an MLVC ONNX bundle (bundle_manifest.json)",
-            "cli");
-    }
-    const auto engine_dir = resolve_engine_dir(options, width, height);
-    if (engine_dir.empty()) {
-        return nvcr::Error(
-            nvcr::ErrorCode::invalid_argument,
-            "no automatic TensorRT engine profile covers " + std::to_string(width) + "x" +
-                std::to_string(height) +
-                "; use --engine-profile or --engine-dir for a custom bundle",
-            "cli");
-    }
-    // Only TensorRT bundles carry engine_manifest.json; other providers report
-    // their own missing stage artifacts.
-    // MLVC defaults to the validated ONNX Runtime CPU provider.
-    const std::string provider_id =
-        !options.provider_id.empty() ? options.provider_id : (mlvc ? "onnxruntime-cpu" : "");
-    const bool tensorrt = provider_id.empty() || provider_id == "tensorrt";
-    if (tensorrt && !engine_bundle_exists(engine_dir)) {
-        const std::string profile = options.engine_profile.empty()
-            ? engine_profile_for_dimensions(width, height)
-            : options.engine_profile;
-        return nvcr::Error(
-            nvcr::ErrorCode::dependency_unavailable,
-            "no installed TensorRT engine bundle for profile " + profile +
-                "; run: nvcr-artifacts install --profile " + profile,
-            "cli");
-    }
+    nvcr::register_builtin_components();
+    auto configuration = nvcr::configuration_for(
+        {options.codec_id, options.provider_id, options.engine_dir, options.engine_profile,
+         options.backend, width, height});
+    if (!configuration) return configuration.error();
     if (options.verbose) {
-        std::cout << "Using engine bundle: " << engine_dir << '\n';
+        std::cout << "Using engine bundle: "
+                  << configuration.value().artifacts.intra_engine_path << '\n';
     }
-    nvcr::RuntimeConfiguration configuration;
-    configuration.artifacts.intra_engine_path = engine_dir;
-    configuration.codec.id = options.codec_id;
-    if (!provider_id.empty()) configuration.provider.id = provider_id;
-    apply_common_options(options, configuration);
-    if (mlvc && !options.gop_size_set) {
-        configuration.codec.gop_size = nvcr::mlvc::use_model_iframe_period;
-    }
-    // MLVC engine bundles name this model profile (scripts/backends/mlvc/build_tensorrt_bundle.py).
-    if (mlvc) configuration.artifacts.model_id = "mlvc";
-    return nvcr::Runtime::create(configuration);
+    apply_common_options(options, configuration.value());
+    return nvcr::Runtime::create(configuration.value());
 }
 
 // Opt-in measurement synchronization does not change production execution policy.

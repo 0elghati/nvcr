@@ -39,15 +39,19 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertNotIn("dcvcuf", arguments.lower())
 
-    def test_cli_holds_no_uf_identity(self):
-        # The CLI may call the opt-in UF module; artifact, provider, and model
-        # identities stay inside that module.
-        content = (ROOT / "cli/main.cpp").read_text(encoding="utf-8")
-        for allowed in ("nvcr::dcvcuf::", "nvcr/dcvcuf/backend.hpp", "NVCR_CLI_HAS_DCVC_UF"):
-            content = content.replace(allowed, "")
-        for term in UF_TERMS:
-            with self.subTest(term=term):
-                self.assertNotIn(term, content.lower())
+    def test_applications_hold_no_uf_identity(self):
+        # The application layer may call the opt-in UF module; artifact, provider,
+        # and model identities stay inside that module.
+        layer = (ROOT / "src/application/open.cpp").read_text(encoding="utf-8")
+        for allowed in ("dcvcuf::", "nvcr/dcvcuf/backend.hpp", "NVCR_HAS_DCVC_UF"):
+            layer = layer.replace(allowed, "")
+        contents = {"src/application/open.cpp": layer}
+        for path in ("cli/main.cpp", "src/capi/nvcr_c.cpp", "include/nvcr/nvcr_c.h"):
+            contents[path] = (ROOT / path).read_text(encoding="utf-8")
+        for path, content in contents.items():
+            for term in UF_TERMS:
+                with self.subTest(path=path, term=term):
+                    self.assertNotIn(term, content.lower())
 
 
 def without_uf_build_block(cmake):

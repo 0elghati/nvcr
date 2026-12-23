@@ -65,8 +65,12 @@ Calls are serialized per runtime because codec state is mutable.
 
 ## Construction and registration
 
-Applications register their built-in codec and provider entries, set
-`RuntimeConfiguration::codec.id` and `provider.id`, then call
+`nvcr/open.hpp` covers the common case: `register_builtin_components()`, then
+`configuration_for(options)`, which finds the engine bundle for a codec and
+picture size as the CLI does, then `Runtime::create(configuration)`.
+
+Applications that need more control register their built-in codec and provider
+entries, set `RuntimeConfiguration::codec.id` and `provider.id`, then call
 `Runtime::create(configuration)`. The runtime resolves the codec adapter and
 provider-session factories through `RuntimeServices` and gives the selected
 provider session to the adapter. The adapter returns complete encoder and
@@ -75,6 +79,45 @@ decoder sessions. Generic runtime code does not name DCVC-RT or TensorRT.
 The registry is static in the current release. Test codec/provider entries are
 linked only for contract coverage. They do not establish additional products
 or CPU neural inference.
+
+## C interface
+
+`nvcr/nvcr_c.h` exposes the same sessions to C and to languages that call C. It
+compiles as C99 and is part of the `nvcr` library.
+
+```c
+#include <nvcr/nvcr_c.h>
+
+nvcr_options options;
+nvcr_context* encoder;
+char error[256];
+
+nvcr_options_init(&options);
+options.width = 1920;
+options.height = 1080;
+if (nvcr_open(&options, &encoder, error, sizeof error) != NVCR_OK) {
+    fprintf(stderr, "%s\n", error);
+    return 1;
+}
+/* For each picture, and once more after nvcr_flush_encoder(encoder): */
+nvcr_send_picture(encoder, &picture);
+while (nvcr_receive_packet(encoder, &packet) == NVCR_OK) {
+    write_packet(packet.data, packet.size, packet.pts, packet.keyframe);
+}
+nvcr_close(encoder);
+```
+
+- Pictures are 8-bit YUV 4:2:0 planes with a stride each; input is copied. Output
+  pointers belong to the context and last until the next receive of the same kind.
+- Timestamps are opaque: whatever goes in with a picture comes out with it.
+- A decoder calls `nvcr_probe` on the first keyframe packet and passes the size and
+  numerics it returns to `nvcr_open`.
+- A packet is one access unit. Containers must keep packet boundaries and order,
+  and start playback at a packet marked `keyframe`.
+- Failures return a negative status; `nvcr_last_error` has the message. C++
+  exceptions do not cross the interface.
+
+`tests/c_api_tests.c` is a complete encoder and decoder.
 
 ## Codec/provider ownership
 
@@ -118,7 +161,11 @@ compatibility, while breaking changes require a major release. Applications
 should be rebuilt when upgrading; cross-release ABI compatibility is not
 guaranteed.
 
-A stable C ABI, FFmpeg integration,
+The C interface changes incompatibly only together with `NVCR_C_API_VERSION`. Its
+functions are additive between releases, but binaries should still be rebuilt when
+upgrading.
+
+FFmpeg integration, a
 hardware-frame ownership contract, native Windows interface, and standard
 container mapping are planned work, not current API guarantees. See
 [Architecture](architecture.md) and [Scope and support](scope-and-support.md).
