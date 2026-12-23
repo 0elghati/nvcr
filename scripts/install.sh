@@ -23,7 +23,8 @@ is selected, every compatible published profile is installed.
 
 Options:
   --repo OWNER/REPO       GitHub repository (default: $repo)
-  --tag TAG               Binary release tag, or "latest" (default: latest)
+  --tag TAG               Binary release tag, or "latest" for the newest
+                          release with a package for this platform (default)
   --backend NAME          Backend to install (default: $backend)
   --profile NAME [...]    Install one or more profiles; may be repeated
   --device-id N           CUDA device used for engine matching (default: 0)
@@ -107,12 +108,35 @@ trap 'rm -rf -- "$download_dir"' EXIT
 api_url="https://api.github.com/repos/$repo/releases"
 
 if [[ "$tag" == latest ]]; then
+    # A release can ship without every platform's package.
     release_json="$download_dir/latest.json"
-    curl -fsSL "$api_url/latest" -o "$release_json"
-    tag="$(python3 - "$release_json" <<'PY_RELEASE_TAG'
+    curl -fsSL "$api_url?per_page=100" -o "$release_json"
+    tag="$(python3 - "$release_json" "$package_family" <<'PY_RELEASE_TAG'
 import json
+import re
 import sys
-print(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])
+
+path, family = sys.argv[1:]
+with open(path, encoding="utf-8") as source:
+    releases = json.load(source)
+versions = {}
+for release in releases:
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release["tag_name"])
+    if match and not release["draft"] and not release["prerelease"]:
+        versions[tuple(map(int, match.groups()))] = release
+newest = max(versions, default=None)
+for version in sorted(versions, reverse=True):
+    release = versions[version]
+    tag = release["tag_name"]
+    if any(asset["name"] == f"nvcr-{tag}-{family}.tar.gz" for asset in release["assets"]):
+        if version != newest:
+            print(f"nvcr-install: {versions[newest]['tag_name']} has no {family} package; "
+                  f"using {tag}, the newest release that has one", file=sys.stderr)
+        with open(path, "w", encoding="utf-8") as output:
+            json.dump(release, output)
+        print(tag)
+        raise SystemExit(0)
+raise SystemExit(f"nvcr-install: no release has a {family} package")
 PY_RELEASE_TAG
 )"
 else

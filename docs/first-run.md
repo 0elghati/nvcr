@@ -281,14 +281,16 @@ printf 'NVCR release: %s\n' "$NVCR_RELEASE"
 curl -fsSLo /tmp/nvcr-install.sh \
   "https://raw.githubusercontent.com/0elghati/nvcr/${NVCR_RELEASE}/scripts/install.sh"
 bash /tmp/nvcr-install.sh \
-  --tag "$NVCR_RELEASE" --profile qcif --run-tests
+  --tag latest --profile qcif --run-tests
 
 export PATH="$HOME/.local/nvcr/bin:$PATH"
 export NVCR_ENGINE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/nvcr/engines"
 ```
 
 The installer selects the AArch64 archive, verifies its published checksum,
-and installs only the QCIF engine. Retain `NVCR_RELEASE` with the result.
+and installs only the QCIF engine. A release can ship without an AArch64
+package; `--tag latest` then installs the newest release that has one and says
+so. Retain the output of `nvcr --version` with the result.
 
 ### Generate and inspect
 
