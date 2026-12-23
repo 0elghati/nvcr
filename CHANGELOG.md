@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.8.0](https://github.com/0elghati/nvcr/compare/v1.7.0...v1.8.0) (2026-12-23)
+
+
+### Features
+
+* **api:** add a C interface to the codec sessions ([#306](https://github.com/0elghati/nvcr/issues/306)) ([6ddeef5](https://github.com/0elghati/nvcr/commit/6ddeef50db059152c41dd068169c9620fffefdb7))
+* **bitstream:** Write compact predicted units and sequence records ([#303](https://github.com/0elghati/nvcr/issues/303)) ([4ef352a](https://github.com/0elghati/nvcr/commit/4ef352aeab1495e338b7eeb9ca22244a975e583e))
+* **dcvcrt:** Leave near-zero-scale latents out of native streams ([#302](https://github.com/0elghati/nvcr/issues/302)) ([6821d53](https://github.com/0elghati/nvcr/commit/6821d53eac626e9c4228b43fdeca4fba92291779))
+* **release:** check bitrate against the reference before a release ([#300](https://github.com/0elghati/nvcr/issues/300)) ([b850087](https://github.com/0elghati/nvcr/commit/b850087b4888c67b46b46bd84e6093b0fe9dd9e3))
+
+
+### Bug Fixes
+
+* **dcvcrt:** Round decoded chroma instead of truncating it ([#301](https://github.com/0elghati/nvcr/issues/301)) ([ecedc0b](https://github.com/0elghati/nvcr/commit/ecedc0b8fcadab5427f6cd38dc82a5de025eb6b7))
+* **installer:** Install the newest release that has this platform's package ([#298](https://github.com/0elghati/nvcr/issues/298)) ([955a3e4](https://github.com/0elghati/nvcr/commit/955a3e41425855b833108a45a9db23e4eb19a84d))
+* **measurement:** upsample the reference's chroma on the device ([#299](https://github.com/0elghati/nvcr/issues/299)) ([c558429](https://github.com/0elghati/nvcr/commit/c55842902df573b9438de9ce1ab4e399bf3e7443))
+
+
+### Performance Improvements
+
+* **dcvcrt:** convert I-frame output on the GPU ([#297](https://github.com/0elghati/nvcr/issues/297)) ([c3a51ab](https://github.com/0elghati/nvcr/commit/c3a51ab2d3b8abda8119e2db09072e44aec238d8))
+
 ## [1.7.0](https://github.com/0elghati/nvcr/compare/v1.6.0...v1.7.0) (2026-12-18)
 
 
