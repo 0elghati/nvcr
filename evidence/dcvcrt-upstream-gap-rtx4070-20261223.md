@@ -90,6 +90,43 @@ retained 1.0.7 campaign gives.
 - MLVC (two models, 640x360) and DCVC-UF (1080p) round-trip in the new file version
   with pictures identical to 1.7.0's.
 
+## Data and reproduction
+
+[The JSON file next to this one](dcvcrt-upstream-gap-rtx4070-20261223.json) has the
+commit of every build, the bytes and PSNR of all 140 rate points, and the median,
+minimum and maximum of every timing. This prints the BD-rate tables from it (needs
+SciPy; run at the repository root):
+
+```python
+import json, sys
+sys.path.insert(0, "scripts")
+from measurement_metrics import bd_rate
+
+data = json.load(open("evidence/dcvcrt-upstream-gap-rtx4070-20261223.json"))
+curves = {}
+for build, sequence, qp, file_bytes, entropy_bytes, *_, psnr in data["rate"]:
+    for kind, size in (("file", file_bytes), ("entropy", entropy_bytes)):
+        curves.setdefault((kind, build, sequence), []).append((size, psnr))
+sequences = list(dict.fromkeys(row[1] for row in data["rate"]))
+for kind in ("file", "entropy"):
+    for build in dict.fromkeys(row[0] for row in data["rate"]):
+        gaps = [bd_rate(curves[kind, "upstream", s], curves[kind, build, s])["bd_rate_percent"]
+                for s in sequences]
+        print(kind, build, *(f"{gap:+.2f}" for gap in gaps), f"mean {sum(gaps) / len(gaps):+.2f}")
+```
+
+Each NVCR point is one encode and one decode with the native 720p or 1080p bundle:
+
+```bash
+nvcr encode -i INPUT.yuv -o OUT.nvcr -s WIDTHxHEIGHT -r 50 --frames 96 --gop-size 96 --qp QP --engine-dir BUNDLE
+nvcr decode -i OUT.nvcr -o OUT.yuv --engine-dir BUNDLE
+```
+
+File and entropy bytes come from `measurement_metrics.nvcr_bytes`. Upstream points run
+`DMCI` and `DMC` as `scripts/measure_python_reference.py` does, with
+`update(0.12)` or `update(None)`, and round every output plane. Timings add
+`--warmup-frames 10 --measurement-json FILE` and pass `--frames` to both commands.
+
 ## Not measured
 
 - The matched campaign of `docs/performance.md`, process throughput, Jetson, and the
