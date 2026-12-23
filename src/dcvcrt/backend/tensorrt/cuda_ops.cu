@@ -186,12 +186,8 @@ __global__ void yuv420p8_to_ycbcr_padded_kernel(
     output[2 * plane + offset] = __float2half_rn(cr);
 }
 
-__device__ std::uint8_t quantize_luma(float value) {
+__device__ std::uint8_t quantize_sample(float value) {
     return static_cast<std::uint8_t>(roundf(fminf(1.0F, fmaxf(0.0F, value)) * 255.0F));
-}
-
-__device__ std::uint8_t quantize_chroma(float value) {
-    return static_cast<std::uint8_t>(fminf(255.0F, fmaxf(0.0F, value * 255.0F)));
 }
 
 __global__ void ycbcr_luma_to_yuv420p8_kernel(
@@ -205,7 +201,7 @@ __global__ void ycbcr_luma_to_yuv420p8_kernel(
     const auto x = static_cast<std::int32_t>(index % static_cast<std::size_t>(visible_width));
     const auto y = static_cast<std::int32_t>(index / static_cast<std::size_t>(visible_width));
     const auto source = static_cast<std::size_t>(y) * input_shape.width + x;
-    output[index] = quantize_luma(load_half(input, source));
+    output[index] = quantize_sample(load_half(input, source));
 }
 
 __global__ void ycbcr_chroma_to_yuv420p8_kernel(
@@ -234,8 +230,8 @@ __global__ void ycbcr_chroma_to_yuv420p8_kernel(
         }
     }
     const auto y_size = static_cast<std::size_t>(visible_width) * visible_height;
-    output[y_size + index] = quantize_chroma(cb_sum * 0.25F);
-    output[y_size + count + index] = quantize_chroma(cr_sum * 0.25F);
+    output[y_size + index] = quantize_sample(cb_sum * 0.25F);
+    output[y_size + count + index] = quantize_sample(cr_sum * 0.25F);
 }
 
 __global__ void make_four_way_mask_kernel(

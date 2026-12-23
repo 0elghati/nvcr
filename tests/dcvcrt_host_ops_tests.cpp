@@ -139,7 +139,7 @@ void ycbcr_to_yuv420_test() {
     constexpr std::int32_t padded_width = 6;
     constexpr std::int32_t padded_height = 4;
     constexpr std::size_t plane = static_cast<std::size_t>(padded_width) * padded_height;
-    std::vector<float> input(3 * plane, 0.875F);
+    std::vector<float> input(3 * plane, 0.873F);
     const float luma[] = {-0.25F, 0.0F, 0.49F / 255.0F, 0.5F / 255.0F,
                           127.49F / 255.0F, 127.5F / 255.0F, 1.0F, 1.25F};
     for (std::int32_t y = 0; y < visible_height; ++y) {
@@ -155,7 +155,7 @@ void ycbcr_to_yuv420_test() {
            "ycbcr_padded_to_yuv420p8 accepts input");
     // Half rounding lifts 127.49/255 to exactly 0.5, and 127.5 rounds away from zero.
     const std::vector<std::uint8_t> expected{0, 0, 0, 0, 128, 128, 255, 255, 223, 223, 223, 223};
-    expect(output == expected, "YCbCr to YUV420P8 rounds luma and truncates chroma");
+    expect(output == expected, "YCbCr to YUV420P8 rounds luma and chroma");
 }
 
 void color_round_trip_test() {
