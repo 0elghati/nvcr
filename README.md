@@ -104,6 +104,18 @@ NVCR has higher mean process throughput in every evaluated condition on both
 platforms. These finite-job measurements compare complete implementations and
 do not isolate the contribution of runtime architecture.
 
+Much of that advantage is startup: at 1080p a job spends about 1.3 s outside
+the codec in NVCR and 3.4 to 3.8 s in Python. Without it, the same RTX 4070
+records (GOP 100, NVCR 1.0.7) give these decode ratios:
+
+| | QCIF | CIF | 360p | 540p | 720p | 1080p |
+|---|---:|---:|---:|---:|---:|---:|
+| NVCR/Python decode, codec interval | 3.06× | 1.73× | 1.39× | 1.26× | 0.97× | 1.04× |
+
+The matching encode ratios are not quoted, because that campaign timed a slow
+CPU chroma conversion in the Python reference; see the
+[measurement contract](docs/experiments/measurement-contract.md#reference-source).
+
 Separate [RTX 3050](results/rtx3050/measurement/summary.md) and
 [RTX 5060](results/rtx5060/measurement/summary.md) runs demonstrate laptop deployment
 from QCIF to 1080p. Both campaigns retain ten-repetition process and codec

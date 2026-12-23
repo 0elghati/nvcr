@@ -131,12 +131,21 @@ The new `measure_python_reference.py` wrapper imports the clean source pinned by
 `configs/models/dcvcrt-cvpr2025.json` at Microsoft DCVC commit
 `1feb52a592a9ff2c4e4ba2e5122e2da49a211466`. Both checkpoint digests must match.
 Models use `eval()`, `half()`, `no_grad()`, the upstream deterministic setup,
-upstream normalization/nearest-neighbour chroma expansion, 16-pixel replication
+upstream normalization/nearest-neighbour chroma expansion (on the device, see
+below), 16-pixel replication
 padding, rANS compress/decompress, and the original output conversion. CPU
 fallback and absence of required extensions fail. Extension paths/hashes and
 Python dependencies are recorded; importing an extension is not proof that it
 works on all tensor shapes. The bounded QCIF smoke currently exposes a custom
 CUDA misaligned-address failure (see validation evidence).
+
+Campaigns up to 2026-09-21 expanded chroma with upstream's `ycbcr420_to_444_np`,
+a `scipy.ndimage.zoom` call on the CPU, inside the encode interval. On the RTX 4070
+host it takes about 27 ms of a 46 ms 1080p frame and 11 ms of a 20 ms 720p frame,
+and pinned `test_video.py` starts its own timer after it.
+Those campaigns' Python encode times, and the encode ratios derived from them,
+include it. The wrapper now expands on the device, as NVCR does, with identical
+encoded streams. Decode times are unaffected.
 
 The historical local path is `/home/oelghati/DCVC-RT/runner/load.py`, which builds
 commands for `test_video_energy.py` with explicit source dimensions, frame count,
