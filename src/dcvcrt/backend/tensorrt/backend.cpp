@@ -319,86 +319,10 @@ Result<DeviceTensor> take_device_tensor(
     return backend_error("TensorRT device output is missing " + std::string(name));
 }
 
-Result<std::vector<HostTensor>> download_tensors(
-    std::span<const DeviceTensor* const> inputs, cudaStream_t stream) {
-    std::vector<HostTensor> outputs;
-    outputs.reserve(inputs.size());
-    for (const auto* input : inputs) {
-        if (input == nullptr) return backend_error("null device tensor download");
-        outputs.push_back(HostTensor{input->name, input->shape,
-                                     std::vector<__half>(element_count(input->shape))});
-        auto copied = copy_async(
-            outputs.back().values.data(), input->storage.data,
-            outputs.back().values.size() * sizeof(__half), cudaMemcpyDeviceToHost, stream,
-            "cudaMemcpyAsync download");
-        if (!copied) return copied.error();
-    }
-    auto synchronized = synchronize_stream(stream, "cudaStreamSynchronize");
-    if (!synchronized) return synchronized.error();
-    return outputs;
-}
-
 __half to_half(float value) { return __float2half_rn(value); }
-float to_float(__half value) { return __half2float(value); }
 
 std::int32_t round_up(std::int32_t value, std::int32_t multiple) {
     return ((value + multiple - 1) / multiple) * multiple;
-}
-
-std::size_t tensor_offset(
-    const HostTensor& tensor, std::int32_t channel, std::int32_t y, std::int32_t x) {
-    return (static_cast<std::size_t>(channel) * tensor.shape.d[2] + y) *
-        tensor.shape.d[3] + x;
-}
-
-Result<Frame> ycbcr_to_yuv420p8(
-    const HostTensor& tensor, std::uint32_t width, std::uint32_t height, Timestamp timestamp) {
-    if ((width & 1U) != 0U || (height & 1U) != 0U) {
-        return Error(
-            ErrorCode::invalid_argument,
-            "YUV420 reconstruction requires even dimensions",
-            std::string(subsystem));
-    }
-
-    const auto y_size = static_cast<std::size_t>(width) * height;
-    const auto uv_width = width / 2U;
-    const auto uv_size = static_cast<std::size_t>(uv_width) * (height / 2U);
-    std::vector<std::byte> bytes(y_size + 2U * uv_size);
-    auto* y_plane = bytes.data();
-    auto* u_plane = bytes.data() + y_size;
-    auto* v_plane = bytes.data() + y_size + uv_size;
-
-    const auto quantize_y = [](float value) {
-        return static_cast<std::byte>(static_cast<unsigned char>(
-            std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F)));
-    };
-    const auto quantize_uv = [](float value) {
-        return static_cast<std::byte>(static_cast<unsigned char>(
-            std::clamp(value * 255.0F, 0.0F, 255.0F)));
-    };
-
-    for (std::uint32_t y = 0; y < height; ++y) {
-        for (std::uint32_t x = 0; x < width; ++x) {
-            y_plane[static_cast<std::size_t>(y) * width + x] =
-                quantize_y(to_float(tensor.values[tensor_offset(tensor, 0, y, x)]));
-        }
-    }
-    for (std::uint32_t y = 0; y < height; y += 2U) {
-        for (std::uint32_t x = 0; x < width; x += 2U) {
-            float u_sum = 0.0F;
-            float v_sum = 0.0F;
-            for (std::uint32_t dy = 0; dy < 2U; ++dy) {
-                for (std::uint32_t dx = 0; dx < 2U; ++dx) {
-                    u_sum += to_float(tensor.values[tensor_offset(tensor, 1, y + dy, x + dx)]);
-                    v_sum += to_float(tensor.values[tensor_offset(tensor, 2, y + dy, x + dx)]);
-                }
-            }
-            const auto chroma = static_cast<std::size_t>(y / 2U) * uv_width + x / 2U;
-            u_plane[chroma] = quantize_uv(u_sum * 0.25F);
-            v_plane[chroma] = quantize_uv(v_sum * 0.25F);
-        }
-    }
-    return Frame::copy_from(width, height, PixelFormat::yuv420p8, bytes, timestamp);
 }
 
 Result<Frame> ycbcr_device_to_yuv420p8(
@@ -473,41 +397,6 @@ HostTensor make_video_quant_tensor(
 }
 
 
-Result<HostTensor> take_tensor(std::vector<HostTensor>& tensors, std::string_view name) {
-    for (auto& tensor : tensors) {
-        if (tensor.name == name) return std::move(tensor);
-    }
-    return backend_error("TensorRT output is missing " + std::string(name));
-}
-
-void append_u32(std::vector<std::byte>& output, std::uint32_t value) {
-    for (std::uint32_t shift = 0; shift < 32; shift += 8) {
-        output.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
-    }
-}
-
-
-std::vector<std::byte> serialize_dpb(
-    const HostTensor& frame, const HostTensor* feature = nullptr) {
-    std::vector<std::byte> output;
-    const auto frame_bytes = frame.values.size() * sizeof(__half);
-    const auto feature_bytes = feature == nullptr ? 0 : feature->values.size() * sizeof(__half);
-    output.reserve(24 + frame_bytes + feature_bytes);
-    output.insert(output.end(), {std::byte{0x4e}, std::byte{0x56},
-                                 std::byte{0x44}, std::byte{0x31}});
-    append_u32(output, static_cast<std::uint32_t>(frame.shape.d[2]));
-    append_u32(output, static_cast<std::uint32_t>(frame.shape.d[3]));
-    append_u32(output, feature == nullptr ? 0U : static_cast<std::uint32_t>(feature->shape.d[2]));
-    append_u32(output, feature == nullptr ? 0U : static_cast<std::uint32_t>(feature->shape.d[3]));
-    const auto* frame_data = reinterpret_cast<const std::byte*>(frame.values.data());
-    output.insert(output.end(), frame_data, frame_data + frame_bytes);
-    if (feature != nullptr) {
-        const auto* feature_data = reinterpret_cast<const std::byte*>(feature->values.data());
-        output.insert(output.end(), feature_data, feature_data + feature_bytes);
-    }
-    return output;
-}
-
 Result<CodecDecodeResult> decode_intra(
     std::span<const std::byte> payload,
     Timestamp timestamp,
@@ -517,6 +406,7 @@ Result<CodecDecodeResult> decode_intra(
     IntraOrchestration& orchestration,
     ImageQuantDeviceCache& image_quant_cache,
     ImageDecodeStaging& image_decode_staging,
+    PinnedHostBuffer<std::byte>& output_frame_buffer,
     cudaStream_t stream);
 
 Result<CodecEncodeResult> encode_intra(
@@ -533,6 +423,7 @@ Result<CodecEncodeResult> encode_intra(
     PinnedHostBuffer<std::int16_t>& image_indexes1_buffer,
     PinnedHostBuffer<std::int16_t>& image_indexes2_buffer,
     PinnedHostBuffer<std::int16_t>& image_indexes3_buffer,
+    PinnedHostBuffer<std::byte>& output_frame_buffer,
     bool verify_reconstruction,
     cudaStream_t stream) {
     if (frame.pixel_format() != PixelFormat::rgb24 &&
@@ -813,13 +704,8 @@ Result<CodecEncodeResult> encode_intra(
     }();
     if (!payload) return payload.error();
 
-    std::array<const DeviceTensor*, 1> tensors{&frame_device};
-    auto downloaded = download_tensors(tensors, stream);
-    if (!downloaded) return downloaded.error();
-    auto reconstructed_result = take_tensor(downloaded.value(), "frame_hat");
-    if (!reconstructed_result) return reconstructed_result.error();
-    auto reconstructed = ycbcr_to_yuv420p8(
-        reconstructed_result.value(), frame.width(), frame.height(), frame.timestamp());
+    auto reconstructed = ycbcr_device_to_yuv420p8(
+        frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
     if (!reconstructed) return reconstructed.error();
 
     frame_device.name = "reference_frame";
@@ -831,7 +717,7 @@ Result<CodecEncodeResult> encode_intra(
     if (verify_reconstruction) {
         auto conformant_reconstruction = decode_intra(
             payload.value(), frame.timestamp(), state, device_dpb, engines,
-            orchestration, image_quant_cache, image_decode_staging, stream);
+            orchestration, image_quant_cache, image_decode_staging, output_frame_buffer, stream);
         if (!conformant_reconstruction) return conformant_reconstruction.error();
         return CodecEncodeResult{
             std::move(payload.value()), std::move(conformant_reconstruction.value().frame),
@@ -851,6 +737,7 @@ Result<CodecDecodeResult> decode_intra(
     IntraOrchestration& orchestration,
     ImageQuantDeviceCache& image_quant_cache,
     ImageDecodeStaging& image_decode_staging,
+    PinnedHostBuffer<std::byte>& output_frame_buffer,
     cudaStream_t stream) {
     auto parsed = orchestration.parse_payload(payload);
     if (!parsed) return parsed.error();
@@ -1037,19 +924,14 @@ Result<CodecDecodeResult> decode_intra(
     auto frame_device_result = take_device_tensor(synthesis_outputs.value(), "frame_hat");
     if (!frame_device_result) return frame_device_result.error();
     auto frame_device = std::move(frame_device_result.value());
-    std::array<const DeviceTensor*, 1> reconstruction_inputs{&frame_device};
-    auto reconstruction = download_tensors(reconstruction_inputs, stream);
-    if (!reconstruction) return reconstruction.error();
-    auto frame_result = take_tensor(reconstruction.value(), "frame_hat");
-    if (!frame_result) return frame_result.error();
-    auto frame = ycbcr_to_yuv420p8(frame_result.value(), info.width, info.height, timestamp);
+    auto frame = ycbcr_device_to_yuv420p8(
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream);
     if (!frame) return frame.error();
     frame_device.name = "reference_frame";
     device_dpb.clear();
     device_dpb.frame = std::move(frame_device);
     device_dpb.semantics.commit(state, false);
-    auto latent_state = serialize_dpb(frame_result.value());
-    return CodecDecodeResult{std::move(frame.value()), std::move(latent_state)};
+    return CodecDecodeResult{std::move(frame.value()), {}};
 }
 
 Result<CodecEncodeResult> encode_predicted(
@@ -1060,6 +942,7 @@ Result<CodecEncodeResult> encode_predicted(
     PinnedHostBuffer<std::int8_t>& z_symbols_buffer,
     PinnedHostBuffer<std::int16_t>& indexes0_buffer,
     PinnedHostBuffer<std::int16_t>& indexes1_buffer,
+    PinnedHostBuffer<std::byte>& output_frame_buffer,
     bool verify_reconstruction, cudaStream_t stream) {
     if (frame.pixel_format() != PixelFormat::rgb24 &&
         frame.pixel_format() != PixelFormat::yuv420p8) {
@@ -1378,11 +1261,8 @@ Result<CodecEncodeResult> encode_predicted(
     }
     Frame reconstructed_frame;
     if (verify_reconstruction) {
-        std::array<const DeviceTensor*, 1> tensors{&frame_device};
-        auto downloaded = download_tensors(tensors, stream);
-        if (!downloaded) return downloaded.error();
-        auto reconstructed = ycbcr_to_yuv420p8(
-            downloaded.value().front(), frame.width(), frame.height(), frame.timestamp());
+        auto reconstructed = ycbcr_device_to_yuv420p8(
+            frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
         if (!reconstructed) return reconstructed.error();
         reconstructed_frame = std::move(reconstructed.value());
     }
@@ -1846,13 +1726,13 @@ public:
                     state_.image_quant_cache, state_.image_decode_staging,
                     state_.image_z_symbols, state_.image_indexes0,
                     state_.image_indexes1, state_.image_indexes2,
-                    state_.image_indexes3, verify_encoder_reconstruction_,
+                    state_.image_indexes3, state_.decoded_frame, verify_encoder_reconstruction_,
                     stream) :
                 encode_predicted(
                     frame, intra_qp_, state, encoder_dpb_, *session_,
                     predicted_orchestration_,
                     state_.video_quant_cache, state_.z_symbols,
-                    state_.indexes0, state_.indexes1,
+                    state_.indexes0, state_.indexes1, state_.decoded_frame,
                     verify_encoder_reconstruction_, stream);
             execution.finish();
             return result;
@@ -1893,7 +1773,7 @@ public:
                     payload, timestamp, state, decoder_dpb_, *session_,
                     intra_orchestration_,
                     state_.image_quant_cache, state_.image_decode_staging,
-                    stream) :
+                    state_.decoded_frame, stream) :
                 decode_predicted(
                     payload, timestamp, state, decoder_dpb_, *session_,
                     predicted_orchestration_,

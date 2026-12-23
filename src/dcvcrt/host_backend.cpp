@@ -165,27 +165,6 @@ Result<Frame> to_yuv420p8(
     return Frame::copy_from(width, height, PixelFormat::yuv420p8, bytes, timestamp);
 }
 
-void append_u32(std::vector<std::byte>& output, std::uint32_t value) {
-    for (std::uint32_t shift = 0; shift < 32; shift += 8) {
-        output.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
-    }
-}
-
-// Same NVD1 layout as the TensorRT backend's decoded-intra latent state.
-std::vector<std::byte> serialize_dpb(const Tensor& frame) {
-    std::vector<std::byte> output;
-    output.reserve(24 + frame.values.size_bytes());
-    output.insert(output.end(), {std::byte{0x4e}, std::byte{0x56},
-                                 std::byte{0x44}, std::byte{0x31}});
-    append_u32(output, static_cast<std::uint32_t>(frame.shape[2]));
-    append_u32(output, static_cast<std::uint32_t>(frame.shape[3]));
-    append_u32(output, 0U);
-    append_u32(output, 0U);
-    const auto bytes = std::as_bytes(frame.values);
-    output.insert(output.end(), bytes.begin(), bytes.end());
-    return output;
-}
-
 Result<Tensor> spatial_context(
     session_api::IProviderSession& session,
     std::span<const Half> y_hat,
@@ -541,11 +520,10 @@ Result<CodecDecodeResult> decode_intra(
 
     auto frame = to_yuv420p8(frame_hat.value(), info.width, info.height, timestamp);
     if (!frame) return frame.error();
-    auto latent_state = serialize_dpb(frame_hat.value());
     dpb.clear();
     dpb.frame = std::move(frame_hat.value());
     dpb.semantics.commit(state, false);
-    return CodecDecodeResult{std::move(frame.value()), std::move(latent_state)};
+    return CodecDecodeResult{std::move(frame.value()), {}};
 }
 
 Result<CodecEncodeResult> encode_predicted(
