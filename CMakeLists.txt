@@ -510,7 +510,7 @@ install(
 install(
     DIRECTORY include/
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.hpp")
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(
     FILES "${NVCR_GENERATED_INCLUDE_DIR}/nvcr/common/versions.hpp"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nvcr/common")
