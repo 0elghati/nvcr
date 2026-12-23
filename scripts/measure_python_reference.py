@@ -34,7 +34,6 @@ def main():
     a=ap.parse_args()
     sys.path.insert(0,str(a.root.resolve()))
     import torch
-    import numpy as np
     from src.layers import cuda_inference
     from src.layers.cuda_inference import replicate_pad
     from src.models.image_model import DMCI
@@ -42,7 +41,7 @@ def main():
     from src.utils.common import get_state_dict, set_torch_env
     from src.utils.stream_helper import (SPSHelper, NalType, write_sps, write_ip,
                                         read_header, read_sps_remaining, read_ip_remaining)
-    from src.utils.transforms import ycbcr420_to_444_np, yuv_444_to_420
+    from src.utils.transforms import yuv_444_to_420
     import MLCodec_extensions_cpp
     import inference_extensions_cuda
     if not torch.cuda.is_available(): raise RuntimeError('CUDA is required; CPU fallback forbidden')
@@ -90,9 +89,12 @@ def main():
                     torch.cuda.synchronize(device)
                     started=time.perf_counter()
                     if a.operation=='encode':
-                        y=np.frombuffer(raw[:area],dtype=np.uint8).reshape(1,a.height,a.width)
-                        uv=np.frombuffer(raw[area:],dtype=np.uint8).reshape(2,a.height//2,a.width//2)
-                        x=torch.from_numpy(ycbcr420_to_444_np(y,uv)).to(device).to(torch.float32)/255.0
+                        # Upstream's scipy upsampling costs 27 ms per 1080p frame and test_video.py
+                        # does not time it. Nearest-neighbour on the device gives the same tensor.
+                        picture=torch.frombuffer(bytearray(raw),dtype=torch.uint8).to(device)
+                        chroma=picture[area:].view(2,a.height//2,a.width//2)
+                        chroma=chroma.repeat_interleave(2,1).repeat_interleave(2,2)
+                        x=torch.cat((picture[:area].view(1,a.height,a.width),chroma)).to(torch.float32)/255.0
                         x=replicate_pad(x.unsqueeze(0).half(),padding_b,padding_r)
                         intra=index%a.gop==0
                         ada=0
@@ -157,6 +159,7 @@ def main():
             'throughput_fps':a.frames/total_seconds,'reference_reset_interval':64,
             'initialization_seconds':model_load_seconds,'reconstruction_finite_check':a.validate_reconstruction,'backend':info,
             'upstream_reported_quality':{'status':'not_collected','reason':'clean operation; common offline decoded-output quality is primary'},
+            'chroma_upsampling':'device-nearest-neighbour',
             'serialization':'pinned test_video.py Y round-to-even after half scaling; UV truncation; 2x2 chroma average; crop before subsampling'}
     if a.operation=='encode':
         file_bytes=a.output.stat().st_size

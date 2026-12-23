@@ -22,6 +22,7 @@ what it is for before asking you to run commands.
 - [Docker from Windows](docker-windows.md)
 - [Jetson](docker-jetson.md)
 - [Compatibility](compatibility.md)
+- [Version and identity contracts](version-contract-inventory.md)
 - [Model and engine artifacts](dcvcrt-artifacts.md)
 
 ## Understand NVCR
@@ -33,6 +34,7 @@ what it is for before asking you to run commands.
 - [Engine bundle resolution strategy](engine-bundle-resolution.md)
 - [Artifact registry strategy](artifact-registry-strategy.md)
 - [v2 codec/provider boundary RFC](provider-boundary-v2.md)
+- [v2 capability vocabulary](spec/capability-vocabulary-v1.md)
 - [C++ API](reference.md)
 - [DCVC-RT integration](dcvcrt-integration.md)
 - [MLVC integration](mlvc-integration.md) (experimental)

@@ -34,6 +34,22 @@ Each application archive must:
   datasets, and generated streams;
 - retain all required licenses and notices.
 
+## Rate and quality
+
+Before publishing a release that changes a codec, its engines, its stream format
+or its output conversion, run the matched campaign of the
+[measurement runbook](experiments/measurement-runbook.md) on the reference
+target and check its exported curves against the pinned Python reference:
+
+```bash
+python3 scripts/check_rate_quality.py path/to/rd-points.csv --limit 5
+```
+
+It prints the BD-rate of each sequence and GOP on complete-file bytes and on
+entropy bytes, and fails above the limit. A gap on file bytes alone is framing; a
+gap on entropy bytes is the networks, the entropy decisions or the output
+conversion. The script needs SciPy.
+
 ## Container images
 
 When Release Please creates a draft release, the release workflow dispatches

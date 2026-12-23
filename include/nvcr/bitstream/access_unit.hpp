@@ -82,6 +82,7 @@ class AccessUnitIO final {
 public:
     static constexpr std::uint16_t format_version = 1;
     static constexpr std::uint16_t sectioned_format_version = 2;
+    static constexpr std::byte compact_marker{0xC3};
     static constexpr std::size_t maximum_model_id_bytes = 128;
     static constexpr std::size_t maximum_codec_id_bytes = 128;
     static constexpr std::size_t maximum_codec_profile_id_bytes = 128;
@@ -100,6 +101,18 @@ public:
         std::size_t maximum_access_unit_bytes = 64U * 1024U * 1024U);
     [[nodiscard]] static Result<AccessUnit> deserialize(
         std::span<const std::byte> bytes,
+        std::size_t maximum_access_unit_bytes = 64U * 1024U * 1024U);
+
+    // Compact predicted unit: the marker, the effective QP (u8) and the payload.
+    // Its model identity and dimensions are those of the random-access unit that
+    // opened the sequence, which the reader supplies.
+    [[nodiscard]] static bool is_compact(std::span<const std::byte> bytes) noexcept;
+    [[nodiscard]] static Result<std::vector<std::byte>> serialize_compact(
+        const AccessUnit& access_unit,
+        std::size_t maximum_access_unit_bytes = 64U * 1024U * 1024U);
+    [[nodiscard]] static Result<AccessUnit> deserialize_compact(
+        std::span<const std::byte> bytes,
+        const AccessUnit& sequence,
         std::size_t maximum_access_unit_bytes = 64U * 1024U * 1024U);
 };
 

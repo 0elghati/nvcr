@@ -38,13 +38,9 @@ void store(std::span<Half> values, std::size_t index, float value) {
     values[index] = to_half(value);
 }
 
-std::uint8_t quantize_luma(float value) {
+std::uint8_t quantize_sample(float value) {
     return static_cast<std::uint8_t>(
         std::round(std::fmin(1.0F, std::fmax(0.0F, value)) * 255.0F));
-}
-
-std::uint8_t quantize_chroma(float value) {
-    return static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, value * 255.0F)));
 }
 
 std::uint8_t scale_index(float scale) {
@@ -281,7 +277,7 @@ bool ycbcr_padded_to_yuv420p8(
     const auto plane = size(input_shape.height) * stride;
     for (std::size_t y = 0; y < height; ++y) {
         for (std::size_t x = 0; x < width; ++x) {
-            output[y * width + x] = quantize_luma(load(input, y * stride + x));
+            output[y * width + x] = quantize_sample(load(input, y * stride + x));
         }
     }
     const auto uv_width = width / 2;
@@ -297,8 +293,8 @@ bool ycbcr_padded_to_yuv420p8(
                 }
             }
             const auto index = uv_y * uv_width + uv_x;
-            output[y_size + index] = quantize_chroma(cb_sum * 0.25F);
-            output[y_size + uv_size + index] = quantize_chroma(cr_sum * 0.25F);
+            output[y_size + index] = quantize_sample(cb_sum * 0.25F);
+            output[y_size + uv_size + index] = quantize_sample(cr_sum * 0.25F);
         }
     }
     return true;
@@ -528,7 +524,7 @@ bool build_encode_indexes(
     for (std::size_t index = 0; index < count; ++index) {
         const float scale = load(scales, index);
         if (force_zero_threshold > 0.0F && scale <= force_zero_threshold) {
-            output[index] = 0;
+            output[index] = skipped_scale_index;
             continue;
         }
         const auto symbol = static_cast<std::int16_t>(load(symbols, index));
@@ -547,7 +543,7 @@ bool build_decode_indexes(
     for (std::size_t index = 0; index < count; ++index) {
         const float scale = load(scales, index);
         output[index] = force_zero_threshold > 0.0F && scale <= force_zero_threshold
-            ? 0
+            ? skipped_scale_index
             : (exact ? exact_scale_index(scale) : scale_index(scale));
     }
     return true;

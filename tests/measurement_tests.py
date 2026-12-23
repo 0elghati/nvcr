@@ -73,6 +73,12 @@ class MeasurementTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('NVCR_WIRE_FIXTURE'),'production writer fixture supplied by CTest')
     def test_actual_cpp_writers(self):
         subprocess.run([os.environ['NVCR_WIRE_FIXTURE'],str(self.root)],check=True)
+        compact=self.root/'compact.nvcr'; b=metrics.nvcr_bytes(compact)
+        self.assertEqual(sum(b['incremental'].values()),compact.stat().st_size)
+        p=b['frames'][1]
+        self.assertEqual((p['frame_type'],p['effective_qp'],p['width'],p['use_frame_reference'],p['timestamp_us'],p['entropy_bytes']),('P',29,64,True,40000,4))
+        self.assertEqual(sum(p[k] for k in ('codec_syntax_bytes','nvau_envelope_bytes','packet_framing_bytes','sequence_record_length_bytes')),3+4+1)
+        compact.unlink()
         paths=list(self.root.glob('*.nvcr')); self.assertEqual(len(paths),4)
         for path in paths:
             b=metrics.nvcr_bytes(path)
@@ -237,6 +243,19 @@ class MeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(metrics.bd_rate(a,b)['bd_rate_percent'],10.)
         for bad in (list(reversed(b)),[[1,50],[2,60],[3,70],[4,80]],[[1,10],[2,20],[3,math.inf],[4,40]]):
             with self.assertRaises(ValueError): metrics.bd_rate(a,bad)
+
+    @unittest.skipUnless(importlib.util.find_spec('scipy'),'scipy optional for BD analysis')
+    def test_release_rate_quality_gate(self):
+        path=self.root/'rd-points.csv'; script=Path(__file__).resolve().parents[1]/'scripts/check_rate_quality.py'
+        def run(factor,implementations=('python','nvcr')):
+            rows=['sequence,gop,qp,implementation,entropy_bpp,file_bpp,psnr_yuv_db']
+            rows+=[f'clip,100,{qp},{i},{rate},{rate*(factor if i=="nvcr" else 1)},{score}'
+                   for i in implementations for qp,rate,score in ((63,8,40),(0,1,10),(21,2,20),(42,4,30))]
+            path.write_text('\n'.join(rows)+'\n')
+            return subprocess.run([sys.executable,str(script),str(path),'--limit','5'],text=True,capture_output=True)
+        good=run(1.04); self.assertEqual(good.returncode,0,good.stderr); self.assertIn('+4.00 %',good.stdout)
+        bad=run(1.06); self.assertEqual(bad.returncode,1,bad.stderr); self.assertIn('over the limit',bad.stdout)
+        self.assertNotIn(run(1.0,('nvcr',)).returncode,(0,)); self.assertIn('expected nvcr and python',run(1.0,('nvcr',)).stderr)
 
 
 if __name__=='__main__': unittest.main()

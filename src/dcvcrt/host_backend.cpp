@@ -165,27 +165,6 @@ Result<Frame> to_yuv420p8(
     return Frame::copy_from(width, height, PixelFormat::yuv420p8, bytes, timestamp);
 }
 
-void append_u32(std::vector<std::byte>& output, std::uint32_t value) {
-    for (std::uint32_t shift = 0; shift < 32; shift += 8) {
-        output.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
-    }
-}
-
-// Same NVD1 layout as the TensorRT backend's decoded-intra latent state.
-std::vector<std::byte> serialize_dpb(const Tensor& frame) {
-    std::vector<std::byte> output;
-    output.reserve(24 + frame.values.size_bytes());
-    output.insert(output.end(), {std::byte{0x4e}, std::byte{0x56},
-                                 std::byte{0x44}, std::byte{0x31}});
-    append_u32(output, static_cast<std::uint32_t>(frame.shape[2]));
-    append_u32(output, static_cast<std::uint32_t>(frame.shape[3]));
-    append_u32(output, 0U);
-    append_u32(output, 0U);
-    const auto bytes = std::as_bytes(frame.values);
-    output.insert(output.end(), bytes.begin(), bytes.end());
-    return output;
-}
-
 Result<Tensor> spatial_context(
     session_api::IProviderSession& session,
     std::span<const Half> y_hat,
@@ -330,14 +309,14 @@ Result<CodecEncodeResult> encode_intra(
         if (!host_ops::make_four_way_mask(mask, y_shape, stage_index) ||
             !host_ops::process_with_mask(
                 y.value().values, current_scales, current_means, mask, {},
-                symbols_full, stage_output, scales_full, 0.0F) ||
+                symbols_full, stage_output, scales_full, orchestration.skip_threshold()) ||
             !host_ops::reduce_channel_quarters(symbols_full, symbols, y_shape) ||
             !host_ops::reduce_channel_quarters(scales_full, scales, y_shape)) {
             return op_error("I-frame mask processing");
         }
         indexes[slot].resize(reduced_count);
         if (!host_ops::build_encode_indexes(
-                symbols, scales, indexes[slot], 0.0F, orchestration.exact_indexes())) {
+                symbols, scales, indexes[slot], orchestration.skip_threshold(), orchestration.exact_indexes())) {
             return op_error("build_encode_indexes");
         }
         if (stage_index > 0 && !host_ops::add_in_place(y_hat.value().values, reconstructed)) {
@@ -421,6 +400,7 @@ Result<CodecDecodeResult> decode_intra(
     auto parsed = orchestration.parse_payload(payload);
     if (!parsed) return parsed.error();
     const auto info = parsed.value();
+    const float skip_threshold = info.skips_latents ? latent_skip_threshold : 0.0F;
     const auto padded_height = round_up(static_cast<std::int32_t>(info.height), 16);
     const auto padded_width = round_up(static_cast<std::int32_t>(info.width), 16);
     const auto y_height = padded_height / 16;
@@ -486,7 +466,7 @@ Result<CodecDecodeResult> decode_intra(
     for (std::int32_t stage_index = 0; stage_index < 4; ++stage_index) {
         if (!host_ops::make_four_way_mask(mask, y_shape, stage_index) ||
             !host_ops::reduce_masked_quarters(current_scales, mask, scales, y_shape) ||
-            !host_ops::build_decode_indexes(scales, indexes, 0.0F, orchestration.exact_indexes())) {
+            !host_ops::build_decode_indexes(scales, indexes, skip_threshold, orchestration.exact_indexes())) {
             return op_error("I-frame decode index preparation");
         }
         auto decoded = orchestration.decode_y(indexes);
@@ -541,11 +521,10 @@ Result<CodecDecodeResult> decode_intra(
 
     auto frame = to_yuv420p8(frame_hat.value(), info.width, info.height, timestamp);
     if (!frame) return frame.error();
-    auto latent_state = serialize_dpb(frame_hat.value());
     dpb.clear();
     dpb.frame = std::move(frame_hat.value());
     dpb.semantics.commit(state, false);
-    return CodecDecodeResult{std::move(frame.value()), std::move(latent_state)};
+    return CodecDecodeResult{std::move(frame.value()), {}};
 }
 
 Result<CodecEncodeResult> encode_predicted(
@@ -666,11 +645,11 @@ Result<CodecEncodeResult> encode_predicted(
     if (!host_ops::make_two_way_mask(mask, prior_shape, 0) ||
         !host_ops::process_with_mask(
             y.value().values, scales_values, means_values, mask, {}, symbols_full,
-            y_hat.value().values, scales_full, 0.0F) ||
+            y_hat.value().values, scales_full, orchestration.skip_threshold()) ||
         !host_ops::reduce_channel_halves(symbols_full, symbols, prior_shape) ||
         !host_ops::reduce_channel_halves(scales_full, scales, prior_shape) ||
         !host_ops::build_encode_indexes(
-            symbols, scales, indexes0, 0.0F, orchestration.exact_indexes())) {
+            symbols, scales, indexes0, orchestration.skip_threshold(), orchestration.exact_indexes())) {
         return op_error("P-frame first mask processing");
     }
 
@@ -689,11 +668,11 @@ Result<CodecEncodeResult> encode_predicted(
         !host_ops::process_with_mask(
             y.value().values, spatial_values.first(prior_count),
             spatial_values.subspan(prior_count, prior_count), mask, {}, symbols_full,
-            reconstructed, scales_full, 0.0F) ||
+            reconstructed, scales_full, orchestration.skip_threshold()) ||
         !host_ops::reduce_channel_halves(symbols_full, symbols, prior_shape) ||
         !host_ops::reduce_channel_halves(scales_full, scales, prior_shape) ||
         !host_ops::build_encode_indexes(
-            symbols, scales, indexes1, 0.0F, orchestration.exact_indexes()) ||
+            symbols, scales, indexes1, orchestration.skip_threshold(), orchestration.exact_indexes()) ||
         !host_ops::add_and_multiply(y_hat.value().values, reconstructed, q_dec_values)) {
         return op_error("P-frame second mask processing");
     }
@@ -752,6 +731,7 @@ Result<CodecDecodeResult> decode_predicted(
     auto parsed = orchestration.parse_payload(payload);
     if (!parsed) return parsed.error();
     const auto info = parsed.value();
+    const float skip_threshold = info.skips_latents ? latent_skip_threshold : 0.0F;
     if (!dpb.frame) {
         return Error(ErrorCode::invalid_state, "decoder DPB is unavailable",
                      std::string(subsystem));
@@ -827,7 +807,7 @@ Result<CodecDecodeResult> decode_predicted(
     if (!y_hat) return y_hat.error();
     if (!host_ops::make_two_way_mask(mask, prior_shape, 0) ||
         !host_ops::reduce_masked_halves(scales_values, mask, scales, prior_shape) ||
-        !host_ops::build_decode_indexes(scales, indexes, 0.0F, orchestration.exact_indexes())) {
+        !host_ops::build_decode_indexes(scales, indexes, skip_threshold, orchestration.exact_indexes())) {
         return op_error("P-frame first decode index preparation");
     }
     auto decoded0 = orchestration.decode_y(indexes);
@@ -853,7 +833,7 @@ Result<CodecDecodeResult> decode_predicted(
     if (!host_ops::make_two_way_mask(mask, prior_shape, 1) ||
         !host_ops::reduce_masked_halves(
             spatial_values.first(prior_count), mask, scales, prior_shape) ||
-        !host_ops::build_decode_indexes(scales, indexes, 0.0F, orchestration.exact_indexes())) {
+        !host_ops::build_decode_indexes(scales, indexes, skip_threshold, orchestration.exact_indexes())) {
         return op_error("P-frame second decode index preparation");
     }
     auto decoded1 = orchestration.decode_y(indexes);
@@ -950,11 +930,13 @@ public:
             auto intra_ready = intra_orchestration.initialize(bundle_root);
             if (!intra_ready) return intra_ready.error();
             intra_orchestration.set_exact_indexes(normative.value().has_value());
+            intra_orchestration.set_skip_latents(!normative.value().has_value());
             auto bound = intra_orchestration.bind_stages(stages);
             if (!bound) return bound.error();
             PredictedOrchestration predicted_orchestration;
             auto predicted_ready = predicted_orchestration.initialize(bundle_root);
             predicted_orchestration.set_exact_indexes(normative.value().has_value());
+            predicted_orchestration.set_skip_latents(!normative.value().has_value());
             if (!predicted_ready) return predicted_ready.error();
             bound = predicted_orchestration.bind_stages(stages);
             if (!bound) return bound.error();

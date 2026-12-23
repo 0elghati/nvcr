@@ -95,7 +95,50 @@ class Reader:
         if self.pos != len(self.data): raise ValueError('trailing bytes / inconsistent nested length')
 
 
-def access_unit(data: bytes) -> dict:
+def varint(r: Reader) -> int:
+    value = shift = 0
+    while True:
+        byte = r.integer('<B'); value |= (byte & 0x7f) << shift; shift += 7
+        if not byte & 0x80: break
+    if value >= 1 << 64: raise ValueError('varint over 64 bits')
+    return value
+
+
+def sequence_packets(data: bytes):
+    """Yields every record of a .nvcr file (NVCS v1 or v2) with its framing byte counts."""
+    r = Reader(data); header = r.take(8)
+    if header not in (b'NVCS\x01\x00\x00\x00', b'NVCS\x02\x00\x00\x00'): raise ValueError('unsupported sequence format')
+    timestamp = period = 0
+    while r.pos < len(data):
+        start = r.pos
+        if header[4] == 2:
+            size = varint(r); prefix = r.pos - start; kind = r.integer('<B'); coded = varint(r)
+            period = (period + ((coded >> 1) ^ -(coded & 1))) % (1 << 64); timestamp = (timestamp + period) % (1 << 64)
+            framing = r.pos - start - prefix
+            yield {'kind': kind, 'timestamp': timestamp, 'access_unit': r.take(size), 'packet_metadata_bytes': 0,
+                   'packet_framing_bytes': framing, 'sequence_record_length_bytes': prefix, 'packet_bytes': framing + size}
+            continue
+        packet = r.take(r.integer('<Q')); p = Reader(packet)
+        if p.take(4) != b'NVCR': raise ValueError('missing packet magic')
+        version, kind, flags, timestamp, count = p.unpack('<HBBQH')
+        if version != 1 or flags: raise ValueError('unsupported packet format')
+        metadata = 0
+        for _ in range(count):
+            a, b = p.unpack('<HH'); p.take(a+b); metadata += 4+a+b
+        unit = p.take(p.integer('<Q')); p.end()
+        yield {'kind': kind, 'timestamp': timestamp, 'access_unit': unit, 'packet_metadata_bytes': metadata,
+               'packet_framing_bytes': 26, 'sequence_record_length_bytes': 8, 'packet_bytes': len(packet)}
+
+
+def access_unit(data: bytes, sequence: dict | None = None) -> dict:
+    """Parses one unit; sequence is the last intra unit, which compact predicted units inherit from."""
+    if data[:1] == b'\xc3':
+        if sequence is None: raise ValueError('compact unit without a sequence')
+        if len(data) < 7 or data[1] > 71 or data[2] > 7: raise ValueError('invalid compact unit')
+        return {'version': 'compact', 'width': sequence['width'], 'height': sequence['height'], 'effective_qp': data[1],
+                'frame_type': 'P', 'two_entropy_coders': bool(data[2] & 1), 'use_frame_reference': bool(data[2] & 2),
+                'entropy_bytes': len(data)-3, 'codec_syntax_bytes': 1, 'nvau_envelope_bytes': 2,
+                'nvau_side_data_bytes': 0, 'access_unit_bytes': len(data)}
     r = Reader(data)
     if r.take(4) != b'NVAU': raise ValueError('missing NVAU')
     version = r.integer('<H')
@@ -127,7 +170,7 @@ def access_unit(data: bytes) -> dict:
     pw, ph, pq, pf = p.unpack('<IIII')
     if (pw, ph, pq) != (w, h, qp) or kind not in (0, 1) or (kind == 0) != (magic == b'NVI1'):
         raise ValueError('inconsistent access-unit/codec fields')
-    if not w or not h or w % 2 or h % 2 or pf > (1 if kind == 0 else 3): raise ValueError('invalid codec fields')
+    if not w or not h or w % 2 or h % 2 or pf > (3 if kind == 0 else 7): raise ValueError('invalid codec fields')
     return {'version': version, 'width': w, 'height': h, 'effective_qp': qp,
             'frame_type': 'I' if kind == 0 else 'P', 'two_entropy_coders': bool(pf & 1),
             'use_frame_reference': bool(pf & 2) if kind else True,
@@ -137,22 +180,12 @@ def access_unit(data: bytes) -> dict:
 
 
 def nvcr_bytes(path: Path) -> dict:
-    data = path.read_bytes(); r = Reader(data)
-    if r.take(8) != b'NVCS\x01\x00\x00\x00': raise ValueError('unsupported sequence format')
-    rows = []
-    while r.pos < len(data):
-        packet_data = r.take(r.integer('<Q')); p = Reader(packet_data)
-        if p.take(4) != b'NVCR': raise ValueError('missing packet magic')
-        version, kind, flags, timestamp, count = p.unpack('<HBBQH')
-        if version != 1 or flags: raise ValueError('unsupported packet format')
-        metadata = 0
-        for _ in range(count):
-            a, b = p.unpack('<HH'); p.take(a+b); metadata += 4+a+b
-        au = access_unit(p.take(p.integer('<Q'))); p.end()
-        if kind != (0 if au['frame_type'] == 'I' else 1): raise ValueError('packet/AU frame type mismatch')
-        au.update(packet_metadata_bytes=metadata, packet_framing_bytes=26,
-                  sequence_record_length_bytes=8, packet_bytes=len(packet_data), timestamp_us=timestamp)
-        rows.append(au)
+    data = path.read_bytes(); rows = []; sequence = None
+    for packet in sequence_packets(data):
+        au = access_unit(packet.pop('access_unit'), sequence)
+        if packet.pop('kind') != (0 if au['frame_type'] == 'I' else 1): raise ValueError('packet/AU frame type mismatch')
+        if au['frame_type'] == 'I': sequence = au
+        timestamp = packet.pop('timestamp'); rows.append(au | packet | {'timestamp_us': timestamp})
     if not rows: raise ValueError('empty sequence')
     keys = ['entropy_bytes','codec_syntax_bytes','nvau_envelope_bytes','nvau_side_data_bytes',
             'packet_metadata_bytes','packet_framing_bytes','sequence_record_length_bytes']
@@ -161,7 +194,7 @@ def nvcr_bytes(path: Path) -> dict:
     if sum(components.values()) != len(data): raise ValueError('file-size reconciliation failed')
     entropy = components['entropy_bytes']; overhead = len(data) - entropy
     pixels = sum(row['width'] * row['height'] for row in rows)
-    return {'schema':'nvcr.measurement.bytes.v1','format':'NVCS1/Packet1/NVAU',
+    return {'schema':'nvcr.measurement.bytes.v1','format':'NVCS1/Packet1/NVAU' if data[4] == 1 else 'NVCS2/NVAU',
             'file_sha256':digest(path),'frames':rows,'incremental':components,
             'file_bytes':len(data),'entropy_bytes':entropy,'overhead_bytes':overhead,
             'entropy_bpp':8*entropy/pixels,'file_bpp':8*len(data)/pixels,

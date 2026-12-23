@@ -130,7 +130,7 @@ receives through `end_of_stream`, including access units created from delayed
 or short final groups.
 
 The final payload-byte total is the complete packet payload passed by the
-runtime—currently a bounded `NVAU` access unit. It excludes the outer
+runtime—currently one bounded access unit. It excludes the outer
 `NVCS` record bytes but is not an entropy-only byte count.
 
 ## Decode and quality
@@ -177,5 +177,5 @@ unless the measurement boundaries match. Use
 workflows.
 
 The `.nvcr` file is an application sequence wrapper (`NVCS` records
-containing `NVCR` packets and `NVAU` access units), not a standard media
+containing access units), not a standard media
 container or an upstream Python DCVC-RT file.

@@ -31,6 +31,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from measurement_metrics import sequence_packets  # noqa: E402
+
 PINNED_REFERENCE_COMMIT = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 INTRA_MAGIC = b"UFI1"
 PREDICTED_MAGIC = b"UFP1"
@@ -83,23 +86,10 @@ def access_unit(data):
 
 
 def read_units(path):
-    """Yields upstream entropy units from a CLI .nvcr file (NVCS v1)."""
-    data = Path(path).read_bytes()
-    r = Reader(data)
-    if r.take(8) != b"NVCS\x01\x00\x00\x00":
-        raise ValueError("unsupported NVCR sequence header")
+    """Returns the upstream entropy units of a CLI .nvcr file."""
     units = []
-    while r.pos < len(data):
-        (length,) = r.unpack("<Q")
-        packet = Reader(r.take(length))
-        if packet.take(4) != b"NVCR":
-            raise ValueError("missing packet magic")
-        _version, _kind, _flags, _timestamp, count = packet.unpack("<HBBQH")
-        for _ in range(count):
-            key, value = packet.unpack("<HH")
-            packet.take(key + value)
-        (size,) = packet.unpack("<Q")
-        identifier, kind, width, height, qp, payload = access_unit(packet.take(size))
+    for packet in sequence_packets(Path(path).read_bytes()):
+        identifier, kind, width, height, qp, payload = access_unit(packet["access_unit"])
         if identifier != "dcvcuf-cvpr2026-hts":
             raise ValueError(f"not a DCVC-UF HT-S stream: {identifier}")
         p = Reader(payload)

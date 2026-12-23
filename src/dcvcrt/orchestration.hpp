@@ -104,6 +104,13 @@ public:
     void set_exact_indexes(bool exact) noexcept { exact_indexes_ = exact; }
     [[nodiscard]] bool exact_indexes() const noexcept { return exact_indexes_; }
 
+    // Leave latents with a scale at or below latent_skip_threshold out of
+    // encoded frames. Each payload says whether its frame did.
+    void set_skip_latents(bool skip) noexcept { skip_latents_ = skip; }
+    [[nodiscard]] float skip_threshold() const noexcept {
+        return skip_latents_ ? latent_skip_threshold : 0.0F;
+    }
+
     [[nodiscard]] Result<void> begin_encode(bool use_two_coders);
     [[nodiscard]] Result<void> encode_z(
         std::span<const std::int8_t> symbols,
@@ -134,6 +141,7 @@ private:
 
     RansCodec rans_;
     bool exact_indexes_{false};
+    bool skip_latents_{false};
     std::size_t image_z_group_{static_cast<std::size_t>(-1)};
     std::size_t gaussian_y_group_{static_cast<std::size_t>(-1)};
     std::vector<float> q_encoder_;
@@ -186,6 +194,13 @@ public:
     void set_exact_indexes(bool exact) noexcept { exact_indexes_ = exact; }
     [[nodiscard]] bool exact_indexes() const noexcept { return exact_indexes_; }
 
+    // Leave latents with a scale at or below latent_skip_threshold out of
+    // encoded frames. Each payload says whether its frame did.
+    void set_skip_latents(bool skip) noexcept { skip_latents_ = skip; }
+    [[nodiscard]] float skip_threshold() const noexcept {
+        return skip_latents_ ? latent_skip_threshold : 0.0F;
+    }
+
     [[nodiscard]] Result<void> begin_encode(bool use_two_coders);
     [[nodiscard]] Result<void> encode_z(
         std::span<const std::int8_t> symbols,
@@ -217,6 +232,7 @@ private:
 
     RansCodec rans_;
     bool exact_indexes_{false};
+    bool skip_latents_{false};
     std::size_t video_z_group_{static_cast<std::size_t>(-1)};
     std::size_t gaussian_y_group_{static_cast<std::size_t>(-1)};
     std::vector<float> q_encoder_;

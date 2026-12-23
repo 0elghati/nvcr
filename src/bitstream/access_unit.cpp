@@ -22,6 +22,7 @@ constexpr std::uint32_t v2_discontinuity_flag = 4U;
 constexpr std::uint32_t supported_v2_flags =
     v2_reset_state_flag | v2_random_access_flag | v2_discontinuity_flag;
 constexpr std::size_t fixed_header_bytes_v1 = 32U;
+constexpr std::size_t compact_header_bytes = 2;
 constexpr std::size_t fixed_header_bytes_v2 = 64U;
 constexpr std::size_t section_table_entry_bytes_v2 = 16U;
 constexpr std::uint16_t codec_payload_section_type =
@@ -531,6 +532,60 @@ Result<AccessUnit> AccessUnitIO::deserialize(
         return deserialize_v2(reader, bytes, maximum_access_unit_bytes);
     }
     return malformed("unsupported access-unit version");
+}
+
+bool AccessUnitIO::is_compact(std::span<const std::byte> bytes) noexcept {
+    return !bytes.empty() && bytes.front() == compact_marker;
+}
+
+Result<std::vector<std::byte>> AccessUnitIO::serialize_compact(
+    const AccessUnit& access_unit, std::size_t maximum_access_unit_bytes) {
+    auto valid = validate_v1_fields(access_unit);
+    if (!valid) return valid.error();
+    if (access_unit.frame_type != FrameType::predicted) {
+        return Error(ErrorCode::invalid_argument,
+                     "only predicted access units have a compact form", "access-unit");
+    }
+    if (maximum_access_unit_bytes < compact_header_bytes ||
+        access_unit.payload.size() > maximum_access_unit_bytes - compact_header_bytes) {
+        return Error(ErrorCode::resource_exhausted,
+                     "access unit exceeds configured limit", "access-unit");
+    }
+    try {
+        ByteWriter writer(compact_header_bytes + access_unit.payload.size());
+        writer.write_u8(std::to_integer<std::uint8_t>(compact_marker));
+        writer.write_u8(static_cast<std::uint8_t>(access_unit.qp));
+        writer.write_bytes(access_unit.payload);
+        return writer.take();
+    } catch (const std::bad_alloc&) {
+        return Error(ErrorCode::resource_exhausted,
+                     "access-unit allocation failed", "access-unit");
+    }
+}
+
+Result<AccessUnit> AccessUnitIO::deserialize_compact(
+    std::span<const std::byte> bytes, const AccessUnit& sequence,
+    std::size_t maximum_access_unit_bytes) {
+    if (bytes.size() > maximum_access_unit_bytes) {
+        return Error(ErrorCode::resource_exhausted,
+                     "access unit exceeds configured limit", "access-unit");
+    }
+    if (!is_compact(bytes) || bytes.size() <= compact_header_bytes) {
+        return malformed("invalid compact access unit");
+    }
+    try {
+        const auto payload = bytes.subspan(compact_header_bytes);
+        AccessUnit output{
+            sequence.model_id, sequence.width, sequence.height,
+            std::to_integer<std::uint32_t>(bytes[1]), FrameType::predicted, false,
+            {payload.begin(), payload.end()}};
+        auto valid = validate_v1_fields(output);
+        if (!valid) return malformed(std::string(valid.error().message()));
+        return output;
+    } catch (const std::bad_alloc&) {
+        return Error(ErrorCode::resource_exhausted,
+                     "access-unit allocation failed", "access-unit");
+    }
 }
 
 }  // namespace nvcr

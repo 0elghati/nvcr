@@ -46,12 +46,41 @@ before backend execution. An I-frame marks a state reset. Timestamps, time bases
 packet side data, and container metadata are not part of `NVAU`.
 
 The TensorRT backend currently encapsulates entropy data in isolated internal
-`NVI1` and `NVP1` payload layouts. They are NVCR implementation formats, not
+`NVI1` and `NVP1` payload layouts, each a magic value, width, height, effective
+QP and flags (`u32` each) before the rANS stream. Bit 0 of the flags selects two
+entropy coders and, in `NVP1`, bit 1 a frame reference. The next bit (`NVI1`
+bit 1, `NVP1` bit 2) says the frame leaves out every latent whose predicted
+scale is at most 0.12; the decoder sets those to zero residuals. Native encoders
+set it, exact-numerics encoders do not, and readers up to 1.7.0 reject it as
+malformed. They are NVCR implementation formats, not
 upstream DCVC-RT frame records. A pinned framing-only bidirectional probe decoded
 structurally but failed reconstruction quality from the first I frame, so v1
 makes no upstream byte or payload-interchangeability promise. `NVAU` versioning
 permits replacing these inner layouts without pretending they are standardized
 DCVC-RT streams.
+
+## Compact predicted access unit
+
+DCVC-RT writes the predicted units of a sequence in a compact form. A
+random-access unit keeps the full `NVAU` layout; a predicted unit after it
+states only what that unit does not:
+
+| Field | Size | Meaning |
+|---|---:|---|
+| Marker | 1 | `0xC3`; a full unit starts with `N` |
+| Effective QP | `u8` | 0–71 |
+| Payload | variable | codec payload, to the end of the unit |
+
+The model ID and dimensions are those of the last random-access unit, and the
+length comes from the container. A compact unit without a random-access unit
+before it is malformed. In a compact DCVC-RT unit the 20-byte `NVP1` header
+becomes one byte holding its flags. The three bytes replace 58.
+
+An encoder writes the full form when a predicted frame's dimensions differ from
+its sequence's. `AccessUnitIO::serialize_compact` and `deserialize_compact` are
+separate from the full-unit functions because the reader must supply the
+sequence. Readers up to 1.7.0 reject compact units. DCVC-UF and MLVC still write
+full units.
 
 ## Sectioned codec access unit: `NVAU` version 2
 
@@ -122,7 +151,8 @@ standard container mapping.
 
 ## Development packet envelope: `NVCR` version 1
 
-The current CLI still wraps access units in a generic packet envelope:
+`PacketIO` wraps access units in a generic packet envelope. The CLI wrote it up
+to 1.7.0, in `NVCS` version 1 files:
 
 | Field | Size | Meaning |
 |---|---:|---|
@@ -141,10 +171,27 @@ parser rejects invalid magic/version/type/flags, duplicate keys, aggregate or
 individual bounds, truncation, trailing bytes, and total/payload length overflow
 before large allocation.
 
-## Development sequence file: `NVCS` version 1
+## Development sequence file: `NVCS` version 2
 
-The CLI writes a streaming sequence header followed by repeated bounded `NVCR`
-records:
+The CLI writes a streaming sequence header, `NVCS`, version `2` (`u16`) and zero
+flags (`u16`), followed by one record per access unit:
+
+| Field | Size | Meaning |
+|---|---:|---|
+| Size | varint | access-unit length, at most 65 MiB |
+| Frame type | `u8` | `0` intra, `1` predicted |
+| Timestamp | varint | zigzag change of the frame period, in microseconds |
+| Access unit | variable | one complete codec access unit |
+
+Varints are little-endian base 128 with at most 64 bits. The period is the
+difference between consecutive timestamps; both start at zero, so a constant
+frame rate costs one byte per record. Records carry no packet metadata, and the
+writer refuses a packet that has some. The CLI reads versions 1 and 2.
+
+### `NVCS` version 1
+
+A version 1 file has the same header with version `1`, followed by repeated
+bounded `NVCR` records:
 
 | Field | Size | Meaning |
 |---|---:|---|

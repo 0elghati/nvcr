@@ -288,7 +288,8 @@ Result<std::vector<std::byte>> IntraOrchestration::finish_encode(
     bool use_two_coders) {
     auto stream = rans_.finish_encode();
     if (!stream) return stream.error();
-    return make_intra_payload(width, height, qp, use_two_coders, stream.value());
+    return make_intra_payload(
+        width, height, qp, use_two_coders, stream.value(), skip_latents_);
 }
 
 Result<IntraPayload> IntraOrchestration::parse_payload(
@@ -538,7 +539,7 @@ Result<std::vector<std::byte>> PredictedOrchestration::finish_encode(
     auto stream = rans_.finish_encode();
     if (!stream) return stream.error();
     return make_predicted_payload(
-        width, height, qp, use_two_coders, use_frame_reference, stream.value());
+        width, height, qp, use_two_coders, use_frame_reference, stream.value(), skip_latents_);
 }
 
 Result<PredictedPayload> PredictedOrchestration::parse_payload(

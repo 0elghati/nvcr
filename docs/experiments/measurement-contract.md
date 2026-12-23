@@ -43,8 +43,8 @@ also checks its floating reconstruction for non-finite values before converting
 to bytes. Finite checking is excluded from throughput passes.
 
 Serialization remains implementation-specific and is part of deployment quality:
-NVCR crops padded YCbCr, rounds clipped luma with `lround`/`roundf`, and truncates
-clipped 2x2-averaged chroma. Pinned Python crops first, uses `yuv_444_to_420`
+NVCR crops padded YCbCr and rounds clipped luma and clipped 2x2-averaged chroma with
+`roundf` (native DCVC-RT releases up to 1.7.0 truncated chroma). Pinned Python crops first, uses `yuv_444_to_420`
 (2x2 average), rounds scaled FP16 luma with PyTorch round-to-even, and truncates
 scaled chroma. The evaluator does not modify either internal DPB to force
 agreement. These serialization differences are explicitly retained, not hidden
@@ -131,12 +131,21 @@ The new `measure_python_reference.py` wrapper imports the clean source pinned by
 `configs/models/dcvcrt-cvpr2025.json` at Microsoft DCVC commit
 `1feb52a592a9ff2c4e4ba2e5122e2da49a211466`. Both checkpoint digests must match.
 Models use `eval()`, `half()`, `no_grad()`, the upstream deterministic setup,
-upstream normalization/nearest-neighbour chroma expansion, 16-pixel replication
+upstream normalization/nearest-neighbour chroma expansion (on the device, see
+below), 16-pixel replication
 padding, rANS compress/decompress, and the original output conversion. CPU
 fallback and absence of required extensions fail. Extension paths/hashes and
 Python dependencies are recorded; importing an extension is not proof that it
 works on all tensor shapes. The bounded QCIF smoke currently exposes a custom
 CUDA misaligned-address failure (see validation evidence).
+
+Campaigns up to 2026-09-21 expanded chroma with upstream's `ycbcr420_to_444_np`,
+a `scipy.ndimage.zoom` call on the CPU, inside the encode interval. On the RTX 4070
+host it takes about 27 ms of a 46 ms 1080p frame and 11 ms of a 20 ms 720p frame,
+and pinned `test_video.py` starts its own timer after it.
+Those campaigns' Python encode times, and the encode ratios derived from them,
+include it. The wrapper now expands on the device, as NVCR does, with identical
+encoded streams. Decode times are unaffected.
 
 The historical local path is `/home/oelghati/DCVC-RT/runner/load.py`, which builds
 commands for `test_video_energy.py` with explicit source dimensions, frame count,
@@ -169,13 +178,14 @@ as a cross-framework primary comparison.
 
 ## Bytes
 
-`measurement_metrics.nvcr_bytes` walks actual NVCS v1 records, PacketIO v1 metadata
-and payload lengths, NVAU v1 or v2, and NVI1/NVP1 private syntax. It reports:
+`measurement_metrics.nvcr_bytes` walks actual NVCS v1 or v2 records, PacketIO v1
+metadata and payload lengths, NVAU v1, v2 or compact units, and NVI1/NVP1 private
+syntax. It reports:
 
-- entropy bytes and 20-byte per-frame private syntax;
+- entropy bytes and per-frame private syntax (20 bytes, or 1 in a compact unit);
 - NVAU envelope, identifiers, dependencies/section table, and optional side data;
 - outer packet framing separately from variable key/value metadata;
-- sequence header and per-record 64-bit lengths;
+- sequence header and per-record lengths;
 - inclusive access-unit/packet sizes and complete file length.
 
 Only incremental components enter the reconciliation sum. A successful result
@@ -184,7 +194,8 @@ and actual rANS bytes and performs the same reconciliation. Both expose entropy
 BPP and complete-file BPP separately. Extra BPP uses width × height × frame
 count; overhead bytes per AU use the actual AU count; overhead fraction uses
 complete-file bytes; expansion uses entropy bytes. A zero entropy denominator
-is explicitly unavailable. The legacy 58-byte rule holds only for NVAU v1 with
+is explicitly unavailable. The legacy 58-byte rule holds only for streams written
+by 1.7.0 or earlier, or by an encoder without compact units: NVAU v1 with
 a six-byte identifier plus the current 20-byte private syntax; it never includes
 PacketIO or NVCS overhead. The production-writer fixture tests both NVAU versions
 and variable outer metadata/side sections. One-frame files are supported without

@@ -1,3 +1,5 @@
+#include "../cli/sequence_file.hpp"
+
 #include <nvcr/nvcr.hpp>
 
 #include <algorithm>
@@ -5,7 +7,10 @@
 #include <cstdint>
 #include <array>
 #include <iostream>
+#include <limits>
 #include <span>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -160,12 +165,127 @@ void malformed_and_bounds() {
     }
 }
 
+void compact_unit() {
+    const nvcr::AccessUnit sequence{
+        "dcvcrt", 176, 144, 32, nvcr::FrameType::intra, true, {std::byte{1}}};
+    const nvcr::AccessUnit unit{
+        "dcvcrt", 176, 144, 40, nvcr::FrameType::predicted, false,
+        {std::byte{0x02}, std::byte{0xAA}}};
+    auto wire = nvcr::AccessUnitIO::serialize_compact(unit);
+    const std::vector<std::byte> expected{
+        std::byte{0xC3}, std::byte{40}, std::byte{0x02}, std::byte{0xAA}};
+    expect(wire && wire.value() == expected, "compact unit matches the fixed golden vector");
+    if (!wire) return;
+    expect(nvcr::AccessUnitIO::is_compact(wire.value()) &&
+               !nvcr::AccessUnitIO::has_magic(wire.value()) &&
+               !nvcr::AccessUnitIO::is_compact(golden_v1_access_unit()),
+           "compact and full units are told apart by their first byte");
+    auto parsed = nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence);
+    expect(parsed && parsed.value().model_id == "dcvcrt" && parsed.value().width == 176 &&
+               parsed.value().height == 144 && parsed.value().qp == 40 &&
+               parsed.value().frame_type == nvcr::FrameType::predicted &&
+               !parsed.value().reset_state && parsed.value().payload == unit.payload,
+           "compact unit inherits identity and dimensions from its sequence");
+    expect(!nvcr::AccessUnitIO::serialize_compact(sequence), "intra units have no compact form");
+    expect(!nvcr::AccessUnitIO::deserialize(wire.value()), "a full-unit reader rejects a compact unit");
+    for (std::size_t size = 0; size <= 2; ++size) {
+        expect(!nvcr::AccessUnitIO::deserialize_compact(
+                   std::span(wire.value()).first(size), sequence),
+               "truncated compact unit is rejected");
+    }
+    wire.value()[1] = std::byte{72};
+    expect(!nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence),
+           "compact unit QP is bounded");
+}
+
+std::string file_v1(const std::vector<nvcr::Packet>& packets) {
+    std::string file("NVCS\1\0\0\0", 8);
+    for (const auto& packet : packets) {
+        auto wire = nvcr::PacketIO::serialize(packet);
+        if (!wire) return {};
+        for (unsigned shift = 0; shift < 64U; shift += 8U) {
+            file.push_back(static_cast<char>((wire.value().size() >> shift) & 0xffU));
+        }
+        file.append(reinterpret_cast<const char*>(wire.value().data()), wire.value().size());
+    }
+    return file;
+}
+
+void sequence_file() {
+    // Regular and irregular periods, a step back, and the extremes of the type.
+    std::vector<nvcr::Packet> packets;
+    for (const std::int64_t time : {std::int64_t{0}, std::int64_t{16'667}, std::int64_t{33'333},
+                                    std::int64_t{50'000}, std::int64_t{49'000},
+                                    std::numeric_limits<std::int64_t>::max(),
+                                    std::numeric_limits<std::int64_t>::min()}) {
+        packets.emplace_back(
+            std::vector<std::byte>(packets.size() == 1 ? 300 : 3, std::byte{0x5A}),
+            nvcr::Timestamp{time},
+            packets.empty() ? nvcr::FrameType::intra : nvcr::FrameType::predicted);
+    }
+    std::ostringstream output;
+    nvcr::cli::SequenceWriter writer(output);
+    expect(writer.write_header(), "sequence header is written");
+    std::vector<std::size_t> ends;
+    for (const auto& packet : packets) {
+        expect(writer.write(packet).has_value(), "sequence record is written");
+        ends.push_back(output.str().size());
+    }
+    const auto v2 = output.str();
+    expect(ends[0] == 8 + 3 + 3 && ends[3] - ends[2] == 3 + 3,
+           "a record at a constant period costs a size, a type and one timestamp byte");
+
+    for (const auto& file : {v2, file_v1(packets)}) {
+        std::istringstream input(file);
+        nvcr::cli::SequenceReader reader(input);
+        expect(reader.read_header(), "sequence header is accepted");
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const auto& packet : packets) {
+                auto read = reader.read();
+                expect(read && read.value() && read.value()->timestamp() == packet.timestamp() &&
+                           read.value()->frame_type() == packet.frame_type() &&
+                           std::ranges::equal(read.value()->data(), packet.data()),
+                       "sequence record round-trips");
+            }
+            auto end = reader.read();
+            expect(end && !end.value(), "sequence ends cleanly after its last record");
+            reader.rewind();
+        }
+    }
+    for (std::size_t size = 9; size < ends[1]; ++size) {
+        std::istringstream input(v2.substr(0, size));
+        nvcr::cli::SequenceReader reader(input);
+        expect(reader.read_header(), "truncated file keeps its header");
+        auto read = reader.read();
+        if (size > ends[0]) read = reader.read();
+        expect(size == ends[0] || !read, "truncated record is rejected");
+    }
+    for (const auto& bad : {std::string("NVCS\3\0\0\0", 8), std::string("NVCS\2\0\1\0", 8),
+                            std::string("NVCS\2", 5)}) {
+        std::istringstream input(bad);
+        expect(!nvcr::cli::SequenceReader(input).read_header(), "unknown sequence header is rejected");
+    }
+    const std::string header("NVCS\2\0\0\0", 8);
+    for (const auto& bad : {header + std::string(10, '\xff') + '\1',       // size over 64 bits
+                            header + std::string("\3\2\0abc", 6),          // unknown frame type
+                            header + std::string("\0\0\0", 3),             // empty packet
+                            header + "\xff\xff\xff\xff\x7f" + std::string(8, '\0')}) {  // over the limit
+        std::istringstream input(bad);
+        nvcr::cli::SequenceReader reader(input);
+        expect(reader.read_header() && !reader.read(), "malformed record is rejected");
+    }
+    nvcr::Packet tagged({std::byte{1}}, nvcr::Timestamp{0}, nvcr::FrameType::intra, {{"key", "value"}});
+    expect(!writer.write(tagged), "packet metadata is refused, not dropped");
+}
+
 }  // namespace
 
 int main() {
     v1_roundtrip_and_prefix();
     v2_roundtrip_and_prefix();
     malformed_and_bounds();
+    compact_unit();
+    sequence_file();
     if (failures == 0) {
         std::cout << "NVCR format contract tests passed\n";
     }

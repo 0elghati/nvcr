@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import platform
@@ -25,7 +26,9 @@ PACKAGE = f"nvcr-vtest-{PACKAGE_FAMILY}.tar.gz"
 
 
 class InstallerTests(unittest.TestCase):
-    def run_installer(self, *arguments: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    def run_installer(
+        self, *arguments: str, tag: str = "vtest", releases: list[dict] | None = None
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fixtures = root / "fixtures"
@@ -33,6 +36,7 @@ class InstallerTests(unittest.TestCase):
             fixtures.mkdir()
             mock_bin.mkdir()
             capture = root / "artifact-arguments.txt"
+            (fixtures / "releases.json").write_text(json.dumps(releases or []), encoding="utf-8")
             archive = fixtures / PACKAGE
 
             artifact_script = (
@@ -45,10 +49,14 @@ class InstallerTests(unittest.TestCase):
                 info.size = len(artifact_script)
                 output.addfile(info, io.BytesIO(artifact_script))
 
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            (fixtures / f"{PACKAGE}.sha256").write_text(
-                f"{digest}  {PACKAGE}\n", encoding="utf-8"
-            )
+            content = archive.read_bytes()
+            digest = hashlib.sha256(content).hexdigest()
+            for name in {PACKAGE} | {
+                asset["name"].removesuffix(".sha256")
+                for release in releases or [] for asset in release["assets"]
+            }:
+                (fixtures / name).write_bytes(content)
+                (fixtures / f"{name}.sha256").write_text(f"{digest}  {name}\n", encoding="utf-8")
 
             mock_curl = mock_bin / "curl"
             mock_curl.write_text(
@@ -69,6 +77,7 @@ case "$url" in
         printf '{"name":"%s","browser_download_url":"fixture://%s"},' "$NVCR_TEST_PACKAGE" "$NVCR_TEST_PACKAGE" >> "$destination"
         printf '{"name":"%s.sha256","browser_download_url":"fixture://%s.sha256"}]}' "$NVCR_TEST_PACKAGE" "$NVCR_TEST_PACKAGE" >> "$destination"
         ;;
+    */releases\\?per_page=100) cp "$NVCR_TEST_FIXTURES/releases.json" "$destination" ;;
     fixture://*) cp "$NVCR_TEST_FIXTURES/${url#fixture://}" "$destination" ;;
     *) echo "unexpected URL: $url" >&2; exit 1 ;;
 esac
@@ -87,7 +96,7 @@ esac
                 NVCR_TEST_PACKAGE=PACKAGE,
             )
             result = subprocess.run(
-                ["bash", str(INSTALLER), "--tag", "vtest", *arguments],
+                ["bash", str(INSTALLER), "--tag", tag, *arguments],
                 cwd=ROOT,
                 env=environment,
                 text=True,
@@ -118,6 +127,44 @@ esac
         result, _ = self.run_installer("--profile")
         self.assertEqual(result.returncode, 2)
         self.assertIn("requires at least one profile", result.stderr)
+
+    @staticmethod
+    def release(tag: str, packaged: bool, **fields: bool) -> dict:
+        """A release that has, or lacks, this platform's package."""
+        name = f"nvcr-{tag}-{PACKAGE_FAMILY}.tar.gz"
+        assets = [
+            {"name": name + suffix, "browser_download_url": f"fixture://{name}{suffix}"}
+            for suffix in ("", ".sha256") if packaged
+        ]
+        return {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets} | fields
+
+    def test_latest_skips_releases_without_this_platform(self) -> None:
+        result, arguments = self.run_installer(tag="latest", releases=[
+            self.release("engine-assets", True),
+            self.release("v1.9.0", False),
+            self.release("v1.10.0", False),
+            self.release("v1.8.0", True, draft=True),
+            self.release("v1.7.1", True, prerelease=True),
+            self.release("v1.0.6", True),
+            self.release("v1.0.7", True),
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("install", arguments)
+        self.assertIn(f"v1.10.0 has no {PACKAGE_FAMILY} package; using v1.0.7", result.stderr)
+        self.assertIn("Installing NVCR v1.0.7", result.stdout)
+
+    def test_latest_uses_the_newest_release_when_it_is_complete(self) -> None:
+        result, arguments = self.run_installer(tag="latest", releases=[
+            self.release("v1.0.7", True), self.release("v1.7.0", True)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("install", arguments)
+        self.assertNotIn("has no", result.stderr)
+        self.assertIn("Installing NVCR v1.7.0", result.stdout)
+
+    def test_latest_without_any_package_fails(self) -> None:
+        result, _ = self.run_installer(tag="latest", releases=[self.release("v1.7.0", False)])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"no release has a {PACKAGE_FAMILY} package", result.stderr)
 
 
 if __name__ == "__main__":

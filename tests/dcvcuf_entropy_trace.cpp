@@ -22,6 +22,8 @@
 
 #include "diagnostics.hpp"
 
+#include "../cli/sequence_file.hpp"
+
 #include <nvcr/dcvcrt/backend.hpp>
 #include <nvcr/dcvcuf/backend.hpp>
 #include <nvcr/nvcr.hpp>
@@ -128,37 +130,6 @@ public:
     InstalledObserver& operator=(const InstalledObserver&) = delete;
 };
 
-// The CLI's .nvcr layout: NVCS v1 header, then u64 length + PacketIO record.
-class StreamReader final {
-public:
-    explicit StreamReader(const std::filesystem::path& path) : input_(path, std::ios::binary) {
-        if (!input_) fail("cannot open " + path.string());
-        std::array<char, 8> header{};
-        input_.read(header.data(), header.size());
-        static constexpr std::array<char, 8> expected{'N', 'V', 'C', 'S', 1, 0, 0, 0};
-        if (!input_ || header != expected) fail("unsupported NVCR sequence header");
-    }
-    // False at a clean end of file; throws on a truncated record.
-    bool next(std::vector<std::byte>& record) {
-        std::array<unsigned char, 8> length{};
-        input_.read(reinterpret_cast<char*>(length.data()), length.size());
-        if (input_.gcount() == 0 && input_.eof()) return false;
-        if (input_.gcount() != static_cast<std::streamsize>(length.size()))
-            fail("truncated record length");
-        std::uint64_t size = 0;
-        for (std::size_t index = 0; index < length.size(); ++index)
-            size |= static_cast<std::uint64_t>(length[index]) << (index * 8);
-        if (size > (std::uint64_t{1} << 31)) fail("record length exceeds 2 GiB");
-        record.resize(static_cast<std::size_t>(size));
-        input_.read(reinterpret_cast<char*>(record.data()), static_cast<std::streamsize>(size));
-        if (input_.gcount() != static_cast<std::streamsize>(size)) fail("truncated record");
-        return true;
-    }
-
-private:
-    std::ifstream input_;
-};
-
 struct Outcome {
     bool ok{true};
     std::uint32_t frames{};
@@ -210,23 +181,26 @@ int run(char** argv) {
     auto runtime = nvcr::Runtime::create(configuration.value());
     if (!runtime) fail("runtime: " + runtime.error().describe());
 
-    StreamReader reader(input);
+    std::ifstream stream(input, std::ios::binary);
+    if (!stream) fail("cannot open " + input.string());
+    nvcr::cli::SequenceReader reader(stream);
+    if (!reader.read_header()) fail("unsupported NVCR sequence header");
     std::ofstream yuv(decoded, std::ios::binary | std::ios::trunc);
     if (!yuv) fail("cannot create " + decoded.string());
 
-    std::vector<std::byte> record;
     std::uint32_t unit = 0;
     std::uint64_t written = 0;
     bool failed = false;
-    while (!failed && reader.next(record)) {
-        auto packet = nvcr::PacketIO::deserialize(record);
+    while (!failed) {
+        auto packet = reader.read();
+        if (packet && !packet.value()) break;
         Outcome outcome;
         if (!packet) {
-            trace.unit_begin(unit, nvcr::FrameType::intra, record.size());
+            trace.unit_begin(unit, nvcr::FrameType::intra, 0);
             record_error(outcome, packet.error());
         } else {
-            trace.unit_begin(unit, packet.value().frame_type(), packet.value().size());
-            auto sent = runtime.value().send_access_unit(packet.value());
+            trace.unit_begin(unit, packet.value()->frame_type(), packet.value()->size());
+            auto sent = runtime.value().send_access_unit(*packet.value());
             if (!sent) record_error(outcome, sent.error());
             else drain(runtime.value(), yuv, outcome, written);
         }

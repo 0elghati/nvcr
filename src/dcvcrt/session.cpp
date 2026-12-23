@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include "numerics.hpp"
+#include "payload.hpp"
 #include "../codec/stream_numerics.hpp"
 
 #include "nvcr/bitstream/access_unit.hpp"
@@ -72,11 +73,20 @@ public:
             frame_type.value() == FrameType::intra,
             std::move(encoded.value().payload)};
         // Exact streams state their numerics on random-access units; the
-        // other units of the sequence inherit it and keep NVAU v1 framing.
-        auto serialized = numerics_.exact() && frame_type.value() == FrameType::intra
+        // other units of the sequence inherit it.
+        const auto max_bytes = configuration_.runtime.max_packet_bytes;
+        const bool intra = frame_type.value() == FrameType::intra;
+        if (intra) encoded_sequence_ = sequence_of(access_unit);
+        // A predicted unit states only what its sequence does not.
+        const bool compact = !intra && encoded_sequence_ &&
+            encoded_sequence_->width == access_unit.width &&
+            encoded_sequence_->height == access_unit.height;
+        if (compact) access_unit.payload = compact_predicted_payload(access_unit.payload);
+        auto serialized = compact ? AccessUnitIO::serialize_compact(access_unit, max_bytes)
+            : numerics_.exact() && intra
             ? numerics_.serialize_random_access(std::move(access_unit), configuration_.codec.id, encoded_frames_,
-                                                configuration_.runtime.max_packet_bytes)
-            : AccessUnitIO::serialize(access_unit, configuration_.runtime.max_packet_bytes);
+                                                max_bytes)
+            : AccessUnitIO::serialize(access_unit, max_bytes);
         if (!serialized) return serialized.error();
         ++encoded_frames_;
         Packet packet(std::move(serialized.value()), frame.timestamp(), frame_type.value());
@@ -104,10 +114,24 @@ public:
         }
         std::optional<AccessUnit> access_unit;
         std::span<const std::byte> codec_payload = packet.data();
-        if (AccessUnitIO::has_magic(packet.data())) {
-            auto parsed = AccessUnitIO::deserialize(
-                packet.data(), configuration_.runtime.max_packet_bytes);
+        const bool compact = AccessUnitIO::is_compact(packet.data());
+        if (compact && !decoded_sequence_) {
+            return Error(
+                ErrorCode::malformed_bitstream,
+                "compact access unit without a preceding random-access unit",
+                "dcvcrt");
+        }
+        if (compact || AccessUnitIO::has_magic(packet.data())) {
+            const auto max_bytes = configuration_.runtime.max_packet_bytes;
+            auto parsed = compact
+                ? AccessUnitIO::deserialize_compact(packet.data(), *decoded_sequence_, max_bytes)
+                : AccessUnitIO::deserialize(packet.data(), max_bytes);
             if (!parsed) return parsed.error();
+            if (compact) {
+                parsed.value().payload = expand_predicted_payload(
+                    parsed.value().width, parsed.value().height, parsed.value().qp,
+                    parsed.value().payload);
+            }
             if (parsed.value().model_id != configuration_.stream.bitstream_model_id) {
                 return Error(
                     ErrorCode::malformed_bitstream,
@@ -123,6 +147,7 @@ public:
             access_unit = std::move(parsed.value());
             if (access_unit->reset_state) {
                 decoder_state_.reset();
+                decoded_sequence_ = sequence_of(*access_unit);
             }
             codec_payload = access_unit->payload;
         } else if (numerics_.exact()) {
@@ -189,18 +214,27 @@ public:
 
     void reset_encoder() noexcept {
         encoder_state_.reset();
+        encoded_sequence_.reset();
         backend_->reset_encoder();
         logger_->log(LogLevel::debug, "encoder sequence state reset");
     }
 
     void reset_decoder() noexcept {
         decoder_state_.reset();
+        decoded_sequence_.reset();
         numerics_.reset();
         backend_->reset_decoder();
         logger_->log(LogLevel::debug, "decoder sequence state reset");
     }
 
 private:
+    // The fields compact predicted units inherit from a random-access unit.
+    static AccessUnit sequence_of(const AccessUnit& unit) {
+        return {unit.model_id, unit.width, unit.height, unit.qp, unit.frame_type, true, {}};
+    }
+
+    std::optional<AccessUnit> encoded_sequence_;
+    std::optional<AccessUnit> decoded_sequence_;
     RuntimeConfiguration configuration_;
     std::unique_ptr<codec::CodecBackend> backend_;
     codec::StreamNumerics numerics_{"dcvcrt", std::string(payload_profile)};

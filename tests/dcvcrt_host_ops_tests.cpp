@@ -139,7 +139,7 @@ void ycbcr_to_yuv420_test() {
     constexpr std::int32_t padded_width = 6;
     constexpr std::int32_t padded_height = 4;
     constexpr std::size_t plane = static_cast<std::size_t>(padded_width) * padded_height;
-    std::vector<float> input(3 * plane, 0.875F);
+    std::vector<float> input(3 * plane, 0.873F);
     const float luma[] = {-0.25F, 0.0F, 0.49F / 255.0F, 0.5F / 255.0F,
                           127.49F / 255.0F, 127.5F / 255.0F, 1.0F, 1.25F};
     for (std::int32_t y = 0; y < visible_height; ++y) {
@@ -155,7 +155,7 @@ void ycbcr_to_yuv420_test() {
            "ycbcr_padded_to_yuv420p8 accepts input");
     // Half rounding lifts 127.49/255 to exactly 0.5, and 127.5 rounds away from zero.
     const std::vector<std::uint8_t> expected{0, 0, 0, 0, 128, 128, 255, 255, 223, 223, 223, 223};
-    expect(output == expected, "YCbCr to YUV420P8 rounds luma and truncates chroma");
+    expect(output == expected, "YCbCr to YUV420P8 rounds luma and chroma");
 }
 
 void color_round_trip_test() {
@@ -215,6 +215,7 @@ void encoder_decoder_symmetry_test() {
             means[index] = ops::to_half(latent(generator) * 0.25F);
         }
         for (std::int32_t stage = 0; stage < stages; ++stage) {
+            const float threshold = stage % 2 == 0 ? 0.0F : 2.0F;
             std::vector<Half> mask(count), symbols_full(count), reconstructed(count);
             std::vector<Half> masked_scales(count), symbols(reduced), reduced_scales(reduced);
             std::vector<std::int16_t> encode_indexes(reduced);
@@ -223,19 +224,19 @@ void encoder_decoder_symmetry_test() {
             const bool prepared = quarters ?
                 ops::make_four_way_mask(mask, shape, stage) &&
                     ops::process_with_mask(values, scales, means, mask, {}, symbols_full,
-                                           reconstructed, masked_scales, 0.0F) &&
+                                           reconstructed, masked_scales, threshold) &&
                     ops::reduce_channel_quarters(symbols_full, symbols, shape) &&
                     ops::reduce_channel_quarters(masked_scales, reduced_scales, shape) &&
                     ops::reduce_masked_quarters(scales, mask, decoder_scales, shape) :
                 ops::make_two_way_mask(mask, shape, stage) &&
                     ops::process_with_mask(values, scales, means, mask, {}, symbols_full,
-                                           reconstructed, masked_scales, 0.0F) &&
+                                           reconstructed, masked_scales, threshold) &&
                     ops::reduce_channel_halves(symbols_full, symbols, shape) &&
                     ops::reduce_channel_halves(masked_scales, reduced_scales, shape) &&
                     ops::reduce_masked_halves(scales, mask, decoder_scales, shape);
             expect(prepared, "mask processing accepts input");
-            expect(ops::build_encode_indexes(symbols, reduced_scales, encode_indexes, 0.0F) &&
-                       ops::build_decode_indexes(decoder_scales, decode_indexes, 0.0F),
+            expect(ops::build_encode_indexes(symbols, reduced_scales, encode_indexes, threshold) &&
+                       ops::build_decode_indexes(decoder_scales, decode_indexes, threshold),
                    "index building accepts input");
             bool indexes_match = true;
             for (std::size_t index = 0; index < reduced; ++index) {

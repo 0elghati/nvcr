@@ -133,11 +133,12 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 
 | Format | Writer | Current reader |
 |---|---|---|
-| NVAU v1 | Default writer | Accepted |
+| NVAU v1 | Default writer for random-access units, and for every DCVC-UF and MLVC unit | Accepted |
+| Compact predicted unit | Default writer for DCVC-RT predicted units | Accepted; rejected by 1.7.0 and earlier |
 | NVAU v2 | Explicit sectioned writer; experimental | Accepted |
 | Other NVAU versions | None | Rejected |
-| NVCR packet envelope | Version 1 | Version 1 only |
-| NVCS sequence wrapper | Version 1, flags 0 | Version 1, flags 0 |
+| NVCR packet envelope | Version 1, through `PacketIO`; not written by the CLI | Version 1 only |
+| NVCS sequence wrapper | Version 2, flags 0 | Versions 1 and 2, flags 0; 1.7.0 and earlier read version 1 only |
 | Private codec payload | NVI1 / NVP1 | Corresponding syntax and supported fields |
 
 Acceptance means parsing valid, bounded data. It does not establish support for
