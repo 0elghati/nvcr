@@ -1,0 +1,105 @@
+diff --git a/configure b/configure
+index 1759694..7d4328d 100755
+--- a/configure
++++ b/configure
+@@ -329,6 +329,7 @@ External library support:
+   --enable-mediafoundation enable encoding via MediaFoundation [auto]
+   --disable-metal          disable Apple Metal framework [autodetect]
+   --enable-libmysofa       enable libmysofa, needed for sofalizer filter [no]
++  --enable-libnvcr         enable DCVC-RT neural video via libnvcr [no]
+   --enable-ohcodec         enable OpenHarmony Codec support [no]
+   --enable-openal          enable OpenAL 1.1 capture support [no]
+   --enable-opencl          enable OpenCL processing [no]
+@@ -2063,6 +2064,7 @@ EXTERNAL_LIBRARY_LIST="
+     libmodplug
+     libmp3lame
+     libmysofa
++    libnvcr
+     liboapv
+     libopencv
+     libopencolorio
+@@ -3790,6 +3792,8 @@ libmodplug_demuxer_deps="libmodplug"
+ libmp3lame_encoder_deps="libmp3lame"
+ libmp3lame_encoder_select="audio_frame_queue mpegaudioheader"
+ libmpeghdec_decoder_deps="libmpeghdec"
++libnvcr_decoder_deps="libnvcr"
++libnvcr_encoder_deps="libnvcr"
+ liboapv_encoder_deps="liboapv"
+ libopencore_amrnb_decoder_deps="libopencore_amrnb"
+ libopencore_amrnb_encoder_deps="libopencore_amrnb"
+@@ -7337,6 +7341,7 @@ enabled libopencore_amrnb && { check_pkg_config libopencore_amrnb opencore-amrnb
+                                require libopencore_amrnb opencore-amrnb/interf_dec.h Decoder_Interface_init -lopencore-amrnb; }
+ enabled libopencore_amrwb && { check_pkg_config libopencore_amrwb opencore-amrwb opencore-amrwb/dec_if.h D_IF_init ||
+                                require libopencore_amrwb opencore-amrwb/dec_if.h D_IF_init -lopencore-amrwb; }
++enabled libnvcr           && require_pkg_config libnvcr nvcr nvcr/nvcr_c.h nvcr_open
+ enabled libopencv         && { check_pkg_config libopencv opencv4 opencv2/core/core_c.h cvCreateImageHeader ||
+                                require libopencv opencv2/core/core_c.h cvCreateImageHeader -lopencv_core -lopencv_imgproc; }
+ enabled libopencolorio    && require_pkg_config_cxx libopencolorio "OpenColorIO" OpenColorIO/OpenColorIO.h OCIO_NAMESPACE::Config
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index 1410bd8..74a64f7 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -1192,6 +1192,8 @@ OBJS-$(CONFIG_LIBLC3_DECODER)             += liblc3dec.o
+ OBJS-$(CONFIG_LIBMP3LAME_ENCODER)         += libmp3lame.o
+ OBJS-$(CONFIG_LIBMPEGHDEC_DECODER)        += libmpeghdec.o
+ OBJS-$(CONFIG_LIBOAPV_ENCODER)            += liboapvenc.o
++OBJS-$(CONFIG_LIBNVCR_DECODER)            += libnvcr.o
++OBJS-$(CONFIG_LIBNVCR_ENCODER)            += libnvcr.o
+ OBJS-$(CONFIG_LIBOPENCORE_AMRNB_DECODER)  += libopencore-amr.o
+ OBJS-$(CONFIG_LIBOPENCORE_AMRNB_ENCODER)  += libopencore-amr.o
+ OBJS-$(CONFIG_LIBOPENCORE_AMRWB_DECODER)  += libopencore-amr.o
+diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+index 695214f..8680049 100644
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -805,6 +805,8 @@ extern const FFCodec ff_liblc3_encoder;
+ extern const FFCodec ff_liblc3_decoder;
+ extern const FFCodec ff_libmp3lame_encoder;
+ extern const FFCodec ff_libmpeghdec_decoder;
++extern const FFCodec ff_libnvcr_encoder;
++extern const FFCodec ff_libnvcr_decoder;
+ extern const FFCodec ff_liboapv_encoder;
+ extern const FFCodec ff_libopencore_amrnb_encoder;
+ extern const FFCodec ff_libopencore_amrnb_decoder;
+diff --git a/libavcodec/codec_desc.c b/libavcodec/codec_desc.c
+index a9f21f8..fb20b30 100644
+--- a/libavcodec/codec_desc.c
++++ b/libavcodec/codec_desc.c
+@@ -2009,6 +2009,13 @@ static const AVCodecDescriptor codec_descriptors[] = {
+                      AV_CODEC_PROP_LOSSLESS,
+         .mime_types= MT("image/jxs"),
+     },
++    {
++        .id        = AV_CODEC_ID_NVCR,
++        .type      = AVMEDIA_TYPE_VIDEO,
++        .name      = "nvcr",
++        .long_name = NULL_IF_CONFIG_SMALL("NVCR neural video"),
++        .props     = AV_CODEC_PROP_LOSSY,
++    },
+ 
+     /* various PCM "codecs" */
+     {
+diff --git a/libavcodec/codec_id.h b/libavcodec/codec_id.h
+index 6529f0a..5ce04a1 100644
+--- a/libavcodec/codec_id.h
++++ b/libavcodec/codec_id.h
+@@ -332,6 +332,7 @@ enum AVCodecID {
+     AV_CODEC_ID_APV,
+     AV_CODEC_ID_PRORES_RAW,
+     AV_CODEC_ID_JPEGXS,
++    AV_CODEC_ID_NVCR,
+ 
+     /* various PCM "codecs" */
+     AV_CODEC_ID_FIRST_AUDIO = 0x10000,     ///< A dummy id pointing at the start of audio codecs
+diff --git a/libavformat/matroska.c b/libavformat/matroska.c
+index 60584e2..f9388f1 100644
+--- a/libavformat/matroska.c
++++ b/libavformat/matroska.c
+@@ -93,6 +93,7 @@ const CodecTags ff_mkv_codec_tags[]={
+     {"V_MPEGH/ISO/HEVC" , AV_CODEC_ID_HEVC},
+     {"V_MPEGI/ISO/VVC"  , AV_CODEC_ID_VVC},
+     {"V_MPEG4/MS/V3"    , AV_CODEC_ID_MSMPEG4V3},
++    {"V_NVCR"           , AV_CODEC_ID_NVCR},
+     {"V_PRORES"         , AV_CODEC_ID_PRORES},
+     {"V_REAL/RV10"      , AV_CODEC_ID_RV10},
+     {"V_REAL/RV20"      , AV_CODEC_ID_RV20},

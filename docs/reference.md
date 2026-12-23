@@ -165,7 +165,6 @@ The C interface changes incompatibly only together with `NVCR_C_API_VERSION`. It
 functions are additive between releases, but binaries should still be rebuilt when
 upgrading.
 
-FFmpeg integration, a
-hardware-frame ownership contract, native Windows interface, and standard
-container mapping are planned work, not current API guarantees. See
+A hardware-frame ownership contract and a native Windows interface are planned
+work, not current API guarantees. The [FFmpeg wrapper](ffmpeg.md) is experimental. See
 [Architecture](architecture.md) and [Scope and support](scope-and-support.md).

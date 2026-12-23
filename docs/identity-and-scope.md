@@ -32,8 +32,9 @@ video inference.
 
 NVCR v1.x is released. Its public C++ API and ABI have not been declared stable
 across minor releases. Native Windows and macOS execution, CPU neural inference,
-INT8 release support, FFmpeg integration, standard multimedia containers, and
-additional production codec/provider pairs are not part of the current release.
+INT8 release support, and additional production codec/provider pairs are not part
+of the current release. [FFmpeg with Matroska](ffmpeg.md) is experimental and built
+from source.
 
 See [Architecture](architecture.md) to understand the component boundaries,
 [Installation](installation.md) to choose a delivery path, and
