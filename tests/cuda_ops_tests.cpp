@@ -172,17 +172,14 @@ std::vector<std::uint8_t> reference_ycbcr_to_yuv420p8(
         return static_cast<std::size_t>(channel) * plane +
             static_cast<std::size_t>(y) * padded_width + x;
     };
-    const auto quantize_y = [](float value) {
+    const auto quantize = [](float value) {
         return static_cast<std::uint8_t>(
             std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
-    };
-    const auto quantize_uv = [](float value) {
-        return static_cast<std::uint8_t>(std::clamp(value * 255.0F, 0.0F, 255.0F));
     };
     for (std::int32_t y = 0; y < visible_height; ++y) {
         for (std::int32_t x = 0; x < visible_width; ++x) {
             output[static_cast<std::size_t>(y) * visible_width + x] =
-                quantize_y(__half2float(values[offset(0, y, x)]));
+                quantize(__half2float(values[offset(0, y, x)]));
         }
     }
     for (std::int32_t y = 0; y < visible_height; y += 2) {
@@ -196,8 +193,8 @@ std::vector<std::uint8_t> reference_ycbcr_to_yuv420p8(
                 }
             }
             const auto chroma = static_cast<std::size_t>(y / 2) * uv_width + x / 2;
-            output[y_size + chroma] = quantize_uv(cb_sum * 0.25F);
-            output[y_size + y_size / 4 + chroma] = quantize_uv(cr_sum * 0.25F);
+            output[y_size + chroma] = quantize(cb_sum * 0.25F);
+            output[y_size + y_size / 4 + chroma] = quantize(cr_sum * 0.25F);
         }
     }
     return output;

@@ -43,8 +43,8 @@ also checks its floating reconstruction for non-finite values before converting
 to bytes. Finite checking is excluded from throughput passes.
 
 Serialization remains implementation-specific and is part of deployment quality:
-NVCR crops padded YCbCr, rounds clipped luma with `lround`/`roundf`, and truncates
-clipped 2x2-averaged chroma. Pinned Python crops first, uses `yuv_444_to_420`
+NVCR crops padded YCbCr and rounds clipped luma and clipped 2x2-averaged chroma with
+`roundf` (native DCVC-RT releases up to 1.7.0 truncated chroma). Pinned Python crops first, uses `yuv_444_to_420`
 (2x2 average), rounds scaled FP16 luma with PyTorch round-to-even, and truncates
 scaled chroma. The evaluator does not modify either internal DPB to force
 agreement. These serialization differences are explicitly retained, not hidden
