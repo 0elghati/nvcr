@@ -39,7 +39,9 @@ public:
 
     // Each int16 contains the signed symbol in the high byte and the CDF row
     // index in the low byte, exactly as produced by DCVC-RT build_index_enc.
-    // Entries whose index is skipped_index are not coded.
+    // Entries whose index is skipped_index are not coded. A split stream needs a
+    // coded symbol in each coder, or finish_encode fails; DCVC-RT's z symbols,
+    // which are never skipped, always supply them.
     [[nodiscard]] Result<void> encode_y(
         std::span<const std::int16_t> combined_symbols,
         std::size_t cdf_group);

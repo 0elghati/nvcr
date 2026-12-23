@@ -182,7 +182,7 @@ Result<void> RansCodec::encode_y(
             impl_->encoder1->encode_y(
                 copy_span(symbols.subspan(half)), static_cast<int>(cdf_group));
         }
-        impl_->encoder_has_symbols = true;
+        if (count > 0) impl_->encoder_has_symbols = true;
         return {};
     } catch (const std::exception& exception) {
         return failure("encoding y", exception);

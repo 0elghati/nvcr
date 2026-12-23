@@ -155,6 +155,22 @@ void skipped_latents_test(bool split) {
         expect(decoded_z.has_value() && std::ranges::equal(decoded_z.value(), z_values),
                "symbols after skipped latents decode");
         expect(codec.finish_decode().has_value(), "stream with skipped latents ends cleanly");
+
+        // Without z, too few coded symbols are an error or an empty stream, never a bad one.
+        codec.reset_encoder();
+        expect(codec.encode_y(all, group.value()).has_value(), "y symbols alone encode");
+        auto alone = codec.finish_encode();
+        if (coded.empty()) {
+            expect(alone && alone.value().empty(), "a stream of skipped latents alone is empty");
+        } else if (split && coded.size() < 2) {
+            expect(!alone, "a split stream refuses a coder without symbols");
+        } else {
+            expect(alone && codec.set_stream(alone.value()), "y symbols alone make a stream");
+            auto decoded_alone = codec.decode_y(indexes, group.value());
+            expect(decoded_alone && std::ranges::equal(decoded_alone.value(), symbols) &&
+                       codec.finish_decode(),
+                   "y symbols alone round-trip");
+        }
     }
 }
 
