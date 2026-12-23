@@ -69,6 +69,22 @@ if(NVCR_ENABLE_TENSORRT)
 endif()
 add_test(NAME nvcr_contract_tests COMMAND nvcr_contract_tests)
 
+# The C interface, compiled as C. With an engine bundle it also runs DCVC-RT.
+enable_language(C)
+add_executable(
+    nvcr_c_api_tests
+    c_api_tests.c
+    support/c_api_fixture.cpp
+    support/test_codec/test_codec.cpp
+    support/test_provider/test_provider.cpp)
+set_target_properties(nvcr_c_api_tests PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF LINKER_LANGUAGE CXX)
+target_link_libraries(nvcr_c_api_tests PRIVATE NVCR::nvcr)
+nvcr_set_project_warnings(nvcr_c_api_tests)
+if(NOT MSVC)
+    target_compile_options(nvcr_c_api_tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Werror>)
+endif()
+add_test(NAME nvcr_c_api COMMAND nvcr_c_api_tests)
+
 add_executable(nvcr_format_contract_tests format_contract_tests.cpp)
 target_link_libraries(nvcr_format_contract_tests PRIVATE NVCR::nvcr)
 nvcr_set_project_warnings(nvcr_format_contract_tests)

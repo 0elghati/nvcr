@@ -142,6 +142,8 @@ target_sources(
         src/mlvc/record.cpp
         src/mlvc/registration.cpp
         src/mlvc/session.cpp
+        src/application/open.cpp
+        src/capi/nvcr_c.cpp
         src/runtime/frame.cpp
         src/runtime/packet.cpp
         src/runtime/registry.cpp
@@ -508,7 +510,7 @@ install(
 install(
     DIRECTORY include/
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.hpp")
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(
     FILES "${NVCR_GENERATED_INCLUDE_DIR}/nvcr/common/versions.hpp"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nvcr/common")

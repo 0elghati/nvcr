@@ -17,6 +17,7 @@
 #include "nvcr/dcvcrt/backend.hpp"
 #include "nvcr/dcvcrt/rans_codec.hpp"
 #include "nvcr/memory/memory_pool.hpp"
+#include "nvcr/open.hpp"
 #include "nvcr/provider/provider_api.hpp"
 #include "nvcr/runtime/frame.hpp"
 #include "nvcr/runtime/packet.hpp"
