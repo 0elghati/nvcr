@@ -19,7 +19,6 @@ namespace {
 constexpr std::string_view subsystem = "cuda.fp16";
 constexpr std::size_t in_caller_memory = ~std::size_t{0};
 constexpr int column_multiple = 16;  // the kernels assume strides and sizes that are multiples of this
-constexpr std::size_t buffer_alignment = 256;
 constexpr std::size_t kept_plans = 64;
 // A block runs in strips of rows, so its temporary tensors stay in the GPU's cache.
 // shortcut: sized for the 36 MB cache of an RTX 4070; measure before tuning it for other GPUs.
@@ -91,36 +90,6 @@ struct Plan final {
     std::size_t workspace_bytes{0};
 };
 
-// Gives each buffer the lowest offset that no buffer in use at the same time covers.
-struct Buffer final {
-    std::size_t bytes{0};
-    std::size_t first{0};
-    std::size_t last{0};
-    std::size_t* offset{nullptr};
-};
-
-std::size_t place(std::vector<Buffer>& buffers) {
-    std::stable_sort(buffers.begin(), buffers.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::size_t total = 0;
-    for (std::size_t index = 0; index < buffers.size(); ++index) {
-        auto& buffer = buffers[index];
-        buffer.bytes = (buffer.bytes + buffer_alignment - 1U) / buffer_alignment * buffer_alignment;
-        std::vector<const Buffer*> busy;
-        for (std::size_t other = 0; other < index; ++other) {
-            if (buffers[other].last >= buffer.first) busy.push_back(&buffers[other]);
-        }
-        std::sort(busy.begin(), busy.end(), [](const auto* a, const auto* b) { return *a->offset < *b->offset; });
-        std::size_t offset = 0;
-        for (const auto* used : busy) {
-            if (offset + buffer.bytes <= *used->offset) break;
-            offset = std::max(offset, *used->offset + used->bytes);
-        }
-        *buffer.offset = offset;
-        total = std::max(total, offset + buffer.bytes);
-    }
-    return total;
-}
-
 Result<Plan> make_plan(
     const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted) {
     Plan plan;
@@ -188,6 +157,7 @@ Result<Plan> make_plan(
         auto& life = lives[id];
         if (plan.owner[id] != id || life.first > life.last) continue;
         if (external[id]) {
+            if (program.types[id] != Fp16Type::half) continue;
             // Only sizes the kernels cannot take go through a padded copy.
             if (factors[id] || columns(plan.extents[id]) % column_multiple == 0) continue;
             if (std::find(wanted.begin(), wanted.end(), id) != wanted.end()) life.last = plan.steps.size() - 1U;
@@ -399,7 +369,8 @@ struct Fp16Executor::Impl final {
         for (const auto group : {inputs, outputs}) {
             for (const auto& tensor : group) {
                 const auto id = program.find(tensor.name);
-                if (id == tensors || tensor.data == nullptr || tensor.channels != program.channels[id]) {
+                if (id == tensors || tensor.data == nullptr || tensor.channels != program.channels[id] ||
+                    (tensor.interleaved && program.types[id] != Fp16Type::int32)) {
                     return unusable(program.name + ": missing or misshapen tensor " + std::string(tensor.name));
                 }
                 callers[id] = &tensor;
@@ -430,6 +401,11 @@ struct Fp16Executor::Impl final {
         const auto dense = [&](std::size_t id) -> ops::View {
             const auto extent = plan.extents[id];
             return {callers[id]->data, program.channels[id], extent.height, extent.width, columns(extent)};
+        };
+        const auto integers = [&](std::size_t id) -> fx::Values {
+            auto* data = static_cast<std::int32_t*>(callers[id]->data);
+            if (callers[id]->interleaved) return {data, program.channels[id], 1};
+            return {data, 1, columns(plan.extents[id])};
         };
         const auto through_copy = [&](std::size_t id) {
             return callers[id] != nullptr && plan.owner[id] == id && plan.offsets[id] != in_caller_memory;
@@ -473,6 +449,30 @@ struct Fp16Executor::Impl final {
                 break;
             case Fp16Step::Op::scale:
                 status = check(ops::scale(view(input), factors, view(step.output), stream), "scale");
+                break;
+            case Fp16Step::Op::picture:
+                status = check(ops::picture(static_cast<const std::uint8_t*>(callers[input]->data),
+                                            static_cast<const std::uint8_t*>(callers[step.inputs[1]]->data),
+                                            view(step.output), stream), "picture");
+                break;
+            case Fp16Step::Op::real:
+                status = check(ops::real(integers(input), step.shift, view(step.output), stream), "real");
+                break;
+            case Fp16Step::Op::bytes:
+                status = check(ops::bytes(view(input), step.first, step.factor, dense(step.output), stream), "bytes");
+                break;
+            case Fp16Step::Op::pad:
+                status = check(ops::pad(view(input), view(step.output), stream), "pad");
+                break;
+            case Fp16Step::Op::round:
+                status = check(ops::round(view(input), step.shift, integers(step.output), stream), "round");
+                break;
+            case Fp16Step::Op::choose:
+                status = check(ops::choose(view(input), integers(step.inputs[1]), integers(step.inputs[2]), step.shift,
+                                           step.groups, program.channels[step.output], integers(step.output), stream), "choose");
+                break;
+            case Fp16Step::Op::rows:
+                status = check(ops::rows(integers(input), integers(step.inputs[1]), dense(step.output), stream), "rows");
                 break;
             case Fp16Step::Op::concat: {
                 auto out = view(step.output);

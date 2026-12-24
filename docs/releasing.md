@@ -120,8 +120,10 @@ released before MLVC reject entries they do not know: DCVC-RT uses
 backends. Stage MLVC bundles with
 `scripts/release_engine_assets.sh --asset-release engine-assets-mlvc`.
 
-A bundle with nvcr.fx.v1 plans carries their programs in `normative/`.
-Installers up to 1.6.0 reject DCVC-RT bundles with these plans, so those go to
+A bundle for nvcr.fx.v1 carries the exact programs in `normative/`
+(`scripts/backends/fx_bundle.py`). NVCR up to 1.9 also needs a TensorRT plan per exact
+stage, `<stage>.fx.plan`, built by its own `nvcr-fx-plans`; newer versions ignore them.
+Installers up to 1.6.0 reject DCVC-RT bundles for nvcr.fx.v1, so those go to
 `engine-assets-dcvcrt-fx` and install with
 `nvcr-artifacts install --asset-release engine-assets-dcvcrt-fx`. The upload
 workflow refuses them on any other release. That includes `p_encode.plan` and

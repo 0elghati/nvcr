@@ -74,6 +74,10 @@ struct Program final {
 // SHA-256 (lowercase hex) of <directory>/<stage>.fxprog.json: the program's identity.
 [[nodiscard]] Result<std::string> program_digest(const std::filesystem::path& directory, std::string_view stage);
 
+// The tensors on the way to `output`, in order, at which a run can stop and carry on: of everything computed up to
+// there, the rest needs only this one tensor.
+[[nodiscard]] std::vector<std::size_t> waypoints(const Program& program, std::size_t output);
+
 // The reference kernels are the plain loops of fx.hpp; tiled computes the same
 // integers faster and stays checked against them.
 enum class Kernels : std::uint8_t { tiled, reference };

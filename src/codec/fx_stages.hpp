@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <span>
 #include <string_view>
@@ -32,12 +33,13 @@ struct Buffer final {
         return static_cast<std::size_t>(shape[0] * shape[1] * shape[2] * shape[3]);
     }
     [[nodiscard]] std::size_t bytes() const;
-    [[nodiscard]] std::span<std::int32_t> ints() const {
-        return {reinterpret_cast<std::int32_t*>(handle->host_bytes().data()), count()};
+    // The elements of a host buffer.
+    template <class T>
+    [[nodiscard]] std::span<T> as() const {
+        return {reinterpret_cast<T*>(handle->host_bytes().data()), count()};
     }
-    [[nodiscard]] std::span<std::uint16_t> halves() const {
-        return {reinterpret_cast<std::uint16_t*>(handle->host_bytes().data()), count()};
-    }
+    [[nodiscard]] std::span<std::int32_t> ints() const { return as<std::int32_t>(); }
+    [[nodiscard]] std::span<std::uint16_t> halves() const { return as<std::uint16_t>(); }
 };
 
 // host: the codec reads or writes the values; otherwise device memory is preferred.
@@ -57,6 +59,21 @@ private:
 struct Bind final {
     std::string_view name;
     const Buffer* buffer;
+};
+
+// Submits stages that run one after the other. Keeps their buffers until they are done, so a pooled buffer comes
+// back when neither the codec nor a stage needs it any more. When a stage fails, the next call says so, and whatever
+// was submitted up to then is over.
+class Queue final {
+public:
+    [[nodiscard]] Result<api::Completion> submit(api::IProviderSession& session, const api::ExecutableStage& stage,
+                                                 const std::vector<Bind>& in, const std::vector<Bind>& out);
+    // Until this stage and all before it are done.
+    [[nodiscard]] Result<void> wait(const api::Completion& last);
+
+private:
+    Result<void> finish_first();
+    std::deque<api::Completion> running_;
 };
 
 // A codec's nvcr.fx.v1 stage: its program and the program's tensors (empty names pad).

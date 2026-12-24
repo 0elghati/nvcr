@@ -15,7 +15,8 @@ namespace {
 
 constexpr std::string_view subsystem = "cuda.fp16";
 constexpr std::string_view magic = "NVCRF16\n";
-constexpr std::string_view format = "nvcr.fp16-pack.v1";
+constexpr std::string_view format = "nvcr.fp16-pack.v2";
+constexpr std::string_view first_format = "nvcr.fp16-pack.v1";  // the same with fewer steps
 constexpr std::int64_t max_channels = 1 << 16;
 constexpr std::uint64_t max_header_bytes = 64ULL << 20U;
 using Json = detail::json::Value;
@@ -106,8 +107,32 @@ private:
 
 const std::map<std::string, Op, std::less<>> op_names{
     {"conv", Op::conv}, {"block", Op::block}, {"unfold", Op::unfold}, {"shuffle", Op::shuffle},
-    {"unshuffle", Op::unshuffle}, {"scale", Op::scale}, {"concat", Op::concat},
+    {"unshuffle", Op::unshuffle}, {"scale", Op::scale}, {"concat", Op::concat}, {"picture", Op::picture},
+    {"real", Op::real}, {"bytes", Op::bytes}, {"pad", Op::pad}, {"round", Op::round}, {"choose", Op::choose},
+    {"rows", Op::rows},
 };
+
+const std::map<std::string, Fp16Type, std::less<>> type_names{
+    {"half", Fp16Type::half}, {"int32", Fp16Type::int32}, {"uint8", Fp16Type::uint8}, {"int16", Fp16Type::int16},
+};
+
+// The types of a step's inputs and of its output. A step of halves can have any number of inputs.
+struct Signature final {
+    std::vector<Fp16Type> inputs;
+    Fp16Type output{Fp16Type::half};
+};
+Signature signature(Op op) {
+    using enum Fp16Type;
+    switch (op) {
+    case Op::picture: return {{uint8, uint8}, half};
+    case Op::real: return {{int32}, half};
+    case Op::bytes: return {{half}, uint8};
+    case Op::round: return {{half}, int32};
+    case Op::choose: return {{half, int32, int32}, int32};
+    case Op::rows: return {{int32, int32}, int16};
+    default: return {};
+    }
+}
 
 Fp16Layer read_layer(Reader& read, const Json& json, std::size_t rows, std::size_t columns) {
     Fp16Layer layer;
@@ -140,9 +165,18 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
     }
     step.op = op->second;
     if (step.op == Op::conv || step.op == Op::block) step.scaled = read.flag(json, "scaled");
+    const auto types = signature(step.op);
     const auto parts = step.inputs.size() - (step.scaled || step.op == Op::scale ? 1U : 0U);
-    read.require(parts >= 1U && parts <= (step.op == Op::concat ? step.inputs.size() : step.op == Op::conv ? 2U : 1U),
+    const auto most = step.op == Op::concat ? step.inputs.size() : step.op == Op::conv ? 2U
+                                            : std::max<std::size_t>(1U, types.inputs.size());
+    read.require(parts >= std::max<std::size_t>(1U, types.inputs.size()) && parts <= most,
                  "a step has the wrong number of inputs");
+    if (!read.ok()) return step;
+    for (std::size_t index = 0; index < step.inputs.size(); ++index) {
+        read.require(program.types[step.inputs[index]] == (index < types.inputs.size() ? types.inputs[index] : Fp16Type::half),
+                     "a step reads a tensor of the wrong type");
+    }
+    read.require(program.types[step.output] == types.output, "a step writes a tensor of the wrong type");
     std::int64_t in = 0;
     for (std::size_t index = 0; index < parts; ++index) in += program.channels[step.inputs[index]];
     const std::int64_t out = program.channels[step.output];
@@ -199,6 +233,38 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
     case Op::concat:
         read.require(in == out, "a concat has the wrong number of channels");
         break;
+    case Op::picture:
+        read.require(in == 3 && out == 3 && program.channels[step.inputs[0]] == 1, "a picture has one luma and two chroma channels");
+        break;
+    case Op::bytes:
+        step.first = static_cast<int>(read.integer(json, "first", 0, max_channels));
+        step.factor = static_cast<int>(read.integer(json, "factor", 1, 2));
+        read.require(step.first + out <= in, "bytes of channels that do not exist");
+        break;
+    case Op::pad:
+        step.factor = static_cast<int>(read.integer(json, "factor", 1, 64));
+        read.require(in == out, "a pad changes the number of channels");
+        break;
+    case Op::real:
+    case Op::round:
+        step.shift = static_cast<int>(read.integer(json, "shift", 0, 24));
+        read.require(in == out, "a conversion changes the number of channels");
+        break;
+    case Op::choose: {
+        step.shift = static_cast<int>(read.integer(json, "shift", 0, 24));
+        const auto& groups = read.array(json, "groups");
+        read.require(groups.size() == step.groups.size(), "a choice needs a group for each parity");
+        const std::int64_t count = program.channels[step.inputs[0]] / std::max<std::int64_t>(out, 1);
+        for (std::size_t index = 0; index < std::min(groups.size(), step.groups.size()); ++index) {
+            step.groups[index] = static_cast<int>(read.integer(&groups[index], 0, std::max<std::int64_t>(count, 1) - 1));
+        }
+        read.require(program.channels[step.inputs[0]] == count * out && program.channels[step.inputs[1]] == count * out &&
+                         program.channels[step.inputs[2]] == out, "a choice has the wrong number of channels");
+        break;
+    }
+    case Op::rows:
+        read.require(in == 2 * out && program.channels[step.inputs[0]] == out, "rows have the wrong number of channels");
+        break;
     }
     return step;
 }
@@ -209,6 +275,10 @@ Fp16Program read_program(Reader& read, const Json& json, std::size_t kernels) {
     for (const auto& tensor : read.array(json, "tensors")) {
         program.tensor_names.push_back(read.text(tensor, "name"));
         program.channels.push_back(static_cast<int>(read.integer(tensor, "channels", 1, max_channels)));
+        const auto* type = tensor.find("type");
+        const auto known = type_names.find(type == nullptr ? "half" : type->string_value);
+        read.require(known != type_names.end(), "a tensor has an unknown type");
+        program.types.push_back(known == type_names.end() ? Fp16Type::half : known->second);
     }
     program.inputs = read.indexes(json, "inputs", program.channels.size());
     program.outputs = read.indexes(json, "outputs", program.channels.size());
@@ -224,6 +294,11 @@ Fp16Program read_program(Reader& read, const Json& json, std::size_t kernels) {
         program.steps.push_back(std::move(step));
     }
     for (const auto id : program.outputs) read.require(written[id], "an output is never written");
+    for (std::size_t id = 0; id < program.types.size(); ++id) {
+        const auto listed = [&](const auto& ids) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+        read.require(program.types[id] == Fp16Type::half || listed(program.inputs) || listed(program.outputs),
+                     "a tensor inside a program must be of halves");
+    }
     return program;
 }
 
@@ -259,7 +334,8 @@ Result<Fp16Pack> Fp16Pack::load(const std::filesystem::path& path) {
     auto json = detail::json::parse(header, subsystem);
     if (!json) return json.error();
     Reader read(pack.data.size());
-    read.require(read.text(json.value(), "format") == format, "unsupported format");
+    const auto version = read.text(json.value(), "format");
+    read.require(version == format || version == first_format, "unsupported format");
     read.require(read.integer(json.value(), "data_bytes", 0, std::numeric_limits<std::int64_t>::max()) ==
                      static_cast<std::int64_t>(pack.data.size()), "the file is truncated");
     for (const auto& item : read.array(json.value(), "kernels")) {
@@ -334,6 +410,27 @@ Result<std::vector<Extent>> infer_extents(
             for (const auto id : step.inputs) {
                 out.height = std::min(out.height, extents[id].height);
                 out.width = std::min(out.width, extents[id].width);
+            }
+            break;
+        case Op::picture:
+            if (Extent{2 * extents[step.inputs[1]].height, 2 * extents[step.inputs[1]].width} != out) {
+                return invalid(program.name + ": the chroma planes need half the size of the picture");
+            }
+            break;
+        case Op::bytes:
+            out.height /= step.factor;
+            out.width /= step.factor;
+            break;
+        case Op::pad:
+            out.height = (out.height + step.factor - 1) / step.factor * step.factor;
+            out.width = (out.width + step.factor - 1) / step.factor * step.factor;
+            break;
+        case Op::real:
+        case Op::round: break;
+        case Op::choose:
+        case Op::rows:
+            for (const auto id : step.inputs) {
+                if (extents[id] != out) return invalid(program.name + ": " + program.tensor_names[id] + " has the wrong size");
             }
             break;
         case Op::conv:

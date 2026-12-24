@@ -180,7 +180,25 @@ python scripts/backends/dcvcrt/export_fp16_pack.py \
 the programs and leaves that bundle's plans unloaded; without the file, or on an older
 GPU, it runs the plans. Native files written one way do not decode the other way, as
 with any other change of engines. The published bundles do not contain the file yet.
-See the [format](spec/fp16-pack-v1.md).
+See the [format](spec/fp16-pack.md).
+
+### Add the exact stages
+
+`--numerics nvcr.fx.v1` needs the exact programs of DCVC-RT in the bundle. They depend
+neither on the picture size nor on the GPU, and NVCR runs them on its own kernels:
+
+```bash
+python scripts/backends/dcvcrt/export_fx_programs.py \
+  --dcvcrt-root /path/to/DCVC-RT \
+  --config configs/numerics/dcvcrt-fx.json --output-dir build/fx-dcvcrt
+python scripts/backends/fx_bundle.py --programs build/fx-dcvcrt \
+  build/engines-rtx4070-exact/1080p
+```
+
+The networks around them, which are not normative, come from the FP16 programs above
+when the bundle has them, and from `p_encode.plan` and `p_display.plan` otherwise. With
+the FP16 programs, exact 1080p encoding is 1.7 times as fast on an RTX 4070
+([evidence](../evidence/fx-cuda-programs-rtx4070-20261224.md)).
 
 ### Broader desktop hardware classes
 

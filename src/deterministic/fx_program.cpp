@@ -3,6 +3,7 @@
 #include "../common/json.hpp"
 #include "../common/sha256.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -411,6 +412,24 @@ Result<Program> load_program(const std::filesystem::path& directory, std::string
         program.nodes.push_back(std::move(node.value()));
     }
     return program;
+}
+
+std::vector<std::size_t> waypoints(const Program& program, std::size_t output) {
+    std::vector<std::size_t> last_use(program.tensor_names.size(), 0);  // the node after it; 0: nobody needs the tensor
+    last_use[output] = program.nodes.size() + 1U;
+    for (std::size_t at = program.nodes.size(); at-- > 0U;) {
+        if (last_use[program.nodes[at].output] == 0U) continue;
+        for (const auto id : program.nodes[at].inputs) last_use[id] = std::max(last_use[id], at + 1U);
+    }
+    std::vector<std::size_t> found;
+    std::vector<std::size_t> live;
+    for (std::size_t at = 0; at < program.nodes.size() && program.nodes[at].output != output; ++at) {
+        if (last_use[program.nodes[at].output] == 0U) continue;
+        live.push_back(program.nodes[at].output);
+        std::erase_if(live, [&](std::size_t id) { return last_use[id] <= at + 1U; });
+        if (live.size() == 1U && (found.empty() || found.back() != live[0])) found.push_back(live[0]);
+    }
+    return found;
 }
 
 Result<std::vector<Tensor>> run(const Program& program, std::span<const Tensor> inputs, Kernels kernels) {

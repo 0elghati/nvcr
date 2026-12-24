@@ -227,9 +227,9 @@ def main() -> None:
     missing = [name for name in required_files if not (args.engines / name).is_file()]
     if missing:
         raise SystemExit("engine bundle is incomplete: " + ", ".join(missing))
-    # nvcr.fx.v1 plans (add_fx_plans.py) stay listed when the manifest is rewritten.
-    fx_plans = sorted(path.name for path in args.engines.glob("*.fx.plan*"))
-    file_hashes = {name: sha256(args.engines / name) for name in (*required_files, *fx_plans)}
+    # An FP16 pack (export_fp16_pack.py --bundle) stays listed when the manifest is rewritten.
+    packs = sorted(path.name for path in args.engines.glob("*.fp16"))
+    file_hashes = {name: sha256(args.engines / name) for name in (*required_files, *packs)}
     checksum_path = args.engines / "engine.sha256"
     checksum_path.write_text(
         "".join(f"{file_hashes[name]}  {name}\n" for name in sorted(file_hashes)),

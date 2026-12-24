@@ -1,6 +1,6 @@
 # DCVC-RT as FP16 GPU programs (2026-12-24)
 
-DCVC-RT's networks run from one [FP16 pack](../docs/spec/fp16-pack-v1.md) instead of
+DCVC-RT's networks run from one [FP16 pack](../docs/spec/fp16-pack.md) instead of
 the TensorRT plans. Compared with the level 5 engines of
 [the same day](dcvcrt-engine-level5-rtx4070-20261224.md):
 

@@ -159,6 +159,122 @@ cudaError_t gather(const View& in, const View& out, cudaStream_t stream) {
     return cudaGetLastError();
 }
 
+struct Picture {
+    const std::uint8_t* luma;
+    const std::uint8_t* chroma;
+    int height, width;
+    __device__ __half operator()(int c, int y, int x) const {
+        const int v = c == 0 ? luma[y * width + x] : chroma[((c - 1) * (height / 2) + y / 2) * (width / 2) + x / 2];
+        return __float2half(static_cast<float>(v) / 255.0F);
+    }
+};
+
+__device__ __forceinline__ int read(const fx::Values& v, int c, long long n) {
+    return v.data[n * v.position_step + c * v.channel_step];
+}
+
+struct Real {
+    fx::Values in;
+    int width;
+    float unit;
+    __device__ __half operator()(int c, int y, int x) const {
+        return __float2half(static_cast<float>(read(in, c, y * width + x)) * unit);
+    }
+};
+
+struct Pad {
+    const __half* in;
+    int height, width, stride;
+    __device__ __half operator()(int c, int y, int x) const {
+        return in[static_cast<long long>(c) * stride + min(y, height - 1) * width + min(x, width - 1)];
+    }
+};
+
+// The same as Real for interleaved integers: a warp reads whole memory lines, 32 channels of one position at a time,
+// and each of its threads collects a run of positions of its channel.
+constexpr int run_vectors = 2;
+__global__ void deinterleave(const fx::Values in, float unit, Lanes* out, int channels, int positions, int stride) {
+    const int channel = blockIdx.y * 32 + threadIdx.x % 32;
+    if (channel >= channels) return;
+    for (int vector = 0; vector < run_vectors; ++vector) {
+        const int first = ((blockIdx.x * (threads / 32) + threadIdx.x / 32) * run_vectors + vector) * lanes;
+        if (first >= stride) return;
+        Lanes values;
+        for (int lane = 0; lane < lanes; ++lane) {
+            const int n = first + lane;
+            values.value[lane] = __float2half(n < positions ? static_cast<float>(read(in, channel, n)) * unit : 0.0F);
+        }
+        out[(static_cast<long long>(channel) * stride + first) / lanes] = values;
+    }
+}
+
+// Sources of integers.
+struct Bytes {
+    const __half* in;
+    int width, stride, first, factor;
+    __device__ std::uint8_t operator()(int c, int y, int x) const {
+        const __half* plane = in + static_cast<long long>(first + c) * stride;
+        if (factor == 1) return static_cast<std::uint8_t>(fminf(fmaxf(__half2float(plane[y * width + x]), 0.0F), 1.0F) * 255.0F + 0.5F);
+        const __half* cell = plane + (y * width + x) * 2;
+        const float sum = __half2float(cell[0]) + __half2float(cell[1]) + __half2float(cell[width]) + __half2float(cell[width + 1]);
+        return static_cast<std::uint8_t>(fminf(fmaxf(sum * 0.25F * 255.0F, 0.0F), 255.0F));
+    }
+};
+struct Round {
+    const __half* in;
+    int width, stride, shift;
+    __device__ int operator()(int c, int y, int x) const {
+        const float v = roundf(__half2float(in[static_cast<long long>(c) * stride + y * width + x]));
+        return static_cast<int>(fminf(fmaxf(v, -128.0F), 127.0F)) * (1 << shift);
+    }
+};
+struct Choose {
+    const __half* in;
+    fx::Values steps, means;
+    int width, stride, channels;
+    int groups[4];
+    float unit;
+    __device__ int operator()(int c, int y, int x) const {
+        const int n = y * width + x;
+        const int from = groups[2 * (y % 2) + x % 2] * channels + c;
+        const float step = fmaxf(static_cast<float>(read(steps, from, n)) * unit, 0.5F);
+        const float v = __half2float(in[static_cast<long long>(from) * stride + n]) / step -
+            static_cast<float>(read(means, c, n)) * unit;
+        return static_cast<int>(fminf(fmaxf(rintf(v), -128.0F), 127.0F));
+    }
+};
+struct Rows {
+    fx::Values symbols, indexes;
+    int width;
+    __device__ std::int16_t operator()(int c, int y, int x) const {
+        const int n = y * width + x;
+        return static_cast<std::int16_t>((read(symbols, c, n) & 255) << 8 | (read(indexes, c, n) & 255));
+    }
+};
+
+// Writes integers in the order they lie in memory: planes, or all channels of a position together.
+constexpr int store_rounds = 8;
+template <class T, class Source>
+__global__ void store(Source source, T* out, bool interleaved, int channels, int height, int width) {
+    const int positions = height * width;
+    const long long count = static_cast<long long>(channels) * positions;
+    for (int round = 0; round < store_rounds; ++round) {
+        const long long at = (static_cast<long long>(blockIdx.x) * store_rounds + round) * threads + threadIdx.x;
+        if (at >= count) return;
+        const int n = static_cast<int>(interleaved ? at / channels : at % positions);
+        const int c = static_cast<int>(interleaved ? at % channels : at / positions);
+        out[at] = source(c, n / width, n % width);
+    }
+}
+
+template <class T, class Source>
+cudaError_t write(Source source, T* out, bool interleaved, int channels, int height, int width, cudaStream_t stream) {
+    const auto count = static_cast<long long>(channels) * height * width;
+    store<<<static_cast<unsigned>((count + threads * store_rounds - 1) / (threads * store_rounds)), threads, 0, stream>>>(
+        source, out, interleaved, channels, height, width);
+    return cudaGetLastError();
+}
+
 template <class Source>
 cudaError_t run(Source source, const View& out, cudaStream_t stream) {
     const dim3 grid(static_cast<unsigned>((out.stride + threads * lanes - 1) / (threads * lanes)),
@@ -205,6 +321,46 @@ cudaError_t depthwise(View in, const void* weights, const void* bias, View out, 
         half(in), static_cast<const __half*>(weights), static_cast<const __half*>(bias),
         const_cast<__half*>(half(out)), out.height, out.width, in.stride, out.stride, above, below);
     return cudaGetLastError();
+}
+
+cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, View out, cudaStream_t stream) {
+    return run(Picture{luma, chroma, out.height, out.width}, out, stream);
+}
+
+cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream) {
+    const float unit = 1.0F / static_cast<float>(1 << shift);
+    if (in.channel_step != 1) return run(Real{in, out.width, unit}, out, stream);
+    const int run_length = threads / 32 * run_vectors * lanes;
+    deinterleave<<<dim3(static_cast<unsigned>((out.stride + run_length - 1) / run_length),
+                        static_cast<unsigned>((out.channels + 31) / 32)), threads, 0, stream>>>(
+        in, unit, static_cast<Lanes*>(const_cast<void*>(out.data)), out.channels, out.height * out.width, out.stride);
+    return cudaGetLastError();
+}
+
+cudaError_t bytes(View in, int first, int factor, View out, cudaStream_t stream) {
+    return write(Bytes{half(in), in.width, in.stride, first, factor},
+                 static_cast<std::uint8_t*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
+}
+
+cudaError_t pad(View in, View out, cudaStream_t stream) {
+    return run(Pad{half(in), in.height, in.width, in.stride}, out, stream);
+}
+
+cudaError_t round(View in, int shift, fx::Values out, cudaStream_t stream) {
+    return write(Round{half(in), in.width, in.stride, shift}, out.data, out.channel_step == 1, in.channels, in.height,
+                 in.width, stream);
+}
+
+cudaError_t choose(View in, fx::Values steps, fx::Values means, int shift, const std::array<int, 4>& groups, int channels,
+                   fx::Values out, cudaStream_t stream) {
+    return write(Choose{half(in), steps, means, in.width, in.stride, channels, {groups[0], groups[1], groups[2], groups[3]},
+                        1.0F / static_cast<float>(1 << shift)},
+                 out.data, out.channel_step == 1, channels, in.height, in.width, stream);
+}
+
+cudaError_t rows(fx::Values symbols, fx::Values indexes, View out, cudaStream_t stream) {
+    return write(Rows{symbols, indexes, out.width}, static_cast<std::int16_t*>(const_cast<void*>(out.data)), false,
+                 out.channels, out.height, out.width, stream);
 }
 
 }  // namespace nvcr::cuda::ops

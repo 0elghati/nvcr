@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exports DCVC-RT's networks as an FP16 pack (docs/spec/fp16-pack-v1.md).
+"""Exports DCVC-RT's networks as an FP16 pack (docs/spec/fp16-pack.md).
 
 Reads the pinned cvpr2025 checkpoints with DCVC-RT's own model code. The stages keep the names, inputs and
 outputs of the TensorRT plans they replace. They also name the tensors where a codec can stop and carry on:
@@ -65,12 +65,15 @@ def p_reference_feature(p, net):
     extract(p, net, p.run(net.feature_adaptor_p, feature), q_feature)
 
 
-def p_analysis(p, net):
-    frame, context, q_encoder = p.input("frame", 3), p.input("context", 256), p.input("q_encoder", 256)
+def analyse(p, net, frame, context, q_encoder):
     e = net.encoder
     x = p.fused(e.conv1, e.conv2[0].adaptor, p.unshuffle(frame, 8), context)
     x = p.run(e.conv2[1:], p.block(e.conv2[0], x, adapt=False))
-    p.output(p.run(e.down, p.run(e.conv3, x, q_encoder)), "y")
+    return p.output(p.run(e.down, p.run(e.conv3, x, q_encoder)), "y")
+
+
+def p_analysis(p, net):
+    analyse(p, net, p.input("frame", 3), p.input("context", 256), p.input("q_encoder", 256))
 
 
 def p_hyper_analysis(p, net):
@@ -88,17 +91,52 @@ def p_spatial_prior(p, net):
     p.output(p.run(net.y_spatial_prior.conv, p.input("context", 512)), "scales_means")
 
 
+def draw(p, net, feature, q_recon):
+    r = net.recon_generation_net
+    return p.shuffle(p.run(r.head, p.run(r.conv, feature, q_recon)), 8, clamped=True)
+
+
 def p_synthesis(p, net):
     y_hat, context = p.input("y_hat", 128), p.input("context", 256)
     q_decoder, q_recon = p.input("q_decoder", 256), p.input("q_recon", 320)
-    d, r = net.decoder, net.recon_generation_net
+    d = net.decoder
     x = p.run(d.conv1, (p.run(d.up, y_hat), context))
     feature = p.output(p.run(d.conv2, x, q_decoder), "feature")
-    p.output(p.shuffle(p.run(r.head, p.run(r.conv, feature, q_recon)), 8, clamped=True), "frame_hat")
+    p.output(draw(p, net, feature, q_recon), "frame_hat")
+
+
+# What surrounds the exact stages of an nvcr.fx.v1 stream (DCVC-RT's fx backend), whose tensors are integers at 2^-FA.
+# None of it is normative: the encoder's networks and choices, and the picture shown.
+FA = 14
+
+
+def p_encode(p, net):
+    frame = p.picture(p.input("luma", 1, "uint8"), p.input("chroma", 2, "uint8"))
+    context = p.real(p.input("context", 256, "int32"), FA)
+    y = analyse(p, net, frame, context, p.input("q_encoder", 256))
+    z = p.run(net.hyper_encoder.conv, p.pad(y, 4))
+    p.output(p.round(z, 0), "z_symbols")
+    p.output(p.round(z, FA), "z_fixed")
+
+
+def p_symbols(p, net, step):
+    """The symbols of a spatial step. In step 0 the first half of the channels codes the positions whose row and column
+    are both even or both odd, and the second half the others; in step 1 the other way around."""
+    y, q = p.input("y", 128), p.input("q", 128, "int32")
+    means, indexes = p.input("means", 64, "int32"), p.input("indexes", 64, "int32")
+    symbols = p.output(p.choose(y, q, means, FA, [0, 1, 1, 0] if step == 0 else [1, 0, 0, 1]), "symbols")
+    p.output(p.rows(symbols, indexes), "rows")
+
+
+def p_display(p, net):
+    frame = draw(p, net, p.real(p.input("feature", 256, "int32"), FA), p.input("q_recon", 320))
+    p.output(p.bytes(frame, 0, 1, 1), "luma")
+    p.output(p.bytes(frame, 1, 2, 2), "chroma")
 
 
 INTRA = (i_analysis, i_hyper_analysis, i_hyper_synthesis, i_synthesis)
-PREDICTED = (p_reference_frame, p_reference_feature, p_analysis, p_hyper_analysis, p_prior, p_spatial_prior, p_synthesis)
+PREDICTED = (p_reference_frame, p_reference_feature, p_analysis, p_hyper_analysis, p_prior, p_spatial_prior, p_synthesis,
+             p_encode, p_display)
 
 
 def main():
@@ -120,6 +158,8 @@ def main():
     video = load(args.dcvcrt_root, "cvpr2025_video.pth.tar", VIDEO_SHA256, DMC)
     for stage in PREDICTED:
         stage(Program(pack, stage.__name__), video)
+    for step in (0, 1):
+        p_symbols(Program(pack, f"p_symbols_{step}"), video, step)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     pack.write(args.output)
     print(f"{args.output}: {len(pack.programs)} stages, {len(pack.kernels)} kernels, {args.output.stat().st_size} bytes")

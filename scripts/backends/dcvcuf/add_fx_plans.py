@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Adds DCVC-UF's nvcr.fx.v1 stages to a DCVC-UF TensorRT engine bundle.
 
-The fx stages (export_fx_programs.py) are compiled over the bundle's frame sizes with nvcr-fx-plans. Next to them
-the codec runs five FP16 networks that nothing reads back, exported here from the pinned model and built strongly
-typed (the int32 inputs are scaled in FP32): the I-frame analysis and hyper analysis, the chunk's analysis from its
-8-bit frames and the exact context (p_encode) and its hyper analysis, and the chunk's eight pictures from the exact
-feature (p_display, 8-bit 4:2:0 planes). Every new file is listed in engine.sha256 and engine_manifest.json.
+The exact stages (export_fx_programs.py) are copied as they are. Next to them the codec runs five FP16 networks that
+nothing reads back, exported here from the pinned model and built strongly typed (the int32 inputs are scaled in FP32):
+the I-frame analysis and hyper analysis, the chunk's analysis from its 8-bit frames and the exact context (p_encode) and
+its hyper analysis, and the chunk's eight pictures from the exact feature (p_display, 8-bit 4:2:0 planes). They are
+listed in engine.sha256 and engine_manifest.json.
 
-usage: add_fx_plans.py --bundle DIR --programs DIR --dcvcuf-root DIR --checkpoints DIR --nvcr-fx-plans PATH
+usage: add_fx_plans.py --bundle DIR --programs DIR --dcvcuf-root DIR --checkpoints DIR
 """
 import argparse
 import json
@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from fx_bundle import add_fx_plans, sha256  # noqa: E402
+from fx_bundle import add_programs, list_files, sha256  # noqa: E402
 
 IMAGE_SHA256 = "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302"
 VIDEO_SHA256 = "565607d84943ee79072a5760d34a200d5724b4bb72c6bc24bfab41e8ae4f5f47"
@@ -33,28 +33,6 @@ def sizes(width: int, height: int) -> dict:
     yh, yw = h // 16, w // 16
     return {"frame": [h, w], "feature": [h // 8, w // 8], "latent": [yh, yw],
             "latent4": [-(-yh // 4) * 4, -(-yw // 4) * 4], "z": [-(-yh // 4), -(-yw // 4)]}
-
-
-def fx_shapes(width: int, height: int) -> dict:
-    """Input shapes [channels, height, width] of every DCVC-UF fx stage."""
-    s = sizes(width, height)
-    lat, feat = s["latent"], s["feature"]
-    qp, parity = [1, 1, 1], [4, *lat]
-    istep = {"symbols": [64, *lat], "symbol_means": [64, *lat], "parity": parity}
-    pstep = {"symbols": [256, *lat], "symbol_means": [256, *lat], "parity": parity}
-    return {
-        "i_prior": {"z_fixed": [128, *s["z"]], "latent_ref": [1, *lat], "parity": parity},
-        "i_spatial_prior_1": {**istep, "common": [256, *lat]},
-        **{f"i_spatial_prior_{k}": {**istep, "y_hat": [256, *lat], "common": [256, *lat]} for k in (2, 3)},
-        "i_synthesis": {**istep, "y_hat": [256, *lat], "qp": qp},
-        "p_reference_frame": {"frame": [3, *s["frame"]]},
-        "p_reset_reference": {"feature": [512, *feat]},
-        "p_reference_memory": {"memory": [512, *feat], "feature": [512, *feat]},
-        "p_prior": {"z_fixed": [128, *s["z"]], "memory": [512, *feat], "qp": qp, "latent_ref": [1, *lat]},
-        "p_spatial_prior_1": {**pstep, "reduced": [256, *lat]},
-        **{f"p_spatial_prior_{k}": {**pstep, "y_hat": [256, *lat], "reduced": [256, *lat]} for k in (2, 3)},
-        "p_synthesis": {**pstep, "y_hat": [256, *lat], "q_dec": [256, *lat], "context": [512, *feat], "qp": qp},
-    }
 
 
 def picture(luma, chroma):
@@ -117,7 +95,6 @@ def main():
     ap.add_argument("--programs", type=Path, required=True)
     ap.add_argument("--dcvcuf-root", type=Path, required=True)
     ap.add_argument("--checkpoints", type=Path, help="default: <dcvcuf-root>/checkpoints")
-    ap.add_argument("--nvcr-fx-plans", type=Path, required=True)
     ap.add_argument("--trtexec", default="trtexec")
     ap.add_argument("--builder-optimization-level", type=int, default=5)
     ap.add_argument("--onnx-dir", type=Path, help="also keep the five FP16 graphs here (for ONNX Runtime)")
@@ -185,8 +162,6 @@ def main():
     def dims(key, size):
         return [d // 2 for d in size["frame"]] if key == "chroma" else size[key]
 
-    manifest_path = args.bundle / "engine_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
     if args.onnx_dir:
         args.onnx_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, torch.no_grad():
@@ -209,14 +184,10 @@ def main():
                             "--skipInference"], capture_output=True, text=True)
             if built.returncode != 0:
                 raise SystemExit(f"{name}: trtexec failed\n" + "\n".join((built.stdout + built.stderr).splitlines()[-15:]))
-            manifest["files"][plan.name] = sha256(plan)
             print(f"{name}: built")
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-
-    lo, op, hi = (fx_shapes(*frames[key]) for key in ("min", "opt", "max"))
-    ranged = {stage: {name: [lo[stage][name], op[stage][name], hi[stage][name]] for name in op[stage]} for stage in op}
-    add_fx_plans(args.bundle, args.programs, args.nvcr_fx_plans, ranged)
-    print(f"{args.bundle}: fx stages for {frames['min']} to {frames['max']}")
+    list_files(args.bundle, [args.bundle / f"{name}.plan" for name in graphs])
+    add_programs(args.bundle, args.programs)
+    print(f"{args.bundle}: exact stages, and their FP16 plans for {frames['min']} to {frames['max']}")
 
 
 if __name__ == "__main__":

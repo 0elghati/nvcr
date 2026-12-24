@@ -218,6 +218,12 @@ target_link_libraries(nvcr_fx_program_tests PRIVATE NVCR::nvcr)
 nvcr_set_project_warnings(nvcr_fx_program_tests)
 add_test(NAME nvcr_fx_program COMMAND nvcr_fx_program_tests)
 
+add_executable(nvcr_fx_stages_tests fx_stages_tests.cpp)
+target_include_directories(nvcr_fx_stages_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(nvcr_fx_stages_tests PRIVATE NVCR::nvcr)
+nvcr_set_project_warnings(nvcr_fx_stages_tests)
+add_test(NAME nvcr_fx_stages COMMAND nvcr_fx_stages_tests)
+
 # NVCR_FX_PROGRAM_DIR (optional): fx programs whose every stage the tiled CPU kernels also run.
 add_executable(nvcr_fx_executor_tests fx_executor_tests.cpp)
 target_include_directories(nvcr_fx_executor_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -361,16 +367,18 @@ if(NVCR_ENABLE_TENSORRT)
         nvcr_tensorrt_stage_runner PRIVATE NVCR::nvcr CUDA::cudart TensorRT::TensorRT)
     nvcr_set_project_warnings(nvcr_tensorrt_stage_runner)
 
-    # NVCR_FX_PROGRAM_DIR: DCVC-RT fx programs (scripts/backends/dcvcrt/export_fx_programs.py) to check
-    # every stage's plan against the CPU reference.
-    add_executable(nvcr_fx_tensorrt_tests fx_tensorrt_tests.cpp)
-    target_include_directories(nvcr_fx_tensorrt_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(nvcr_fx_tensorrt_tests PRIVATE NVCR::nvcr CUDA::cudart TensorRT::TensorRT)
-    nvcr_set_project_warnings(nvcr_fx_tensorrt_tests)
-    add_test(NAME nvcr_fx_tensorrt COMMAND nvcr_fx_tensorrt_tests ${NVCR_FX_PROGRAM_DIR})
-    # NVCR_FX_DCVCUF_PROGRAM_DIR: DCVC-UF fx programs (scripts/backends/dcvcuf/export_fx_programs.py), checked the same way.
+    # nvcr.fx.v1 on the GPU against the CPU reference: every operation, then the stages of the programs in
+    # NVCR_FX_PROGRAM_DIR and NVCR_FX_DCVCUF_PROGRAM_DIR (scripts/backends/<codec>/export_fx_programs.py), if given.
+    add_executable(nvcr_fx_cuda_tests fx_cuda_tests.cpp)
+    target_include_directories(nvcr_fx_cuda_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_fx_cuda_tests PRIVATE NVCR::nvcr CUDA::cudart)
+    nvcr_set_project_warnings(nvcr_fx_cuda_tests)
+    add_test(NAME nvcr_fx_cuda COMMAND nvcr_fx_cuda_tests)
+    if(NVCR_FX_PROGRAM_DIR)
+        add_test(NAME nvcr_fx_cuda_dcvcrt COMMAND nvcr_fx_cuda_tests ${NVCR_FX_PROGRAM_DIR})
+    endif()
     if(NVCR_FX_DCVCUF_PROGRAM_DIR)
-        add_test(NAME nvcr_fx_tensorrt_dcvcuf COMMAND nvcr_fx_tensorrt_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
+        add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
     endif()
 
     add_executable(nvcr_tensorrt_roundtrip_tests tensorrt_roundtrip_tests.cpp)

@@ -13,12 +13,13 @@ struct CUstream_st;
 
 namespace nvcr::cuda {
 
-// A batch-1 NCHW half-precision tensor in device memory, named as in its program.
+// A batch-1 NCHW tensor in device memory, of the name and type its program gives it.
 struct Fp16Tensor final {
     std::string_view name;
     int channels{0};
     Extent extent;
     void* data{nullptr};
+    bool interleaved{false};  // 32-bit integers only: [row][column][channel], see FxTensor
 };
 
 class Fp16Executor final {

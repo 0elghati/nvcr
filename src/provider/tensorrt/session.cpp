@@ -2,8 +2,6 @@
 
 #include "../../common/json.hpp"
 #include "../../common/sha256.hpp"
-#include "fx/ops.hpp"
-#include "fx/plugins.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <NvInferVersion.h>
@@ -571,9 +569,11 @@ std::optional<nvinfer1::DataType> tensorrt_data_type(session_api::TensorDataType
 
 std::size_t tensor_element_bytes(session_api::TensorDataType type) {
     switch (type) {
+    case session_api::TensorDataType::int16:
     case session_api::TensorDataType::float16: return sizeof(__half);
     case session_api::TensorDataType::int32:
     case session_api::TensorDataType::float32: return sizeof(std::uint32_t);
+    case session_api::TensorDataType::int8:
     case session_api::TensorDataType::uint8: return 1;
     default: return 0;
     }
@@ -1015,46 +1015,7 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
             "TensorRT stage belongs to another provider session",
             std::string(subsystem));
     }
-    if (concrete->descriptor().numerics_profile != numerics::fx_v1) {
-        return run_stage(concrete->engine_index(), inputs, output_storage);
-    }
-    auto word = fx_failure_word();
-    if (!word) return word.error();
-    const auto previous = fx::install_failure_word(word.value());
-    auto outputs = run_stage(concrete->engine_index(), inputs, output_storage);
-    fx::install_failure_word(previous);
-    if (!outputs) return outputs;
-    auto checked = check_fx_failure(concrete->descriptor().stage_id);
-    if (!checked) return checked.error();
-    return outputs;
-}
-
-Result<std::uint32_t*> TensorRTExecutionSession::fx_failure_word() {
-    if (fx_word_ != nullptr) return fx_word_;
-    std::uint32_t* word = nullptr;
-    if (const auto status = cudaMalloc(&word, sizeof(*word)); status != cudaSuccess) {
-        return cuda_error("fx failure word", status);
-    }
-    if (const auto status = cudaMemset(word, 0, sizeof(*word)); status != cudaSuccess) {
-        cudaFree(word);
-        return cuda_error("fx failure word", status);
-    }
-    fx_word_ = word;
-    return fx_word_;
-}
-
-// A kernel that met one of nvcr.fx.v1's failure conditions set this session's word: the stage fails.
-Result<void> TensorRTExecutionSession::check_fx_failure(const std::string& stage_id) {
-    std::uint32_t* word = fx_word_;
-    std::uint32_t failed = 0;
-    auto copied = copy_async(&failed, word, sizeof(failed), cudaMemcpyDeviceToHost, stream_, "fx failure word");
-    if (!copied) return copied.error();
-    auto synchronized = synchronize_stream(stream_, "fx failure word");
-    if (!synchronized) return synchronized.error();
-    if (failed == 0) return {};
-    cudaMemsetAsync(word, 0, sizeof(*word), stream_);
-    return Error(ErrorCode::malformed_bitstream, stage_id + ": a value left the nvcr.fx.v1 range",
-                 std::string(subsystem));
+    return run_stage(concrete->engine_index(), inputs, output_storage);
 }
 
 Result<std::vector<DeviceTensor>> run_device_stage(
@@ -1082,8 +1043,10 @@ Result<session_api::Completion> TensorRTExecutionSession::submit(
             "normative stages on TensorRT run through device tensors, not TensorView submission",
             std::string(subsystem));
     }
-    auto concrete_stage = std::dynamic_pointer_cast<const TensorRTStage>(stage);
-    if (!concrete_stage || concrete_stage->owner_id() != owner_id_) {
+    const auto plan = std::dynamic_pointer_cast<const TensorRTStage>(stage);
+    const bool program = std::dynamic_pointer_cast<const TensorRTFxStage>(stage) != nullptr ||
+        std::dynamic_pointer_cast<const TensorRTFp16Stage>(stage) != nullptr;
+    if ((!program && !plan) || stage->owner_id() != owner_id_) {
         return Error(
             ErrorCode::invalid_argument,
             "TensorRT stage belongs to another provider session",
@@ -1094,18 +1057,200 @@ Result<session_api::Completion> TensorRTExecutionSession::submit(
         auto finalized = finalize_stages();
         if (!finalized) return finalized.error();
     }
-    if (concrete_stage->descriptor().numerics_profile != numerics::fx_v1) {
-        return submit_impl(concrete_stage, tensors, dependencies);
+    return program ? submit_program(*stage, tensors, dependencies) : submit_impl(plan, tensors, dependencies);
+}
+
+Result<void> TensorRTExecutionSession::wait_for(std::span<const session_api::ExecutionDependency> dependencies) {
+    for (const auto& dependency : dependencies) {
+        if (!dependency.completion || dependency.completion->owner_id() != owner_id_) {
+            return Error(
+                ErrorCode::invalid_argument,
+                "TensorRT dependency belongs to another provider session",
+                std::string(subsystem));
+        }
+        auto concrete_completion =
+            std::dynamic_pointer_cast<TensorRTCompletion>(dependency.completion);
+        if (!concrete_completion) {
+            return Error(
+                ErrorCode::invalid_argument,
+                "TensorRT dependency has an incompatible completion handle",
+                std::string(subsystem));
+        }
+        const auto waited = cudaStreamWaitEvent(stream_, concrete_completion->event(), 0);
+        if (waited != cudaSuccess) {
+            return cuda_error("cudaStreamWaitEvent dependency", waited);
+        }
     }
-    auto word = fx_failure_word();
-    if (!word) return word.error();
-    const auto previous = fx::install_failure_word(word.value());
-    auto completion = submit_impl(concrete_stage, tensors, dependencies);
-    fx::install_failure_word(previous);
-    if (!completion) return completion;
-    auto checked = check_fx_failure(concrete_stage->descriptor().stage_id);
-    if (!checked) return checked.error();
-    return completion;
+    return {};
+}
+
+Result<std::byte*> TensorRTExecutionSession::staging(const std::string& key, std::size_t bytes) {
+    auto& memory = staging_[key];
+    if (memory.bytes < bytes) {
+        auto allocated = allocate_cuda(bytes);
+        if (!allocated) return allocated.error();
+        memory = std::move(allocated.value());
+    }
+    return static_cast<std::byte*>(memory.data);
+}
+
+namespace {
+
+session_api::TensorDataType data_type_of(cuda::Fp16Type type) {
+    switch (type) {
+    case cuda::Fp16Type::int32: return session_api::TensorDataType::int32;
+    case cuda::Fp16Type::uint8: return session_api::TensorDataType::uint8;
+    case cuda::Fp16Type::int16: return session_api::TensorDataType::int16;
+    case cuda::Fp16Type::half: break;
+    }
+    return session_api::TensorDataType::float16;
+}
+
+}  // namespace
+
+// Programs leave 32-bit integers in device memory in the exact kernels' own order, which only this session can see.
+Result<session_api::Completion> TensorRTExecutionSession::submit_program(
+    const session_api::IExecutableStage& stage,
+    std::span<const session_api::TensorView> tensors,
+    std::span<const session_api::ExecutionDependency> dependencies) {
+    const auto* exact = dynamic_cast<const TensorRTFxStage*>(&stage);
+    const auto* half = dynamic_cast<const TensorRTFp16Stage*>(&stage);
+    const auto stage_id = stage.descriptor().stage_id + (exact != nullptr ? ".fx" : ".fp16");
+    const auto invalid = [&](const session_api::TensorView& tensor, std::string_view problem) {
+        return Error(ErrorCode::invalid_argument,
+                     stage_id + ", " + std::string(tensor.name) + ": " + std::string(problem), std::string(subsystem));
+    };
+    if (auto waited = wait_for(dependencies); !waited) return waited.error();
+    std::vector<cuda::Fp16Tensor> inputs;
+    std::vector<cuda::Fp16Tensor> outputs;
+    std::map<const void*, cuda::FxTensor::Type> narrow;  // the tensors of an exact stage that are bytes
+    std::vector<session_api::BufferHandle> retained;
+    struct Download final { void* host; const void* device; std::size_t bytes; };
+    std::vector<Download> downloads;
+    for (const auto& tensor : tensors) {
+        const auto buffer = std::dynamic_pointer_cast<TensorRTBuffer>(tensor.storage.buffer);
+        if (!buffer || buffer->owner_id() != owner_id_ || buffer->domain() == session_api::MemoryDomain::host) {
+            return invalid(tensor, "needs a device or pinned buffer of this session");
+        }
+        auto expected = session_api::TensorDataType::int32;
+        if (half != nullptr) {
+            const auto id = half->program().find(tensor.name);
+            if (id == half->program().types.size()) return invalid(tensor, "no such tensor");
+            expected = data_type_of(half->program().types[id]);
+        }
+        // The host can exchange the integers of an exact stage as bytes.
+        const bool bytes_only = exact != nullptr && buffer->domain() == session_api::MemoryDomain::pinned_host &&
+            (tensor.data_type == session_api::TensorDataType::int8 || tensor.data_type == session_api::TensorDataType::uint8);
+        if ((tensor.data_type != expected && !bytes_only) || tensor.shape.size() != 4U || tensor.shape[0] != 1 ||
+            !std::all_of(tensor.shape.begin(), tensor.shape.end(),
+                         [](std::int64_t size) { return size > 0 && size <= 65535; })) {
+            return invalid(tensor, "wrong type or shape");
+        }
+        std::size_t elements = 1;
+        for (const auto size : tensor.shape) elements *= static_cast<std::size_t>(size);
+        const auto bytes = elements * tensor_element_bytes(tensor.data_type);
+        const auto offset = tensor.storage.offset_bytes;
+        if (offset > buffer->size_bytes() || tensor.storage.size_bytes > buffer->size_bytes() - offset ||
+            tensor.storage.size_bytes < bytes) {
+            return invalid(tensor, "its buffer is too small");
+        }
+        const bool reads = tensor.access == session_api::TensorAccess::read;
+        auto* address = static_cast<std::byte*>(buffer->data()) + offset;
+        const int channels = static_cast<int>(tensor.shape[1]);
+        bool interleaved = false;
+        if (buffer->domain() == session_api::MemoryDomain::provider_device) {
+            if (!reads) {
+                buffer->set_interleaved(tensor.data_type == session_api::TensorDataType::int32 && offset == 0U &&
+                                        cuda::FxTensor::can_interleave(channels));
+            }
+            interleaved = buffer->interleaved();
+        } else if (elements > 1U || half != nullptr || bytes_only) {  // the exact executor reads single values, such as a QP, from the host
+            auto device = staging(stage_id + "/" + std::string(tensor.name), bytes);
+            if (!device) return device.error();
+            if (reads) {
+                auto copied = copy_async(device.value(), address, bytes, cudaMemcpyHostToDevice, stream_, "stage input");
+                if (!copied) return copied.error();
+            } else {
+                downloads.push_back({address, device.value(), bytes});
+            }
+            address = device.value();
+        }
+        if (bytes_only) {
+            narrow[address] = tensor.data_type == session_api::TensorDataType::int8 ? cuda::FxTensor::Type::int8
+                                                                                    : cuda::FxTensor::Type::uint8;
+        }
+        (reads ? inputs : outputs).push_back({tensor.name, channels,
+            {static_cast<int>(tensor.shape[2]), static_cast<int>(tensor.shape[3])}, address, interleaved});
+        retained.push_back(tensor.storage.buffer);
+    }
+
+    const bool profiled = active_profiler != nullptr && active_profiler->enabled();
+    std::pair<cudaEvent_t, cudaEvent_t> events{};
+    if (profiled) {
+        auto created = create_profile_events("cudaEventCreate program profile");
+        if (!created) return created.error();
+        events = created.value();
+        static_cast<void>(cudaEventRecord(events.first, stream_));
+    }
+    Result<void> ran;
+    if (exact != nullptr) {
+        const auto integers = [&](const std::vector<cuda::Fp16Tensor>& views) {
+            std::vector<cuda::FxTensor> all;
+            for (const auto& t : views) {
+                const auto found = narrow.find(t.data);
+                all.push_back({t.name, t.channels, t.extent, t.data, t.interleaved,
+                               found == narrow.end() ? cuda::FxTensor::Type::int32 : found->second});
+            }
+            return all;
+        };
+        ran = fx_executor_->run(exact->program(), integers(inputs), integers(outputs));
+    } else {
+        ran = half->executor().run(half->program(), inputs, outputs);
+    }
+    if (profiled) {
+        static_cast<void>(cudaEventRecord(events.second, stream_));
+        active_profiler->record_cuda_stage(stage_id, events.first, events.second);
+    }
+    if (!ran) return ran.error();
+    for (const auto& output : downloads) {
+        auto copied = copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost, stream_, "stage output");
+        if (!copied) return copied.error();
+    }
+
+    std::function<Result<void>()> verify;
+    if (exact != nullptr) {
+        auto free = std::find_if(fx_reports_.begin(), fx_reports_.end(), [](const auto& word) { return word.use_count() == 1; });
+        if (free == fx_reports_.end()) {
+            void* word = nullptr;
+            const auto status = cudaMallocHost(&word, sizeof(std::uint32_t));
+            if (status != cudaSuccess) return cuda_error("cudaMallocHost failure report", status);
+            fx_reports_.emplace_back(static_cast<std::uint32_t*>(word),
+                                     [](std::uint32_t* pinned) { static_cast<void>(cudaFreeHost(pinned)); });
+            free = std::prev(fx_reports_.end());
+        }
+        const auto report = *free;
+        *report = 0;
+        if (auto reported = fx_executor_->report_failure(report.get()); !reported) return reported.error();
+        verify = [executor = fx_executor_, report, stage_id, cleared = false]() mutable -> Result<void> {
+            if (*report == 0U) return {};
+            if (!cleared) {
+                if (auto status = executor->clear_failure(); !status) return status;
+                cleared = true;
+            }
+            return Error(ErrorCode::malformed_bitstream, stage_id + ": a value left the nvcr.fx.v1 range",
+                         std::string(subsystem));
+        };
+    }
+    cudaEvent_t finished{};
+    if (const auto status = cudaEventCreateWithFlags(&finished, cudaEventDisableTiming); status != cudaSuccess) {
+        return cuda_error("cudaEventCreateWithFlags completion", status);
+    }
+    if (const auto status = cudaEventRecord(finished, stream_); status != cudaSuccess) {
+        static_cast<void>(cudaEventDestroy(finished));
+        return cuda_error("cudaEventRecord completion", status);
+    }
+    return std::static_pointer_cast<session_api::ICompletion>(
+        std::make_shared<TensorRTCompletion>(owner_id_, finished, std::move(retained), std::move(verify)));
 }
 
 Result<session_api::Completion> TensorRTExecutionSession::submit_impl(
@@ -1135,26 +1280,7 @@ Result<session_api::Completion> TensorRTExecutionSession::submit_impl(
             std::string(subsystem));
     }
 
-    for (const auto& dependency : dependencies) {
-        if (!dependency.completion || dependency.completion->owner_id() != owner_id_) {
-            return Error(
-                ErrorCode::invalid_argument,
-                "TensorRT dependency belongs to another provider session",
-                std::string(subsystem));
-        }
-        auto concrete_completion =
-            std::dynamic_pointer_cast<TensorRTCompletion>(dependency.completion);
-        if (!concrete_completion) {
-            return Error(
-                ErrorCode::invalid_argument,
-                "TensorRT dependency has an incompatible completion handle",
-                std::string(subsystem));
-        }
-        const auto waited = cudaStreamWaitEvent(stream_, concrete_completion->event(), 0);
-        if (waited != cudaSuccess) {
-            return cuda_error("cudaStreamWaitEvent dependency", waited);
-        }
-    }
+    if (auto waited = wait_for(dependencies); !waited) return waited.error();
 
     auto context_result = prepared_context != nullptr ?
         Result<nvinfer1::IExecutionContext*>(prepared_context) : acquire_context(instance);
@@ -1277,20 +1403,26 @@ Result<session_api::Completion> TensorRTExecutionSession::submit_impl(
         if (tensor->storage.buffer->domain() == session_api::MemoryDomain::pinned_host) {
             std::size_t bytes = tensor_element_bytes(tensor->data_type);
             for (const auto dimension : tensor->shape) bytes *= static_cast<std::size_t>(dimension);
-            auto& device = staging_[std::string(specification.filename) + "/" + name];
-            if (device.bytes < bytes) {
-                auto allocated = allocate_cuda(bytes);
-                if (!allocated) return allocated.error();
-                device = std::move(allocated.value());
-            }
+            auto device = staging(std::string(specification.filename) + "/" + name, bytes);
+            if (!device) return device.error();
             auto* host = address;
-            address = static_cast<std::byte*>(device.data);
+            address = device.value();
             if (tensor_specification.mode == nvinfer1::TensorIOMode::kINPUT) {
                 auto copied = copy_async(address, host, bytes, cudaMemcpyHostToDevice, stream_, "stage input");
                 if (!copied) return copied.error();
             } else {
                 staged_outputs.push_back({host, address, bytes});
             }
+        } else if (tensor_specification.mode == nvinfer1::TensorIOMode::kOUTPUT) {
+            concrete_buffer->set_interleaved(false);
+        } else if (concrete_buffer->interleaved()) {
+            auto device = staging(std::string(specification.filename) + "/" + name, concrete_buffer->size_bytes());
+            if (!device) return device.error();
+            const auto side = [&](std::size_t dimension) { return static_cast<int>(tensor->shape[dimension]); };
+            const cuda::FxTensor from{tensor->name, side(1), {side(2), side(3)}, address, true};
+            address = device.value();
+            auto copied = fx_executor_->copy(from, {from.name, from.channels, from.extent, address, false});
+            if (!copied) return copied.error();
         }
         if (!context->setTensorAddress(name.c_str(), address)) {
             return backend_error(
@@ -1401,7 +1533,9 @@ TensorRTExecutionSession::~TensorRTExecutionSession() {
     if (stream_ != nullptr) {
         static_cast<void>(cudaStreamSynchronize(stream_));
     }
-    if (fx_word_ != nullptr) static_cast<void>(cudaFree(fx_word_));
+    // These use the stream until they are gone.
+    pack_programs_.reset();
+    fx_executor_.reset();
     std::size_t graph_captures = 0;
     std::size_t graph_hits = 0;
     std::size_t graph_entries = 0;
@@ -1471,65 +1605,50 @@ Result<session_api::BufferHandle> TensorRTExecutionSession::allocate(
 }
 
 bool TensorRTExecutionSession::supports_numerics_profile(std::string_view profile) const noexcept {
-    if (profile == numerics::fx_v1) return fx_ready_;
+    if (profile == numerics::fx_v1) return cuda::FxExecutor::runs_on(compute_major_);
     return profile == deterministic::intconv_profile && compute_major_ >= 8;
 }
 
-// An nvcr.fx.v1 stage runs the plan <component>.fx.plan, which the bundle lists in
-// engine.sha256 and whose sidecar names the program digest it was compiled from.
+// An nvcr.fx.v1 stage runs its program, <component>.fxprog.json in the directory the artifact names.
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_fx_stage(
     session_api::ExecutableStageDescriptor descriptor) {
     if (!supports_numerics_profile(descriptor.numerics_profile)) {
         return Error(ErrorCode::incompatible_precision,
-                     descriptor.stage_id + " requires nvcr.fx.v1, which this build or device does not implement",
+                     descriptor.stage_id + " requires nvcr.fx.v1, which needs an NVIDIA GPU from Ampere on",
                      std::string(subsystem));
     }
-    const auto plan = descriptor.artifact.component_id + ".fx.plan";
-    const auto sidecar = plan + ".json";
-    if (!bundle_files_.contains(plan) || !bundle_files_.contains(sidecar)) {
-        return Error(ErrorCode::missing_artifact, "the bundle has no nvcr.fx.v1 plan for " + descriptor.stage_id,
-                     std::string(subsystem));
-    }
-    auto json = detail::json::parse_file(bundle_root_ / sidecar, subsystem);
-    if (!json) return json.error();
-    const auto* program = json.value().find("program_sha256");
+    const fs::path directory = descriptor.artifact.path;
+    const auto& component = descriptor.artifact.component_id;
+    auto digest = deterministic::fx::program_digest(directory, component);
+    if (!digest) return digest.error();
     std::string expected;
     for (const auto byte : descriptor.artifact.expected_digest) {
         constexpr char digits[] = "0123456789abcdef";
         expected += digits[static_cast<unsigned>(byte) >> 4U];
         expected += digits[static_cast<unsigned>(byte) & 15U];
     }
-    if (program == nullptr || program->string_value != expected) {
-        return Error(ErrorCode::digest_mismatch,
-                     plan + " was not compiled from the program the stream requires", std::string(subsystem));
+    if (digest.value() != expected) {
+        return Error(ErrorCode::digest_mismatch, component + " is not the program the stream requires",
+                     std::string(subsystem));
     }
-    // The plan's sidecar records its shapes; -1 marks a dynamic axis.
-    TensorRTStageSpec specification;
-    specification.filename = plan;
-    const auto* shapes = json.value().find("tensors");
+    auto program = deterministic::fx::load_program(directory, component);
+    if (!program) return program.error();
+    const auto& names = program.value().tensor_names;
     for (const auto& contract : descriptor.tensors) {
-        const auto* shape = shapes ? shapes->find(contract.name) : nullptr;
-        if (shape == nullptr || shape->array_value.size() != 4) {
-            return Error(ErrorCode::invalid_argument, plan + " records no shape for " + contract.name,
+        if (std::find(names.begin(), names.end(), contract.name) == names.end()) {
+            return Error(ErrorCode::invalid_argument, component + " has no tensor " + contract.name,
                          std::string(subsystem));
         }
-        TensorRTTensorSpec tensor;
-        tensor.name = contract.name;
-        tensor.data_type = session_api::TensorDataType::int32;
-        tensor.rank = 4;
-        tensor.mode = contract.access == session_api::TensorAccess::read ? nvinfer1::TensorIOMode::kINPUT
-                                                                          : nvinfer1::TensorIOMode::kOUTPUT;
-        for (std::size_t axis = 0; axis < 4; ++axis) {
-            tensor.dimensions[axis] = shape->array_value[axis].integer_value.value_or(0);
-            tensor.warmup_dimensions[axis] = tensor.dimensions[axis];
-        }
-        specification.tensors.push_back(std::move(tensor));
     }
-    descriptor.stage_id = plan;
-    descriptor.artifact.component_id = plan;
-    descriptor.artifact.path = (bundle_root_ / plan).string();
-    descriptor.artifact.provider_id = "tensorrt";
-    return load_validated_stage(std::move(descriptor), std::move(specification));
+    if (!fx_executor_) {
+        auto created = cuda::FxExecutor::create(stream_);
+        if (!created) return created.error();
+        fx_executor_ = std::move(created.value());
+    }
+    auto loaded = fx_executor_->load(std::move(program.value()));
+    if (!loaded) return loaded.error();
+    return session_api::ExecutableStage(
+        std::make_shared<const TensorRTFxStage>(std::move(descriptor), owner_id_, loaded.value()));
 }
 
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_exact_stage(
@@ -1680,12 +1799,43 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_exact_stage(
     return outputs;
 }
 
+Result<session_api::ExecutableStage> TensorRTExecutionSession::find_program(
+    const session_api::ExecutableStageDescriptor& descriptor) {
+    if (!pack_programs_) {
+        pack_programs_.emplace();
+        for (const auto& [file, digest] : bundle_files_) {
+            if (!file.ends_with(".fp16") || !runs_fp16_packs()) continue;
+            auto stages = load_fp16_pack(file);
+            if (!stages) return stages.error();
+            for (auto& stage : stages.value()) {
+                const auto name = std::dynamic_pointer_cast<const TensorRTFp16Stage>(stage)->program().name;
+                pack_programs_->emplace(name, std::move(stage));
+            }
+        }
+    }
+    const auto found = pack_programs_->find(descriptor.artifact.component_id);
+    if (found == pack_programs_->end()) return session_api::ExecutableStage{};
+    const auto& program = std::dynamic_pointer_cast<const TensorRTFp16Stage>(found->second)->program();
+    for (const auto& contract : descriptor.tensors) {
+        const auto id = program.find(contract.name);
+        if (id == program.types.size() || data_type_of(program.types[id]) != contract.data_type) {
+            return Error(ErrorCode::invalid_argument,
+                         program.name + " has no tensor " + contract.name + " of the type the codec expects",
+                         std::string(subsystem));
+        }
+    }
+    return found->second;
+}
+
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_stage(
     session_api::ExecutableStageDescriptor descriptor) {
     if (descriptor.numerics_profile == numerics::fx_v1) return load_fx_stage(std::move(descriptor));
     auto normative = deterministic::is_normative(descriptor);
     if (!normative) return normative.error();
     if (normative.value()) return load_exact_stage(std::move(descriptor));
+    auto program = find_program(descriptor);
+    if (!program) return program.error();
+    if (program.value()) return program;
     // Generic callers describe a stage only by its contract: dynamic axes warm
     // up at the engine's optimization-profile minimum.
     // A component the bundle holds as <component>.plan resolves to that plan.
@@ -1843,11 +1993,6 @@ Result<void> TensorRTExecutionSession::initialize(
     const auto major_status = cudaDeviceGetAttribute(
         &compute_major_, cudaDevAttrComputeCapabilityMajor, configuration.provider.device_id);
     if (major_status != cudaSuccess) return cuda_error("cudaDeviceGetAttribute", major_status);
-    int compute_minor = 0;
-    const auto minor_status = cudaDeviceGetAttribute(
-        &compute_minor, cudaDevAttrComputeCapabilityMinor, configuration.provider.device_id);
-    if (minor_status != cudaSuccess) return cuda_error("cudaDeviceGetAttribute", minor_status);
-    fx_ready_ = fx::kernels_available(compute_major_, compute_minor) && fx::register_plugins();
     auto selected_policy = determine_context_policy(configuration);
     if (!selected_policy) return selected_policy.error();
     auto manifest = validate_engine_manifest(
