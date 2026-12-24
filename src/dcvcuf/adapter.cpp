@@ -222,7 +222,7 @@ public:
             if (!emitted) return emitted.error();
         }
         flushed_ = true;
-        return {};
+        return provider_->reset_encoder_state();
     }
 
     Result<void> reset() override {

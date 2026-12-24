@@ -219,7 +219,10 @@ public:
         }
     }
 
-    Result<void> flush() override { return session_->reset(); }
+    Result<void> flush() override {
+        if (auto done = queue_.finish(); !done) return done;
+        return session_->reset();
+    }
     void reset() noexcept override {
         encoder_.clear();
         decoder_.clear();
@@ -944,9 +947,11 @@ private:
         auto payload = predicted_.finish_encode(frame.width(), frame.height(), qp, two_coders,
                                                 decision.value().use_frame_reference);
         if (!payload) return payload.error();
-        if (auto done = queue_.wait(coded.value().done); !done) return done.error();
+        // The payload does not depend on the stages still running, which prepare the next picture. Should one of them
+        // fail, the next call says so, or flush().
         Frame shown;  // like native: a P reconstruction only when the encoder verifies it
         if (verify_) {
+            if (auto done = queue_.wait(coded.value().done); !done) return done.error();
             auto picture = display(coded.value().luma, coded.value().chroma, g, frame.timestamp());
             if (!picture) return picture.error();
             shown = std::move(picture.value());

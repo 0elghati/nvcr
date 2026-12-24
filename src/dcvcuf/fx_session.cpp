@@ -183,7 +183,7 @@ public:
     Result<void> reset() override { return session_->reset(); }
     Result<void> reset_encoder_state() override {
         encoder_ = {};
-        return {};
+        return queue_.finish();
     }
     Result<void> reset_decoder_state() override {
         decoder_ = {};
@@ -496,9 +496,9 @@ private:
     }
     Encoded finish(bool image, const Coded& unit, std::span<const std::int8_t> z, const Geometry& g, std::uint32_t qp) {
         check(queue_.wait(unit.chosen));
-        auto encoded = entropy_encode(image, unit.rows, z, g, qp);
-        check(queue_.wait(unit.done));
-        return encoded;
+        // This does not depend on the stages still running, which prepare the next unit. Should one of them fail, the next
+        // call says so, or reset_encoder_state().
+        return entropy_encode(image, unit.rows, z, g, qp);
     }
 
     // ---- I-frame ------------------------------------------------------------------------------------------------
