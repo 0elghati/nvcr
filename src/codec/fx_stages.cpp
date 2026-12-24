@@ -115,7 +115,7 @@ api::TensorContract factors(std::string name, std::int64_t channels) {
 
 Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& configuration, std::string_view codec_id,
                   std::span<const Fp16Stage> wanted, Stages& stages) {
-    for (const auto& [component, tensors] : wanted) {
+    for (const auto& [component, tensors, options] : wanted) {
         api::ExecutableStageDescriptor descriptor;
         descriptor.stage_id = component + ".plan";
         descriptor.artifact.codec_id = std::string(codec_id);
@@ -125,6 +125,7 @@ Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& co
         descriptor.artifact.precision = "fp16";
         descriptor.artifact.path = configuration.artifacts.intra_engine_path.string();
         descriptor.tensors = tensors;
+        descriptor.provider_options = options;
         auto loaded = session.load_stage(std::move(descriptor));
         if (!loaded) return loaded.error();
         stages[component] = std::move(loaded.value());

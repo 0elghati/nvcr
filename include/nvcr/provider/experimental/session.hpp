@@ -94,6 +94,8 @@ struct ExecutableStageDescriptor final {
     ArtifactDescriptor artifact;
     std::vector<TensorContract> tensors;
     // Codec-requested settings keyed by target, e.g. "qnn.htp_performance_mode".
+    // A stage that chooses an encoder's symbols takes lowest_index_option: it must
+    // choose 0 wherever the entropy index is lower, or not load.
     std::map<std::string, std::string, std::less<>> provider_options;
     // Empty: the provider's native arithmetic. Otherwise an NVCR exact numerics
     // profile id (for example "nvcr.intconv.v1"): the artifact is a portable
@@ -102,6 +104,8 @@ struct ExecutableStageDescriptor final {
     // with incompatible_precision. It never falls back to native arithmetic.
     std::string numerics_profile;
 };
+
+inline constexpr std::string_view lowest_index_option = "symbols.lowest_index";
 
 class IExecutableStage {
 public:

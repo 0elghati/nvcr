@@ -81,6 +81,8 @@ constexpr std::uint32_t max_qp = 63;  // rows of the q-scale tables
 
 // Predicted payload flag byte; the upstream UF stream carries the same bit.
 constexpr std::uint8_t reset_feature_memory_flag = 0x01;
+// Intra payload flag byte, for the whole sequence and only under exact numerics (fx_lowest_coded_index).
+constexpr std::uint8_t skips_latents_flag = 0x02;
 // UF splits a frame's entropy stream over 1-8 coders (upstream MAX_EC_PARALLEL).
 constexpr std::uint8_t max_entropy_parallel = 8;
 // The head byte of a compact unit's payload has the number of frames and of coders, each less one, in three bits.
@@ -91,6 +93,7 @@ constexpr std::uint8_t compact_uneven_flag = 0x80;
 struct CodecPayload final {
     std::uint8_t entropy_parallel{};
     bool reset_feature_memory{};
+    bool skips_latents{};
     std::vector<Timestamp> timestamps;
     std::span<const std::byte> bitstream;
 };
@@ -100,7 +103,8 @@ std::vector<std::byte> make_intra_payload(const Encoded& encoded, Timestamp time
     output.reserve(16 + encoded.bitstream.size());
     output.insert(output.end(), intra_magic.begin(), intra_magic.end());
     output.insert(output.end(), {std::byte{1}, static_cast<std::byte>(encoded.entropy_parallel),
-                                 std::byte{0}, std::byte{0}});
+                                 static_cast<std::byte>(encoded.skips_latents ? skips_latents_flag : 0U),
+                                 std::byte{0}});
     append_u64(output, static_cast<std::uint64_t>(timestamp.count()));
     output.insert(output.end(), encoded.bitstream.begin(), encoded.bitstream.end());
     return output;
@@ -172,7 +176,7 @@ Result<CodecPayload> parse_payload(
     const auto entropy_parallel = std::to_integer<std::uint8_t>(payload[5]);
     const auto flags = std::to_integer<std::uint8_t>(payload[6]);
     const auto allowed_flags =
-        type == FrameType::intra ? std::uint8_t{0} : reset_feature_memory_flag;
+        type == FrameType::intra ? skips_latents_flag : reset_feature_memory_flag;
     if ((flags & ~allowed_flags) != 0 || payload[7] != std::byte{0} ||
         entropy_parallel == 0 || entropy_parallel > max_entropy_parallel ||
         count == 0 || count > 8 ||
@@ -188,6 +192,7 @@ Result<CodecPayload> parse_payload(
     CodecPayload parsed;
     parsed.entropy_parallel = entropy_parallel;
     parsed.reset_feature_memory = (flags & reset_feature_memory_flag) != 0;
+    parsed.skips_latents = (flags & skips_latents_flag) != 0;
     parsed.timestamps.reserve(count);
     for (std::size_t index = 0; index < count; ++index)
         parsed.timestamps.emplace_back(static_cast<Timestamp::rep>(
@@ -413,11 +418,15 @@ public:
 
         const auto started = std::chrono::steady_clock::now();
         if (access_unit.value().frame_type == FrameType::intra) {
+            if (payload.value().skips_latents && !numerics_.exact())
+                return codec_error(
+                    ErrorCode::malformed_bitstream, "only exact DCVC-UF streams leave out latents");
             reference_valid_ = false;
             const auto& unit = access_unit.value();
             sequence_ = AccessUnit{unit.model_id, unit.width, unit.height, unit.qp, unit.frame_type, true, {}};
             auto reset = provider_->reset_decoder_state();
             if (!reset) return reset.error();
+            provider_->set_decoder_skips_latents(payload.value().skips_latents);
             auto decoded = provider_->decode_intra(
                 payload.value().bitstream, payload.value().entropy_parallel,
                 access_unit.value().qp, access_unit.value().width,

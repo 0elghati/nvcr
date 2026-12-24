@@ -255,6 +255,10 @@ __device__ __forceinline__ int symbol(float value, int step, int mean, float uni
     const float v = value / fmaxf(static_cast<float>(step) * unit, 0.5F) - static_cast<float>(mean) * unit;
     return static_cast<int>(fminf(fmaxf(rintf(v), -128.0F), 127.0F));
 }
+__device__ __forceinline__ bool left_out(const Choice& by, int c, int n) {
+    const int index = read(by.indexes, c, n);
+    return index == by.skipped || index < by.lowest;
+}
 struct Chosen {
     const __half* in;
     Choice by;
@@ -264,7 +268,7 @@ struct Chosen {
     __device__ int operator()(int c, int y, int x) const {
         const int n = y * width + x;
         const int from = groups[2 * (y % 2) + x % 2] * channels + c;
-        if (by.indexes.data != nullptr && read(by.indexes, c, n) == by.skipped) return 0;
+        if (by.indexes.data != nullptr && left_out(by, c, n)) return 0;
         return symbol(__half2float(in[static_cast<long long>(from) * stride + n]), read(by.steps, from, n), read(by.means, c, n), unit);
     }
 };
@@ -277,7 +281,7 @@ struct Updated {
     __device__ int operator()(int c, int y, int x) const {
         const int n = y * width + x;
         if (groups[2 * (y % 2) + x % 2] != c / (channels / 4)) return by.before.data != nullptr ? read(by.before, c, n) : 0;
-        if (read(by.indexes, c, n) == by.skipped) return 0;
+        if (left_out(by, c, n)) return 0;
         return symbol(__half2float(in[static_cast<long long>(c) * stride + n]), read(by.steps, c, n), read(by.means, c, n), unit);
     }
 };

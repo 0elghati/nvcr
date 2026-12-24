@@ -146,16 +146,18 @@ public:
                 {"i_encode", {reads("luma", uint8, 1), reads("chroma", uint8, 2), factors("q_enc", 368), writes("y", float16, 256),
                               writes("z_fixed", int32, 128), writes("z_symbols", int32, 128)}},
                 {"i_display", {reads("frame", int32, 3), writes("luma", uint8, 1), writes("chroma", uint8, 2)}}};
+            const std::map<std::string, std::string, std::less<>> skipping{
+                {std::string(api::lowest_index_option), std::to_string(fx_lowest_coded_index)}};
             for (int k = 0; k < 4; ++k) {
                 intra_stages.push_back({"i_symbols_" + std::to_string(k),
                                         {reads("y", float16, 256), reads("steps", int32, 1), reads("means", int32, 64),
-                                         reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}});
+                                         reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}, skipping});
             }
             std::vector<codec::fx::Fp16Stage> predicted_stages;
             for (int k = 0; k < 2; ++k) {
                 predicted_stages.push_back({"p_symbols_" + std::to_string(k),
                                             {reads("y", float16, 128), reads("q", int32, 128), reads("means", int32, 64),
-                                             reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}});
+                                             reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}, skipping});
             }
             const auto load = [&](std::span<const codec::fx::Fp16Stage> stages) {
                 return codec::fx::load(*session_, configuration, "dcvc-rt", stages, stages_);
@@ -190,6 +192,8 @@ public:
             if (!intra) return intra.error();
             auto predicted = predicted_.initialize(root);
             if (!predicted) return predicted.error();
+            intra_.set_skip_latents(true);
+            predicted_.set_skip_latents(true);
             qp_ = configuration.codec.intra_qp;
             verify_ = configuration.codec.verify_encoder_reconstruction;
             gop_size_ = configuration.codec.gop_size;
@@ -378,7 +382,9 @@ private:
     Result<void> encode_rows(Orchestration& coder, const Rows& rows) {
         for (const auto& [row, chosen] : rows) {
             if (auto ready = queue_.wait(chosen); !ready) return ready;
-            if (auto coded = coder.encode_y(row.template as<std::int16_t>()); !coded) return coded.error();
+            const auto coded_rows = row.template as<std::int16_t>();
+            for (auto& r : coded_rows) r = static_cast<std::int16_t>(r | (left_out(r & 0xff) ? 0xff : 0));
+            if (auto coded = coder.encode_y(coded_rows); !coded) return coded.error();
         }
         return {};
     }
@@ -435,6 +441,12 @@ private:
         return *parity_;
     }
 
+    static bool left_out(int index) { return index < fx_lowest_coded_index; }
+    // Marks what a frame with skipped latents leaves out, as the entropy coder expects it.
+    static void leave_out(std::span<std::uint8_t> indexes) {
+        for (auto& index : indexes) index = left_out(index) ? RansCodec::skipped_index : index;
+    }
+
     // The coder's part of spatial step k: symbols for the stage's indexes, decoded, or chosen by the encoder as
     // round(y_scaled - mean) at the step's active elements (and recorded as packed symbol/index rows). `ready`: of the
     // indexes and means.
@@ -443,7 +455,7 @@ private:
                       const Buffer& means, const Buffer& symbols, const std::vector<double>* y_scaled, Rows& rows,
                       Decode&& decode) {
         const auto count = indexes.count();
-        const std::span<const std::uint8_t> index = indexes.as<std::uint8_t>();
+        const auto index = indexes.as<std::uint8_t>();
         auto out = symbols.as<std::int8_t>();
         if (y_scaled == nullptr) {
             auto decoded = decode(index);
@@ -458,7 +470,7 @@ private:
         const auto row = packed.value().template as<std::int16_t>();
         for (std::size_t r = 0; r < count; ++r) {
             const double v = std::nearbyint((*y_scaled)[offsets[r]] - static_cast<double>(means.ints()[r]) / static_cast<double>(one));
-            out[r] = static_cast<std::int8_t>(std::clamp(v, -128.0, 127.0));
+            out[r] = left_out(index[r]) ? std::int8_t{0} : static_cast<std::int8_t>(std::clamp(v, -128.0, 127.0));
             row[r] = static_cast<std::int16_t>(static_cast<std::uint16_t>(static_cast<std::uint8_t>(out[r])) << 8U | index[r]);
         }
         rows.emplace_back(std::move(packed.value()), ready);
@@ -695,7 +707,10 @@ private:
         auto z = z_fixed(symbols.value(), g);
         if (!z) return z.error();
         auto decoded = intra(g, info.qp, z.value(), nullptr,
-                             [&](std::span<const std::uint8_t> indexes) { return intra_.decode_y(indexes); });
+                             [&](std::span<std::uint8_t> indexes) {
+                                 if (info.skips_latents) leave_out(indexes);
+                                 return intra_.decode_y(indexes);
+                             });
         if (!decoded) return decoded.error();
         auto ended = intra_.end_decode();
         if (!ended) return ended.error();
@@ -974,7 +989,10 @@ private:
         auto ctx = context(decoder_, info.use_frame_reference, info.qp, g, true);
         if (!ctx) return ctx.error();
         auto decoded = predicted(g, info.qp, ctx.value(), z.value(), nullptr, true,
-                                 [&](std::span<const std::uint8_t> indexes) { return predicted_.decode_y(indexes); });
+                                 [&](std::span<std::uint8_t> indexes) {
+                                     if (info.skips_latents) leave_out(indexes);
+                                     return predicted_.decode_y(indexes);
+                                 });
         if (!decoded) return decoded.error();
         auto ended = predicted_.end_decode();
         if (!ended) return ended.error();

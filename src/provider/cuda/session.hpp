@@ -343,11 +343,11 @@ public:
         session_api::ExecutableStageDescriptor descriptor,
         std::string owner_id,
         std::shared_ptr<Fp16Executor> executor,
-        const Fp16Program& program)
+        std::shared_ptr<const Fp16Program> program)
         : descriptor_(std::move(descriptor)),
           owner_id_(std::move(owner_id)),
           executor_(std::move(executor)),
-          program_(&program) {}
+          program_(std::move(program)) {}
 
     [[nodiscard]] const session_api::ExecutableStageDescriptor& descriptor()
         const noexcept override {
@@ -357,11 +357,14 @@ public:
     [[nodiscard]] const Fp16Program& program() const noexcept { return *program_; }
     [[nodiscard]] Fp16Executor& executor() const noexcept { return *executor_; }
 
+    // The same stage with symbols of 0 wherever the entropy index is below `lowest`.
+    [[nodiscard]] Result<session_api::ExecutableStage> without_indexes_below(int lowest) const;
+
 private:
     session_api::ExecutableStageDescriptor descriptor_;
     std::string owner_id_;
-    std::shared_ptr<Fp16Executor> executor_;  // owns the program
-    const Fp16Program* program_{};
+    std::shared_ptr<Fp16Executor> executor_;
+    std::shared_ptr<const Fp16Program> program_;
 };
 
 // An nvcr.fx.v1 stage: its program, run by the exact kernels on the session's stream instead of a TensorRT plan.

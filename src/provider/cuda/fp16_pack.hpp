@@ -57,7 +57,8 @@ struct Fp16Step final {
     bool nearest{false};            // bytes: rounded to the nearest number instead of down
     int shift{0};                   // real, round, bytes, choose, update: the integers count 2^-shift
     std::array<int, 4> groups{};    // choose, update: the channel group for each parity of row and column
-    int skipped{0};                 // choose, update: the index of values that are not coded
+    int skipped{0};                 // choose, update: the index of values that are not coded,
+    int lowest{0};                  // like all below this one
     int kernel{1};                  // unfold
     int stride{1};
     int padding{0};

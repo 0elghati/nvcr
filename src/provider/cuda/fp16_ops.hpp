@@ -52,12 +52,13 @@ struct Bytes final {
 [[nodiscard]] cudaError_t round(View in, int shift, fx::Values out, cudaStream_t stream);  // to -128 ... 127
 // What is left of each value after its mean, in steps, as an integer from -128 to 127. Every position has one active
 // value per output channel, in the group of channels that `groups` names for the parity of its row and column. Those
-// with the index `skipped`, if there are indexes, become 0.
+// with the index `skipped` or one below `lowest`, if there are indexes, become 0.
 struct Choice final {
     fx::Values steps, means, indexes, before;
     int shift{0};
     std::array<int, 4> groups{};
     int skipped{0};
+    int lowest{0};
 };
 [[nodiscard]] cudaError_t choose(View in, const Choice& by, int channels, fx::Values out, cudaStream_t stream);
 // The same for all channels: the ones that are not active keep what `before` has, or become 0.

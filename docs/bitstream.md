@@ -50,9 +50,13 @@ The TensorRT backend currently encapsulates entropy data in isolated internal
 QP and flags (`u32` each) before the rANS stream. Bit 0 of the flags selects two
 entropy coders and, in `NVP1`, bit 1 a frame reference. The next bit (`NVI1`
 bit 1, `NVP1` bit 2) says the frame leaves out every latent whose predicted
-scale is at most 0.12; the decoder sets those to zero residuals. Native encoders
-set it, exact-numerics encoders do not, and readers up to 1.7.0 reject it as
-malformed. They are NVCR implementation formats, not
+scale is at most 0.12; the decoder sets those to zero residuals. Under
+`nvcr.fx.v1` it leaves out those with entropy index 0 or 1 instead, a scale below
+0.119, so that every decoder agrees exactly. Native and `nvcr.fx.v1` encoders set
+it, `nvcr.intconv.v1` ones do not. Readers up to 1.7.0 reject it as malformed, and
+readers up to 1.10 fail on exact streams that have it. DCVC-UF says the same with bit 1
+of the flags byte of its intra payload, `UFI1`, for the whole sequence and only under
+`nvcr.fx.v1`: entropy indexes 0 to 7, a scale below 0.15. They are NVCR implementation formats, not
 upstream DCVC-RT frame records. A pinned framing-only bidirectional probe decoded
 structurally but failed reconstruction quality from the first I frame, so v1
 makes no upstream byte or payload-interchangeability promise. `NVAU` versioning
