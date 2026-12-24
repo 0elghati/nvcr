@@ -76,7 +76,9 @@ std::optional<std::uint64_t> read_change(std::span<const std::byte> input, std::
 // second intra frame neither an intra frame nor a reset falls due again, and
 // quality collapses.
 constexpr std::uint64_t group_frames = 8;
-constexpr std::uint64_t reset_interval = 32;  // upstream --reset_interval default
+// The interval upstream recommends. Its test script defaults to 32, which costs 5 to 29 % more bits; without a reset
+// for 256 frames quality collapses. Decoders follow the flag in each group, so an encoder is free to choose.
+constexpr std::uint64_t reset_interval = 128;
 constexpr std::uint32_t max_qp = 63;  // rows of the q-scale tables
 
 // Predicted payload flag byte; the upstream UF stream carries the same bit.

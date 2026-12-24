@@ -9,6 +9,7 @@
 #include "nvcr/bitstream/access_unit.hpp"
 #include "nvcr/dcvcuf/adapter.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <iostream>
@@ -212,12 +213,18 @@ int main() {
     check(repeated.keyframes == std::vector<int>{0, 33, 66, 99}, "GOP 32 repeats: a keyframe, then 32 pictures");
     check(repeated.groups == std::vector<int>{1, 9, 17, 25, 34, 42, 50, 58, 67, 75, 83, 91},
           "groups of eight fill every GOP");
-    check(repeated.resets == std::vector<bool>{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, "every GOP resets the memory alike");
+    check(repeated.resets == std::vector<bool>(12), "a short GOP needs no reset of the memory");
 
-    const auto single = run(65528, 100);
+    const auto single = run(65528, 300);
     check(single.keyframes == std::vector<int>{0}, "a long GOP has one keyframe");
-    check(single.resets == std::vector<bool>{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0},
-          "and resets the memory every 32 pictures, as upstream");
+    std::vector<int> resets;  // the last picture of each group that resets
+    for (std::size_t group = 0; group < single.resets.size(); ++group) {
+        if (single.resets[group]) resets.push_back(single.groups[group] + 7);
+    }
+    check(resets == std::vector<int>{128, 256}, "and resets the memory every 128 pictures");
+    const auto longer = run(256, 600);
+    check(longer.keyframes == std::vector<int>{0, 257, 514} &&
+              std::count(longer.resets.begin(), longer.resets.end(), true) == 4, "every GOP resets the memory alike");
 
     const auto partial = run(32, 12);
     check(partial.groups == std::vector<int>{1, 9}, "flushing emits the unfinished group");
