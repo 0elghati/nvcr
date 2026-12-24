@@ -7,6 +7,7 @@
 #include "nvcr/runtime/registry.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <mutex>
 #include <new>
 #include <utility>
@@ -32,6 +33,7 @@ struct Runtime::Impl final {
     MemoryPool host_pool;
     std::unique_ptr<IEncoderSession> encoder;
     std::unique_ptr<IDecoderSession> decoder;
+    std::deque<Packet> earlier;  // units from before a requested keyframe
     mutable std::mutex mutex;
     RuntimeState state{RuntimeState::initializing};
 };
@@ -166,7 +168,39 @@ Result<Packet> Runtime::receive_access_unit() {
         return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
     }
     std::scoped_lock lock(impl_->mutex);
+    if (!impl_->earlier.empty()) {
+        auto packet = std::move(impl_->earlier.front());
+        impl_->earlier.pop_front();
+        return packet;
+    }
     return impl_->encoder->receive_access_unit();
+}
+
+Result<void> Runtime::request_keyframe() {
+    if (!impl_) {
+        return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
+    }
+    if (auto flushed = flush_encoder(); !flushed) return flushed;
+    std::scoped_lock lock(impl_->mutex);
+    for (;;) {
+        auto packet = impl_->encoder->receive_access_unit();
+        if (!packet) {
+            if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
+            return impl_->encoder->reset();
+        }
+        impl_->earlier.push_back(std::move(packet.value()));
+    }
+}
+
+Result<void> Runtime::set_qp(std::uint32_t qp) {
+    if (!impl_) {
+        return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
+    }
+    if (qp > 63U) {
+        return Error(ErrorCode::invalid_argument, "the QP must be in [0, 63]", "runtime");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->encoder->set_qp(qp);
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +264,7 @@ Result<void> Runtime::reset() {
     if (impl_->state != RuntimeState::ready) {
         return Error(ErrorCode::invalid_state, "runtime is not ready", "runtime");
     }
+    impl_->earlier.clear();
     auto encoder = impl_->encoder->reset();
     auto decoder = impl_->decoder->reset();
     if (!encoder) return encoder.error();
@@ -277,6 +312,7 @@ Result<void> Runtime::reset_encoder() {
     if (impl_->state != RuntimeState::ready) {
         return Error(ErrorCode::invalid_state, "runtime is not ready", "runtime");
     }
+    impl_->earlier.clear();
     return impl_->encoder->reset();
 }
 

@@ -234,6 +234,11 @@ public:
         return provider_->reset_encoder_state();
     }
 
+    Result<void> set_qp(std::uint32_t qp) override {
+        configuration_.codec.intra_qp = qp;
+        return {};
+    }
+
 private:
     Result<void> validate_frame(const Frame& frame) {
         if (frame.pixel_format() != PixelFormat::yuv420p8 ||

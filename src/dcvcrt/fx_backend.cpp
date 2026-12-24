@@ -229,6 +229,10 @@ public:
     }
     void reset_encoder() noexcept override { encoder_.clear(); }
     void reset_decoder() noexcept override { decoder_.clear(); }
+    Result<void> set_qp(std::uint32_t qp) override {
+        qp_ = qp;
+        return {};
+    }
 
 private:
     using Tensors = std::vector<Bind>;

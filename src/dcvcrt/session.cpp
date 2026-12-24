@@ -212,6 +212,8 @@ public:
         return {};
     }
 
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) { return backend_->set_qp(qp); }
+
     void reset_encoder() noexcept {
         encoder_state_.reset();
         encoded_sequence_.reset();
@@ -286,6 +288,8 @@ public:
         flushed_ = false;
         return {};
     }
+
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override { return core_->set_qp(qp); }
 
 private:
     std::shared_ptr<SessionCore> core_;

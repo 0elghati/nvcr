@@ -23,6 +23,7 @@
 #include "nvcr/runtime/packet.hpp"
 #include "nvcr/statistics/statistics.hpp"
 
+#include <cstdint>
 #include <memory>
 
 namespace nvcr {
@@ -49,6 +50,13 @@ public:
     // Discard all encoder state.  The session returns to an initialized state
     // with frame_index == 0 so the next send_frame begins a new sequence.
     [[nodiscard]] virtual Result<void> reset() = 0;
+
+    // The QP, 0 to 63, of the units from the next one on.  A codec that puts
+    // several frames in a unit applies it to the unit it is filling.
+    [[nodiscard]] virtual Result<void> set_qp(std::uint32_t qp) {
+        static_cast<void>(qp);
+        return Error(ErrorCode::not_implemented, "this codec cannot change its QP", "codec");
+    }
 };
 
 class IDecoderSession {

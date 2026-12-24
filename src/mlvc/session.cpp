@@ -397,6 +397,15 @@ public:
         return {};
     }
 
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override {
+        if (canvas_ && qp >= canvas_->model->parameters.qp_num) {
+            return mlvc_error(ErrorCode::invalid_argument,
+                              "MLVC Q index must be below " + std::to_string(canvas_->model->parameters.qp_num));
+        }
+        shared_.configuration.codec.intra_qp = qp;
+        return {};
+    }
+
 private:
     [[nodiscard]] Result<void> select_canvas(const Frame& frame) {
         if (canvas_ && frame.width() == placement_.frame_width &&

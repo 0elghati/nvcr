@@ -6,6 +6,7 @@
 #include "execution_session.hpp"
 
 #include "nvcr/dcvcuf/adapter.hpp"
+#include "nvcr/runtime/runtime.hpp"
 
 #include <cstddef>
 #include <iostream>
@@ -35,16 +36,19 @@ Frame picture(std::int64_t time) {
 
 class StandInSession final : public dcvcuf::ExecutionSession {
 public:
-    std::vector<bool> resets;  // the reset flag of every encoded group
+    std::vector<bool> resets;  // the reset flag of every encoded group,
+    std::vector<std::uint32_t> qps;  // and the QP of every unit
 
-    Result<dcvcuf::Encoded> encode_intra(const Frame&, std::uint32_t) override {
+    Result<dcvcuf::Encoded> encode_intra(const Frame&, std::uint32_t qp) override {
+        qps.push_back(qp);
         return dcvcuf::Encoded{{std::byte{1}}, 1};
     }
     Result<Frame> decode_intra(std::span<const std::byte>, std::uint8_t, std::uint32_t, std::uint32_t,
                                std::uint32_t, Timestamp timestamp) override {
         return picture(timestamp.count());
     }
-    Result<dcvcuf::Encoded> encode_predicted(std::span<const Frame> frames, std::uint32_t, bool reset) override {
+    Result<dcvcuf::Encoded> encode_predicted(std::span<const Frame> frames, std::uint32_t qp, bool reset) override {
+        qps.push_back(qp);
         check(frames.size() == 8U, "the engine always gets a full group");
         resets.push_back(reset);
         return dcvcuf::Encoded{{std::byte{2}}, 1};
@@ -131,6 +135,36 @@ void native_picture_sizes() {
     check(refused(352, 288, 64, 64).empty() && refused(176, 144, 176, 144).empty(), "small engines take every size");
 }
 
+// A live encoder: other QPs from picture to picture, and a keyframe in the middle of a group.
+void live_control() {
+    RuntimeConfiguration configuration;
+    configuration.codec.gop_size = 32;
+    configuration.codec.intra_qp = 30;
+    auto engine = std::make_shared<StandInSession>();
+    auto runtime = Runtime::create(
+        configuration, std::move(dcvcuf::make_adapter().value()->create_sessions(configuration, engine).value()));
+    if (!runtime) return check(false, runtime.error().describe());
+    auto& live = runtime.value();
+    std::vector<std::pair<FrameType, std::int64_t>> units;
+    std::vector<std::int64_t> times;
+    for (int index = 0; index < 20; ++index) {
+        if (index == 3) check(static_cast<bool>(live.set_qp(20)), "the QP can change");
+        if (index == 12) check(static_cast<bool>(live.request_keyframe()), "a keyframe can be requested");
+        check(static_cast<bool>(live.send_frame(picture(index * 10))), "a frame is accepted");
+        while (auto unit = live.receive_access_unit()) {
+            units.emplace_back(unit.value().frame_type(), unit.value().timestamp().count());
+            check(static_cast<bool>(live.send_access_unit(unit.value())), "a unit decodes");
+            while (auto frame = live.receive_frame()) times.push_back(frame.value().timestamp().count());
+        }
+    }
+    using enum FrameType;
+    check(units == std::vector<std::pair<FrameType, std::int64_t>>{{intra, 0}, {predicted, 10}, {predicted, 90}, {intra, 120}},
+          "the open group ends before the requested keyframe");
+    check(times.size() == 13U && times.back() == 120, "and no picture is lost or added");
+    check(engine->qps == std::vector<std::uint32_t>{30, 20, 20, 20}, "a group has the QP of its last picture");
+    check(!live.set_qp(64), "a QP beyond 63 is refused");
+}
+
 }  // namespace
 
 int main() {
@@ -154,6 +188,8 @@ int main() {
         check(partial.times[index] == static_cast<std::int64_t>(index) * 10, "each picture keeps its own time");
     }
     check(run(1, 5).keyframes == std::vector<int>{0, 1, 2, 3, 4}, "GOP 1 is all intra");
+
+    live_control();
 
     if (failures == 0) std::cout << "DCVC-UF adapter tests passed\n";
     return failures == 0 ? 0 : 1;

@@ -55,6 +55,13 @@ public:
     [[nodiscard]] Result<Frame> receive_frame() override;
     // flush() and reset() are shared with the encoder direction above.
 
+    // Live encoding. The next frame starts a new sequence with an intra unit,
+    // for a receiver that joins late or lost a unit. What the codec still holds
+    // back comes out before it.
+    [[nodiscard]] Result<void> request_keyframe();
+    // Follows, for example, what a link can carry.
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override;
+
     // Compatibility aliases — thin wrappers over send+receive; preserved so
     // existing CLI and test call-sites compile without change.
     [[nodiscard]] Result<Packet> encode(const Frame& frame);
