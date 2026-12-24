@@ -681,12 +681,16 @@ private:
         if (auto encoded_y = encode_rows(intra_, coded.value().rows); !encoded_y) return encoded_y.error();
         auto payload = intra_.finish_encode(frame.width(), frame.height(), qp_, two_coders);
         if (!payload) return payload.error();
-        auto shown = display(coded.value(), g, frame.timestamp());
-        if (!shown) return shown.error();
+        Frame shown;  // like that of a P-frame, only to verify the encoder
+        if (verify_) {
+            auto picture = display(coded.value(), g, frame.timestamp());
+            if (!picture) return picture.error();
+            shown = std::move(picture.value());
+        }
         encoder_.clear();
         encoder_.frame = std::move(coded.value().picture);
         encoder_.semantics.commit(state, false);
-        return CodecEncodeResult{std::move(payload.value()), std::move(shown.value()), {}, qp_};
+        return CodecEncodeResult{std::move(payload.value()), std::move(shown), {}, qp_};
     }
 
     Result<CodecDecodeResult> decode_intra(std::span<const std::byte> payload, Timestamp timestamp,

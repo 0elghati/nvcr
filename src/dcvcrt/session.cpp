@@ -180,15 +180,8 @@ public:
                 "decoded dimensions do not match the access unit",
                 "dcvcrt");
         }
-        auto reference = Frame::copy_from(
-            output.width(),
-            output.height(),
-            output.pixel_format(),
-            output.data(),
-            output.timestamp());
-        if (!reference) return reference.error();
         auto committed = decoder_state_.commit(
-            std::move(reference.value()),
+            {},  // the backend keeps the reference on its device
             std::move(decoded.value().latent_state),
             packet.frame_type());
         if (!committed) return committed.error();
