@@ -7,6 +7,7 @@
 
 #include "diagnostics.hpp"
 #include "backend/tensorrt/glue.hpp"
+#include "backend/tensorrt/picture_size.hpp"
 #include "entropy/uf_rans_codec.hpp"
 #include "tables.hpp"
 #include "../provider/tensorrt/session.hpp"
@@ -140,6 +141,10 @@ public:
                              static_cast<std::int32_t>(
                                  *profile->find("max")->array_value[axis].integer_value)});
                     }
+                    if (name == "i_encoder" && contract.name == "frame")
+                        engine_blocks_ = picture_blocks(
+                            static_cast<std::uint32_t>(contract.dimensions[3].maximum),
+                            static_cast<std::uint32_t>(contract.dimensions[2].maximum));
                     descriptor.tensors.push_back(std::move(contract));
                 }
                 auto loaded = session_->load_stage(std::move(descriptor));
@@ -646,6 +651,9 @@ private:
 
     // dmci_proxy.cpp compress
     Result<Encoded> encode_i(const Frame& frame, std::uint32_t qp) {
+        // Every sequence starts here; decoding stays allowed for files that were written before this check.
+        auto reliable = check_native_picture(engine_blocks_, frame.width(), frame.height());
+        if (!reliable) return reliable.error();
         observe_step(diag::Direction::encoder, diag::StepKind::intra, false);
         auto prepared = prepare(static_cast<int>(frame.width()), static_cast<int>(frame.height()));
         if (!prepared) return prepared.error();
@@ -1102,6 +1110,7 @@ private:
     std::optional<DeviceTensor> ones_;
     int width_{};
     int height_{};
+    std::uint32_t engine_blocks_{};  // 16x16 blocks in the largest picture of the plans
     int h16_{};
     int w16_{};
     static std::atomic<std::uint64_t> next_owner_;

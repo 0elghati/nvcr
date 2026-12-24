@@ -1,7 +1,8 @@
 // DCVC-UF's packets without a GPU: where keyframes and memory resets fall,
 // which pictures a packet holds, and what flushing does. A stand-in engine
-// replaces the networks.
+// replaces the networks. Also which pictures native TensorRT plans refuse.
 
+#include "backend/tensorrt/picture_size.hpp"
 #include "execution_session.hpp"
 
 #include "nvcr/dcvcuf/adapter.hpp"
@@ -107,9 +108,34 @@ Run run(std::uint32_t gop, int pictures) {
     return result;
 }
 
+// The engine a refused picture is sent to, "exact" if there is none, or "" if the engine codes it.
+std::string refused(std::uint32_t engine_width, std::uint32_t engine_height, std::uint32_t width, std::uint32_t height) {
+    const auto result = dcvcuf::check_native_picture(
+        dcvcuf::picture_blocks(engine_width, engine_height), width, height);
+    if (result) return {};
+    const auto text = result.error().describe();
+    check(text.find("--numerics nvcr.fx.v1") != std::string::npos, "a refusal names exact numerics");
+    const auto at = text.rfind("--profile ");
+    return at == std::string::npos ? "exact" : text.substr(at + 10);
+}
+
+void native_picture_sizes() {
+    check(refused(1920, 1088, 176, 144) == "qcif", "1080p engine, QCIF");
+    check(refused(1920, 1088, 352, 288) == "cif", "1080p engine, CIF");
+    check(refused(1280, 720, 480, 272) == "360p", "720p engine, 480x272");
+    check(refused(960, 544, 426, 240) == "360p", "540p engine, 426x240");
+    check(refused(640, 368, 240, 176) == "cif", "360p engine, 240x176");
+    check(refused(1280, 720, 1280, 64) == "exact", "no smaller engine holds a wide strip");
+    check(refused(1920, 1088, 640, 360).empty() && refused(1920, 1088, 1920, 1080).empty(), "1080p engine from 640x360");
+    check(refused(640, 368, 320, 240).empty() && refused(640, 368, 426, 240).empty(), "360p engine from 320x240");
+    check(refused(352, 288, 64, 64).empty() && refused(176, 144, 176, 144).empty(), "small engines take every size");
+}
+
 }  // namespace
 
 int main() {
+    native_picture_sizes();
+
     const auto repeated = run(32, 100);
     check(repeated.keyframes == std::vector<int>{0, 33, 66, 99}, "GOP 32 repeats: a keyframe, then 32 pictures");
     check(repeated.groups == std::vector<int>{1, 9, 17, 25, 34, 42, 50, 58, 67, 75, 83, 91},
