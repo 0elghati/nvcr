@@ -108,10 +108,38 @@ def p_synthesis(p, net):
 # What surrounds the exact stages of an nvcr.fx.v1 stream (DCVC-RT's fx backend), whose tensors are integers at 2^-FA.
 # None of it is normative: the encoder's networks and choices, and the picture shown.
 FA = 14
+# The group of channels that an I-frame's spatial step codes at positions of each parity 2 (row % 2) + column % 2.
+FOUR_WAY = ([0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1], [1, 0, 3, 2])
+
+
+def picture(p):
+    return p.picture(p.input("luma", 1, "uint8"), p.input("chroma", 2, "uint8"))
+
+
+def i_encode(p, net):
+    x = p.run(net.enc.enc_1, p.unshuffle(picture(p), 8), p.input("q_enc", 368))
+    y = p.output(p.run(net.enc.enc_2, x), "y")
+    z = p.run(net.hyper_enc, p.pad(y, 4))
+    p.output(p.round(z, 0), "z_symbols")
+    p.output(p.round(z, FA), "z_fixed")
+
+
+def i_symbols(p, net, step):
+    """The symbols of a spatial step, of y in units of `steps`, which has one channel."""
+    y, steps = p.input("y", 256), p.input("steps", 1, "int32")
+    means, indexes = p.input("means", 64, "int32"), p.input("indexes", 64, "int32")
+    symbols = p.output(p.choose(y, steps, means, FA, FOUR_WAY[step]), "symbols")
+    p.output(p.rows(symbols, indexes), "rows")
+
+
+def i_display(p, net):
+    frame = p.input("frame", 3, "int32")
+    p.output(p.bytes(frame, 0, 1, 1, nearest=True, shift=FA), "luma")
+    p.output(p.bytes(frame, 1, 2, 2, shift=FA), "chroma")
 
 
 def p_encode(p, net):
-    frame = p.picture(p.input("luma", 1, "uint8"), p.input("chroma", 2, "uint8"))
+    frame = picture(p)
     context = p.real(p.input("context", 256, "int32"), FA)
     y = analyse(p, net, frame, context, p.input("q_encoder", 256))
     z = p.run(net.hyper_encoder.conv, p.pad(y, 4))
@@ -130,11 +158,11 @@ def p_symbols(p, net, step):
 
 def p_display(p, net):
     frame = draw(p, net, p.real(p.input("feature", 256, "int32"), FA), p.input("q_recon", 320))
-    p.output(p.bytes(frame, 0, 1, 1), "luma")
+    p.output(p.bytes(frame, 0, 1, 1, nearest=True), "luma")
     p.output(p.bytes(frame, 1, 2, 2), "chroma")
 
 
-INTRA = (i_analysis, i_hyper_analysis, i_hyper_synthesis, i_synthesis)
+INTRA = (i_analysis, i_hyper_analysis, i_hyper_synthesis, i_synthesis, i_encode, i_display)
 PREDICTED = (p_reference_frame, p_reference_feature, p_analysis, p_hyper_analysis, p_prior, p_spatial_prior, p_synthesis,
              p_encode, p_display)
 
@@ -155,6 +183,8 @@ def main():
         stage(Program(pack, stage.__name__), image)
     for step in (1, 2, 3):
         i_spatial_prior(Program(pack, f"i_spatial_prior_{step}"), image, step)
+    for step in range(4):
+        i_symbols(Program(pack, f"i_symbols_{step}"), image, step)
     video = load(args.dcvcrt_root, "cvpr2025_video.pth.tar", VIDEO_SHA256, DMC)
     for stage in PREDICTED:
         stage(Program(pack, stage.__name__), video)

@@ -21,6 +21,8 @@ TARGET = ("cuda", 80, 32)  # Ampere: the oldest architecture the kernels are for
 # Within 3 % of the best tile for every DCVC-RT layer on an RTX 4070; few output channels need more tiles.
 # The tile does not change a single bit of the result.
 CONV_TILE, NARROW_TILE = dict(BM=128, BN=128, BK=32), dict(BM=128, BN=64, BK=32)
+# Four sums per output only fit into the registers of half a tile; without that, Triton leaves the tensor cores unused.
+CHUNKED_TILE = dict(BM=64, BN=128, BK=32)
 
 
 def compile_kernel(fn, pointers, integers, constants, multiples_of_16, warps, stages):
@@ -69,7 +71,7 @@ class Pack:
         return self.kernel_index[key]
 
     def conv_kernel(self, outer, inner, act=False, chunks=1, residuals=0, scaled=False, pair=False) -> int:
-        tile = NARROW_TILE if outer <= 128 else CONV_TILE
+        tile = CHUNKED_TILE if chunks > 2 else NARROW_TILE if outer <= 128 else CONV_TILE
 
         def build():
             constants = dict(PAIR=pair, ACT=act, CHUNKS=chunks, RES=residuals, SCALE=scaled, **tile)
@@ -81,7 +83,7 @@ class Pack:
         return self.kernel((tile["BN"], inner % 16 == 0, act, chunks, residuals, scaled, pair), build)
 
     def write(self, path: Path) -> None:
-        document = {"format": "nvcr.fp16-pack.v2", "data_bytes": len(self.data), "kernels": self.kernels,
+        document = {"format": "nvcr.fp16-pack.v3", "data_bytes": len(self.data), "kernels": self.kernels,
                     "programs": [program.document() for program in self.programs]}
         header = json.dumps(document, separators=(",", ":")).encode()
         padding = bytes(-(16 + len(header)) % ALIGNMENT)
@@ -164,13 +166,15 @@ class Program:
     def unshuffle(self, x, factor) -> int:
         return self.step("unshuffle", [x], self.channels(x) * factor ** 2, factor=factor)
 
-    def picture(self, luma, chroma) -> int:
-        """8-bit 4:2:0 planes as three channels from 0 to 1."""
-        return self.step("picture", [luma, chroma], 3)
+    def picture(self, luma, chroma, centered=False) -> int:
+        """8-bit 4:2:0 planes of pictures as three channels each, from 0 to 1 or, centered, from -1/2 to 1/2."""
+        return self.step("picture", [luma, chroma], 3 * self.channels(luma), centered=int(centered))
 
-    def bytes(self, x, first, channels, factor) -> int:
-        """Channels of a picture in 8 bits, or the means of their 2x2 cells."""
-        return self.step("bytes", [x], channels, "uint8", first=first, factor=factor)
+    def bytes(self, x, first, channels, factor, centered=False, nearest=False, shift=None) -> int:
+        """Channels of each picture in 8 bits, or the means of their 2x2 cells, rounded down or to the nearest. Pictures
+        of integers, which count 2^-shift, are converted exactly."""
+        return self.step("bytes", [x], channels, "uint8", first=first, factor=factor, centered=int(centered),
+                         nearest=int(nearest), **({} if shift is None else {"shift": shift}))
 
     def real(self, x, shift) -> int:
         """Integers that count 2^-shift."""
@@ -183,9 +187,16 @@ class Program:
         """Whole numbers from -128 to 127, counted in 2^-shift."""
         return self.step("round", [x], self.channels(x), "int32", shift=shift)
 
-    def choose(self, x, steps, means, shift, groups) -> int:
-        """The symbols of the active values; `groups` names their channel group for each parity of row and column."""
-        return self.step("choose", [x, steps, means], self.channels(means), "int32", shift=shift, groups=groups)
+    def choose(self, x, steps, means, shift, groups, indexes=None, skipped=None) -> int:
+        """The symbols of the active values; `groups` names their channel group for each parity of row and column.
+        Values with the index `skipped` get 0. Steps of one channel, or of one position, are the same for all."""
+        some = ([], {}) if indexes is None else ([indexes], {"skipped": skipped})
+        return self.step("choose", [x, steps, means, *some[0]], self.channels(means), "int32", shift=shift, groups=groups, **some[1])
+
+    def update(self, x, steps, means, indexes, before, shift, groups, skipped) -> int:
+        """The symbols of all channels after one more spatial step; values with the index `skipped` get 0."""
+        inputs = [x, steps, means, indexes, *([] if before is None else [before])]
+        return self.step("update", inputs, self.channels(x), "int32", shift=shift, groups=groups, skipped=skipped)
 
     def rows(self, symbols, indexes) -> int:
         return self.step("rows", [symbols, indexes], self.channels(symbols), "int16")
@@ -219,6 +230,8 @@ class Program:
         if kind == "ResidualBlockUpsample":
             return self.run(m.conv, self.run(m.up, x), scale)
         if kind == "ResidualBlockWithStride2":
+            if m.down.in_channels == 4 * self.channels(x):  # DCVC-UF unshuffles in front of a 1x1 convolution
+                x = self.unshuffle(x, 2)
             return self.run(m.conv, self.conv(m.down, x), scale)
         assert scale is None, kind
         if kind == "PixelShuffle":

@@ -1,6 +1,9 @@
 #include "fx_ops.hpp"
 
 #include <algorithm>
+#include <array>
+#include <map>
+#include <vector>
 
 namespace nvcr::cuda::fx {
 namespace {
@@ -20,6 +23,7 @@ constexpr int team_threads = 128;
 constexpr int tile_positions = 16;
 constexpr int buffer_inputs = 128;                                      // of one of a team's two buffers,
 constexpr int buffer_bytes = 2 * tile_positions * buffer_inputs;        // which hold both planes
+constexpr int most_blocks = 192;                                        // more than any GPU has cores
 
 struct ProductArguments {
     Product layer;
@@ -27,8 +31,8 @@ struct ProductArguments {
     Values residuals[2];
     Target out;
     int position_tiles;
-    int blocks;
     unsigned* failed;
+    int first_tile[most_blocks + 1];  // of each block, and the end
 };
 
 __device__ __forceinline__ unsigned shared_address(const void* p) {
@@ -108,9 +112,8 @@ __global__ void product_kernel(const ProductArguments p) {
     // All weights of a tile of rows, or two parts of them: one is multiplied while the other one fills.
     const int part_bytes = 2 * tile_rows * p.layer.part;
     unsigned char* const buffers = shared + (resident ? 1 : 2) * part_bytes + team * 2 * buffer_bytes;
-    const long long tiles = static_cast<long long>(p.layer.row_tiles) * p.position_tiles;
-    int tile = static_cast<int>(blockIdx.x * tiles / p.blocks);
-    const int last = static_cast<int>((blockIdx.x + 1) * tiles / p.blocks);
+    int tile = p.first_tile[blockIdx.x];
+    const int last = p.first_tile[blockIdx.x + 1];
     bool failed = false;
 
     // The weights of a tile of rows and `width` inputs from k0 on, as they will lie in shared memory.
@@ -387,6 +390,32 @@ __global__ void product_kernel(const ProductArguments p) {
 }
 
 constexpr int shared_bytes(int fragments, int weights) { return 2 * 32 * fragments * weights + teams * 2 * buffer_bytes; }
+
+// Splits a layer's tiles so that the block with the most work has as little as possible. Its teams work in rounds; time
+// counts in eighths of one. Loading other weights, for the next tile of rows, takes about five of them, and a round in
+// which some teams have nothing to do is not much shorter than a full one.
+std::vector<int> spread(int row_tiles, int position_tiles, int cores) {
+    const int tiles = row_tiles * position_tiles;
+    const auto split = [&](int time) {
+        std::vector<int> first{0};
+        while (first.back() < tiles) {
+            int tile = first.back();
+            for (int left = time - 5; left > 4 && tile < tiles; left -= 5) {
+                const int fit = left / 8 * teams + std::max(0, left % 8 - 4);
+                const int taken = std::min(fit, position_tiles - tile % position_tiles);
+                tile += taken;
+                left -= taken / teams * 8 + (taken % teams > 0 ? 4 + taken % teams : 0);
+            }
+            first.push_back(tile);
+        }
+        return first;
+    };
+    int time = 10;
+    for (;; ++time) {
+        auto first = split(time);
+        if (static_cast<int>(first.size()) <= cores + 1) return first;
+    }
+}
 
 // Calls f with the kernel for a layer's fragments, group and rare needs.
 template <class Call>
@@ -718,12 +747,16 @@ cudaError_t prepare() {
 }
 
 cudaError_t product(const Product& layer, Digits x, const Values (&residuals)[2], const Target& out, const Run& run) {
-    ProductArguments p{layer, x, {residuals[0], residuals[1]}, out, 0, 0, run.failed};
+    ProductArguments p{layer, x, {residuals[0], residuals[1]}, out, 0, run.failed, {}};
     p.position_tiles = (out.positions + tile_positions - 1) / tile_positions;
-    p.blocks = static_cast<int>(std::min<std::int64_t>(run.cores, std::int64_t{layer.row_tiles} * p.position_tiles));
+    static thread_local std::map<std::array<int, 3>, std::vector<int>> splits;
+    auto& first = splits[{layer.row_tiles, p.position_tiles, run.cores}];
+    if (first.empty()) first = spread(layer.row_tiles, p.position_tiles, std::min(run.cores, most_blocks));
+    std::copy(first.begin(), first.end(), p.first_tile);
+    const auto blocks = static_cast<unsigned>(first.size() - 1U);
     return with_kernel(layer.fragments, layer.group, layer.fine || layer.check_rows || layer.check_sums, [&](auto kernel) {
         const int weights = layer.part == layer.inputs ? layer.part : 2 * layer.part;
-        kernel<<<p.blocks, teams * team_threads, shared_bytes(layer.fragments, weights), run.stream>>>(p);
+        kernel<<<blocks, teams * team_threads, shared_bytes(layer.fragments, weights), run.stream>>>(p);
         return cudaGetLastError();
     });
 }

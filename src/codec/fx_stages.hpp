@@ -15,7 +15,10 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -91,6 +94,20 @@ struct StageTensors final {
                                                        const std::filesystem::path& directory,
                                                        std::span<const StageTensors> stages,
                                                        std::string_view entropy_file);
+
+// An FP16 stage around the exact ones: its name in the bundle and its tensors, whose size is not fixed.
+struct Fp16Stage final {
+    std::string component;
+    std::vector<api::TensorContract> tensors;
+};
+[[nodiscard]] api::TensorContract reads(std::string name, api::TensorDataType type, std::int64_t channels);
+[[nodiscard]] api::TensorContract writes(std::string name, api::TensorDataType type, std::int64_t channels);
+[[nodiscard]] api::TensorContract factors(std::string name, std::int64_t channels);  // one half per channel, read
+
+using Stages = std::map<std::string, api::ExecutableStage, std::less<>>;
+// Loads stages from the codec's bundle, up to the first one that is missing.
+[[nodiscard]] Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& configuration,
+                                std::string_view codec_id, std::span<const Fp16Stage> wanted, Stages& stages);
 
 // Runs a stage and waits for it.
 [[nodiscard]] Result<void> run(api::IProviderSession& session, const api::ExecutableStage& stage,

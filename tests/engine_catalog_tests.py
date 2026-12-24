@@ -730,13 +730,13 @@ class MlvcArtifactTests(unittest.TestCase):
         self.assertEqual(links, ["profiles/mlvc/s-perceptual"])
 
 
-def write_dcvcuf_bundle(bundle: Path, *, drop: tuple[str, ...] = ()) -> None:
+def write_dcvcuf_bundle(bundle: Path, *, drop: tuple[str, ...] = (), add: tuple[str, ...] = ()) -> None:
     """A DCVC-UF engine bundle for nvcr.fx.v1, shaped like add_fx_plans.py's."""
     normative = bundle / "normative"
     normative.mkdir(parents=True)
     (normative / "fx_entropy.json").write_text("{}")
     files = {name: name.encode()
-             for name in (*artifacts.DCVCUF_FILES, *artifacts.FX_FP16_PLANS["dcvcuf"])}
+             for name in (*artifacts.DCVCUF_FILES, *artifacts.FX_FP16_PLANS["dcvcuf"], *add)}
     for stage in artifacts.FX_STAGES["dcvcuf"]:
         (normative / f"{stage}.fxw").write_bytes(stage.encode())
         (normative / f"{stage}.fxprog.json").write_text(json.dumps(
@@ -778,6 +778,8 @@ class FxArtifactTests(unittest.TestCase):
             write_dcvcuf_bundle(root / "native", drop=artifacts.FX_FP16_PLANS["dcvcuf"])
             shutil.rmtree(root / "native/normative")
             artifacts.validate_engine_bundle(root / "native")
+            write_dcvcuf_bundle(root / "pack", drop=artifacts.FX_FP16_PLANS["dcvcuf"], add=("dcvcuf.fp16",))
+            artifacts.validate_engine_bundle(root / "pack")
             write_dcvcuf_bundle(root / "partial", drop=("p_display.plan",))
             with self.assertRaisesRegex(artifacts.ValidationError, r"missing=\['p_display.plan'\]"):
                 artifacts.validate_engine_bundle(root / "partial")

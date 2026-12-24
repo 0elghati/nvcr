@@ -58,6 +58,20 @@ tree at configure time; CMake runs it.
    execution context is sized for its profile's largest frame; on a GPU shared with other
    work, `NVCR_TENSORRT_LOW_MEMORY_MODE=1` creates contexts per call instead.
 
+4. For `--numerics nvcr.fx.v1`, add the exact stages and the networks around them:
+
+   ```text
+   python scripts/backends/dcvcuf/export_fx_programs.py --help
+   python scripts/backends/fx_bundle.py --programs <programs> <out>/bundle
+   python scripts/backends/dcvcuf/export_fp16_pack.py --dcvcuf-root <dcvc-uf> \
+     --checkpoints <dir> --output dcvcuf.fp16 --bundle <out>/bundle
+   ```
+
+   Neither depends on the picture size or the GPU. The [FP16 pack](../../../docs/spec/fp16-pack.md)
+   needs a GPU from Ampere (SM 8.0) on and, to write it, Triton (tested: 3.5.1). For older
+   GPUs, `add_fx_plans.py` builds TensorRT plans of the same networks instead; exact
+   encoding and decoding are slower with them.
+
 `tensorrt_stages.py` defines the stages. `port_glue_kernels.py` regenerates
 `src/dcvcuf/backend/tensorrt/glue_kernels.inc` from upstream (`--check`
 verifies the committed file).

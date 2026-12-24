@@ -138,7 +138,7 @@ FX_FP16_PLANS = {
     ),
 }
 # FP16 programs that replace the plans (scripts/backends/<codec>/export_fp16_pack.py).
-FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": set()}
+FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": {"dcvcuf.fp16"}}
 
 # These filenames are part of the pinned DCVC-RT artifact contract. Keeping
 # them here prevents a partially exported model from being stamped into an

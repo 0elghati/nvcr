@@ -1,10 +1,10 @@
-# FP16 pack (`nvcr.fp16-pack.v2`)
+# FP16 pack (`nvcr.fp16-pack.v3`)
 
 One file with a codec's networks as lists of GPU steps, their weights in half
 precision and the kernels that run them. NVCR runs it on any NVIDIA GPU from
 Ampere (SM 8.0) on, for any picture size, without a TensorRT plan. DCVC-RT's
-pack is `dcvcrt.fp16`, written by
-[`export_fp16_pack.py`](../../scripts/backends/dcvcrt/export_fp16_pack.py).
+pack is `dcvcrt.fp16` ([exporter](../../scripts/backends/dcvcrt/export_fp16_pack.py)),
+DCVC-UF's `dcvcuf.fp16` ([exporter](../../scripts/backends/dcvcuf/export_fp16_pack.py)).
 
 ## File
 
@@ -15,10 +15,16 @@ pack is `dcvcrt.fp16`, written by
 | 16– | JSON text, then zeros up to a multiple of 64 |
 | rest | data: weights and kernels |
 
-The JSON object has `format`, `data_bytes`, `kernels` and `programs`. Version 1, all
-that NVCR 1.9.1 reads, has no tensor types and none of the steps from `pad` on. A range
+The JSON object has `format`, `data_bytes`, `kernels` and `programs`. A range
 `[offset, bytes]` points into the data; offsets are multiples of 16. Weights are
 little-endian IEEE half precision.
+
+NVCR also reads the older versions, which have less:
+
+- **Version 2** (up to NVCR 1.9.2): no `update`, `centered`, `nearest`, pictures of `int32`
+  or more than one picture in `picture` and `bytes`; `choose` without indexes and with a
+  step for every value.
+- **Version 1** (up to NVCR 1.9.1): also no tensor types and none of the steps from `pad` on.
 
 A **kernel** has `entry` (its function), `code` (a range: zero-terminated PTX or a
 CUDA binary), `shared_bytes`, `warps`, and the `block_rows` output channels and
@@ -53,16 +59,24 @@ Integers count 2^-`shift`.
 
 | `op` | Inputs | Result | Fields |
 |---|---|---|---|
-| `picture` | luma and two chroma planes of half its size, `uint8` | three channels from 0 to 1, each chroma value repeated 2x2 | |
-| `bytes` | a picture | `uint8`: its channels from `first` on, clamped to [0, 1], times 255, rounded; with `factor` 2 the means of 2x2 cells times 255, rounded down | `first`, `factor` 1 or 2 |
+| `picture` | the luma of `n` pictures, and `2n` chroma planes of half its size, `uint8` | three channels per picture from 0 to 1, each chroma value repeated 2x2 | `centered` |
+| `bytes` | pictures of three channels each, numbers or `int32` | `uint8`: from channel `first` of each picture on, clamped to [0, 1], the means of `factor`x`factor` cells, times 255, rounded | `first`, `factor` 1 or 2, `centered`, `nearest`; for `int32` also `shift` |
 | `real` | `int32` | the numbers they stand for | `shift` |
 | `round` | numbers | `int32`: the nearest whole numbers from -128 to 127 | `shift` |
-| `choose` | an encoder's values, their steps and means, the last two `int32` | `int32`: `value / max(step, 1/2) - mean`, rounded, from -128 to 127 | `shift`, `groups` |
+| `choose` | an encoder's values, their steps and means, and optionally their entropy indexes, all but the first `int32` | `int32`: `value / max(step, 1/2) - mean`, rounded, from -128 to 127 | `shift`, `groups`; with indexes also `skipped` |
+| `update` | the same with indexes, and optionally an earlier result | `int32`: the same, for all channels | `shift`, `groups`, `skipped` |
 | `rows` | symbols and entropy indexes, `int32` | `int16`: `symbol << 8 \| index` | |
 
-`choose` codes one spatial step. Values and steps have a multiple of the means'
-channels. At a position in row `y` and column `x`, group `groups[2 (y mod 2) + x mod 2]`
-of the channels is active, and the result has only its values.
+`centered` moves a picture's range to [-1/2, 1/2]; without the field it is 0 to 1. `nearest`
+rounds to the nearest number instead of down, and is the default for `factor` 1. Pictures
+of `int32` are converted exactly.
+
+`choose` and `update` code one spatial step. At a position in row `y` and column `x`, group
+`groups[2 (y mod 2) + x mod 2]` of the values' channels is active. The result of `choose`
+has only the active values, so the values have a multiple of its channels. `update` has four
+groups and writes all channels: those that are not active keep the earlier result, or get
+0. Values with the index `skipped` get 0. Steps with one channel serve all channels, and
+steps with one position all positions.
 
 A block of `C` channels, with `f(v) = v sigmoid(4 v)`:
 
@@ -107,7 +121,9 @@ not need, and to prepare the next picture's context early.
 
 ## In an exact stream
 
-DCVC-RT's pack also has the networks around its `nvcr.fx.v1` stages, which nothing
-reads back: `p_encode` and `p_display` replace the plans of the same name, and
-`p_symbols_0` and `p_symbols_1` choose the encoder's symbols, so that a picture never
-waits for the CPU. They share their weights with the native programs.
+The packs also have the networks around the `nvcr.fx.v1` stages, which nothing reads back.
+`p_encode` and `p_display` replace the plans of the same name. `i_encode` does the same for
+keyframes and takes the place of two plans, `i_display` converts the exact keyframe, and
+`i_symbols_*` and `p_symbols_*` choose the encoder's symbols, one program per spatial step,
+so that a picture never waits for the CPU. In DCVC-RT's pack they share their weights with
+the native programs; DCVC-UF's has nothing else yet.

@@ -34,16 +34,34 @@ struct View final {
 
 // Conversions at the edges of a program. Bytes and 16-bit integers are dense planes; 32-bit integers count 2^-shift and
 // can be interleaved.
-[[nodiscard]] cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, View out, cudaStream_t stream);
+// Any number of pictures, each of one luma and two chroma planes; [0, 1] or, centered, [-1/2, 1/2].
+[[nodiscard]] cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out,
+                                  cudaStream_t stream);
 [[nodiscard]] cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream);
-// Channels from `first` on of a picture in [0, 1], or the means of its 2x2 cells, rounded down.
-[[nodiscard]] cudaError_t bytes(View in, int first, int factor, View out, cudaStream_t stream);
+// The channels of each picture from `first` on, or the means of their 2x2 cells, rounded down or to the nearest.
+struct Bytes final {
+    int first{0};
+    int factor{1};
+    bool centered{false};
+    bool nearest{false};
+};
+[[nodiscard]] cudaError_t bytes(View in, const Bytes& how, View out, cudaStream_t stream);
+// The same, exactly, from integers that count 2^-shift.
+[[nodiscard]] cudaError_t bytes(fx::Values in, int channels, int shift, const Bytes& how, View out, cudaStream_t stream);
 [[nodiscard]] cudaError_t pad(View in, View out, cudaStream_t stream);  // repeats the last row and column
 [[nodiscard]] cudaError_t round(View in, int shift, fx::Values out, cudaStream_t stream);  // to -128 ... 127
 // What is left of each value after its mean, in steps, as an integer from -128 to 127. Every position has one active
-// value per output channel, in the group of channels that `groups` names for the parity of its row and column.
-[[nodiscard]] cudaError_t choose(View in, fx::Values steps, fx::Values means, int shift, const std::array<int, 4>& groups,
-                                 int channels, fx::Values out, cudaStream_t stream);
+// value per output channel, in the group of channels that `groups` names for the parity of its row and column. Those
+// with the index `skipped`, if there are indexes, become 0.
+struct Choice final {
+    fx::Values steps, means, indexes, before;
+    int shift{0};
+    std::array<int, 4> groups{};
+    int skipped{0};
+};
+[[nodiscard]] cudaError_t choose(View in, const Choice& by, int channels, fx::Values out, cudaStream_t stream);
+// The same for all channels: the ones that are not active keep what `before` has, or become 0.
+[[nodiscard]] cudaError_t update(View in, const Choice& by, fx::Values out, cudaStream_t stream);
 // symbol << 8 | index, as the entropy coder takes them
 [[nodiscard]] cudaError_t rows(fx::Values symbols, fx::Values indexes, View out, cudaStream_t stream);
 

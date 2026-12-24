@@ -138,63 +138,43 @@ public:
                 stages_[id] = std::move(stage);
             }
             const auto& root = configuration.artifacts.intra_engine_path;
-            using Dims = std::vector<api::DimensionBounds>;
-            const auto any = api::DimensionBounds{1, 65535};
-            const auto half = api::TensorDataType::float16;
-            const auto read = api::TensorAccess::read;
-            const auto write = api::TensorAccess::write;
-            const std::vector<std::pair<std::string, std::vector<api::TensorContract>>> analysis{
-                {"i_analysis", {{"frame", half, read, Dims{{1, 1}, {3, 3}, any, any}},
-                                {"q_enc", half, read, Dims{{1, 1}, {368, 368}, {1, 1}, {1, 1}}},
-                                {"y", half, write, Dims{{1, 1}, {256, 256}, any, any}}}},
-                {"i_hyper_analysis", {{"y_padded", half, read, Dims{{1, 1}, {256, 256}, any, any}},
-                                      {"z", half, write, Dims{{1, 1}, {128, 128}, any, any}}}},
-                {"p_encode", {{"luma", api::TensorDataType::uint8, read, Dims{{1, 1}, {1, 1}, any, any}},
-                              {"chroma", api::TensorDataType::uint8, read, Dims{{1, 1}, {2, 2}, any, any}},
-                              {"context", api::TensorDataType::int32, read, Dims{{1, 1}, {256, 256}, any, any}},
-                              {"q_encoder", half, read, Dims{{1, 1}, {256, 256}, {1, 1}, {1, 1}}},
-                              {"y", half, write, Dims{{1, 1}, {128, 128}, any, any}}}},
-                {"p_hyper_analysis", {{"y_padded", half, read, Dims{{1, 1}, {128, 128}, any, any}},
-                                      {"z", half, write, Dims{{1, 1}, {128, 128}, any, any}}}},
-                {"p_display", {{"feature", api::TensorDataType::int32, read, Dims{{1, 1}, {256, 256}, any, any}},
-                               {"q_recon", half, read, Dims{{1, 1}, {320, 320}, {1, 1}, {1, 1}}},
-                               {"luma", api::TensorDataType::uint8, write, Dims{{1, 1}, {1, 1}, any, any}},
-                               {"chroma", api::TensorDataType::uint8, write, Dims{{1, 1}, {2, 2}, any, any}}}}};
-            for (const auto& [component, tensors] : analysis) {
-                api::ExecutableStageDescriptor descriptor;
-                descriptor.stage_id = component + ".plan";
-                descriptor.artifact.codec_id = "dcvc-rt";
-                descriptor.artifact.model_set_id = configuration.artifacts.model_id;
-                descriptor.artifact.component_id = component;
-                descriptor.artifact.provider_id = configuration.provider.id;
-                descriptor.artifact.precision = "fp16";
-                descriptor.artifact.path = root.string();
-                descriptor.tensors = tensors;
-                auto loaded = session_->load_stage(std::move(descriptor));
-                if (!loaded) return loaded.error();
-                stages_[component] = std::move(loaded.value());
+            using codec::fx::factors, codec::fx::reads, codec::fx::writes;
+            using enum api::TensorDataType;
+            // Some providers can also choose the encoder's symbols and convert I-frames, so that nothing but the entropy
+            // coder needs the host.
+            std::vector<codec::fx::Fp16Stage> intra_stages{
+                {"i_encode", {reads("luma", uint8, 1), reads("chroma", uint8, 2), factors("q_enc", 368), writes("y", float16, 256),
+                              writes("z_fixed", int32, 128), writes("z_symbols", int32, 128)}},
+                {"i_display", {reads("frame", int32, 3), writes("luma", uint8, 1), writes("chroma", uint8, 2)}}};
+            for (int k = 0; k < 4; ++k) {
+                intra_stages.push_back({"i_symbols_" + std::to_string(k),
+                                        {reads("y", float16, 256), reads("steps", int32, 1), reads("means", int32, 64),
+                                         reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}});
             }
-            // Some providers can also choose the encoder's symbols, so that no part of a picture waits for the host.
-            const auto whole = api::TensorDataType::int32;
-            for (const std::string component : {"p_symbols_0", "p_symbols_1"}) {
-                api::ExecutableStageDescriptor descriptor;
-                descriptor.stage_id = component + ".plan";
-                descriptor.artifact.codec_id = "dcvc-rt";
-                descriptor.artifact.model_set_id = configuration.artifacts.model_id;
-                descriptor.artifact.component_id = component;
-                descriptor.artifact.provider_id = configuration.provider.id;
-                descriptor.artifact.precision = "fp16";
-                descriptor.artifact.path = root.string();
-                descriptor.tensors = {{"y", half, read, Dims{{1, 1}, {128, 128}, any, any}},
-                                      {"q", whole, read, Dims{{1, 1}, {128, 128}, any, any}},
-                                      {"means", whole, read, Dims{{1, 1}, {64, 64}, any, any}},
-                                      {"indexes", whole, read, Dims{{1, 1}, {64, 64}, any, any}},
-                                      {"symbols", whole, write, Dims{{1, 1}, {64, 64}, any, any}},
-                                      {"rows", api::TensorDataType::int16, write, Dims{{1, 1}, {64, 64}, any, any}}};
-                auto loaded = session_->load_stage(std::move(descriptor));
-                if (loaded) stages_[component] = std::move(loaded.value());
+            std::vector<codec::fx::Fp16Stage> predicted_stages;
+            for (int k = 0; k < 2; ++k) {
+                predicted_stages.push_back({"p_symbols_" + std::to_string(k),
+                                            {reads("y", float16, 128), reads("q", int32, 128), reads("means", int32, 64),
+                                             reads("indexes", int32, 64), writes("symbols", int32, 64), writes("rows", int16, 64)}});
             }
-            chooses_symbols_ = stages_.contains("p_symbols_0") && stages_.contains("p_symbols_1");
+            const auto load = [&](std::span<const codec::fx::Fp16Stage> stages) {
+                return codec::fx::load(*session_, configuration, "dcvc-rt", stages, stages_);
+            };
+            chooses_intra_ = static_cast<bool>(load(intra_stages));
+            chooses_predicted_ = static_cast<bool>(load(predicted_stages));
+            std::vector<codec::fx::Fp16Stage> needed{
+                {"p_encode", {reads("luma", uint8, 1), reads("chroma", uint8, 2), reads("context", int32, 256),
+                              factors("q_encoder", 256), writes("y", float16, 128)}},
+                {"p_display", {reads("feature", int32, 256), factors("q_recon", 320), writes("luma", uint8, 1),
+                               writes("chroma", uint8, 2)}}};
+            if (!chooses_intra_) {
+                needed.push_back({"i_analysis", {reads("frame", float16, 3), factors("q_enc", 368), writes("y", float16, 256)}});
+                needed.push_back({"i_hyper_analysis", {reads("y_padded", float16, 256), writes("z", float16, 128)}});
+            }
+            if (!chooses_predicted_) {
+                needed.push_back({"p_hyper_analysis", {reads("y_padded", float16, 128), writes("z", float16, 128)}});
+            }
+            if (auto loaded = load(needed); !loaded) return loaded.error();
             auto directory = configuration.artifacts.normative_program_path;
             if (directory.empty()) directory = root / normative_program_subdirectory;
             auto rules = detail::json::parse_file(directory / fx_entropy_file, subsystem);
@@ -348,34 +328,66 @@ private:
         return std::pair{std::move(y.value()), std::move(symbols)};
     }
 
-    // A P picture's y for the provider to choose symbols from, and its z: for the prior, and for the host's coder.
+    // A picture's y for the provider to choose symbols from, and its z: for the prior, and for the host's coder.
+    // context: a P picture's, from which its networks start too.
     struct Analysed final {
         Buffer y;
         Buffer z;
         Buffer z_symbols;
         api::Completion done;
     };
-    Result<Analysed> analyse_ahead(const Frame& frame, const Geometry& g, std::uint32_t qp, const Buffer& context) {
+    Result<Analysed> analyse_ahead(const Frame& frame, const Geometry& g, std::uint32_t qp, const Buffer* context) {
         const auto u8 = api::TensorDataType::uint8;
         const auto half = api::TensorDataType::float16;
+        const bool intra = context == nullptr;
+        const std::int64_t quant = intra ? 368 : 256;
         const std::array<std::int64_t, 4> small{1, 128, g.yh4 / 4, g.yw4 / 4};
         auto luma = take({1, 1, g.padded_height, g.padded_width}, true, u8);
         auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
-        auto q = take({1, 256, 1, 1}, true, half);
-        auto y = take({1, 128, g.yh, g.yw}, false, half);
+        auto q = take({1, quant, 1, 1}, true, half);
+        auto y = take({1, intra ? 256 : 128, g.yh, g.yw}, false, half);
         auto z = take(small, false);
         auto z_symbols = take(small, true);
         if (!luma || !chroma || !q || !y || !z || !z_symbols) return fail("cannot allocate the encoder picture");
         const auto bytes = frame.data();
         pad_planes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}, g, luma.value(), chroma.value());
-        const auto table = predicted_.encoder_quantization();
-        for (std::size_t c = 0; c < 256U; ++c) q.value().halves()[c] = host_ops::to_half(table[qp * 256U + c]);
-        auto done = submit("p_encode",
-                           {{"luma", &luma.value()}, {"chroma", &chroma.value()}, {"context", &context},
-                            {"q_encoder", &q.value()}},
+        const auto table = (intra ? intra_.encoder_quantization() : predicted_.encoder_quantization())
+                               .subspan(qp * static_cast<std::size_t>(quant), static_cast<std::size_t>(quant));
+        std::transform(table.begin(), table.end(), q.value().halves().begin(), [](auto v) { return host_ops::to_half(v); });
+        Tensors in{{"luma", &luma.value()}, {"chroma", &chroma.value()}, {intra ? "q_enc" : "q_encoder", &q.value()}};
+        if (!intra) in.push_back({"context", context});
+        auto done = submit(intra ? "i_encode" : "p_encode", in,
                            {{"y", &y.value()}, {"z_fixed", &z.value()}, {"z_symbols", &z_symbols.value()}});
         if (!done) return done.error();
         return Analysed{std::move(y.value()), std::move(z.value()), std::move(z_symbols.value()), done.value()};
+    }
+    // Its z symbols, once they are there.
+    Result<std::vector<std::int8_t>> coded_z(const Analysed& analysed) {
+        if (auto ready = queue_.wait(analysed.done); !ready) return ready.error();
+        const auto values = analysed.z_symbols.ints();
+        std::vector<std::int8_t> z(values.size());
+        std::transform(values.begin(), values.end(), z.begin(), [](std::int32_t v) { return static_cast<std::int8_t>(v); });
+        return z;
+    }
+
+    // The coder rows of each spatial step, and when they are there.
+    using Rows = std::vector<std::pair<Buffer, api::Completion>>;
+    template <class Orchestration>
+    Result<void> encode_rows(Orchestration& coder, const Rows& rows) {
+        for (const auto& [row, chosen] : rows) {
+            if (auto ready = queue_.wait(chosen); !ready) return ready;
+            if (auto coded = coder.encode_y(row.template as<std::int16_t>()); !coded) return coded.error();
+        }
+        return {};
+    }
+    // Lets the provider choose the symbols of a step.
+    Result<void> choose_ahead(const std::string& stage, const Tensors& in, const Buffer& symbols, Rows& rows) {
+        auto row = take(symbols.shape, true, api::TensorDataType::int16);
+        if (!row) return row.error();
+        auto chosen = submit(stage, in, {{"symbols", &symbols}, {"rows", &row.value()}});
+        if (!chosen) return chosen.error();
+        rows.emplace_back(std::move(row.value()), chosen.value());
+        return {};
     }
 
     // The 8-bit picture at the padded size with its edges replicated: luma, and both chroma planes at half size.
@@ -422,11 +434,12 @@ private:
     }
 
     // The coder's part of spatial step k: symbols for the stage's indexes, decoded, or chosen by the encoder as
-    // round(y_scaled - mean) at the step's active elements (and recorded as packed symbol/index rows).
+    // round(y_scaled - mean) at the step's active elements (and recorded as packed symbol/index rows). `ready`: of the
+    // indexes and means.
     template <typename Decode>
-    Result<void> code(const Step& step, const Geometry& g, int channels, const Buffer& indexes, const Buffer& means,
-                      const Buffer& symbols, const std::vector<double>* y_scaled,
-                      std::vector<std::vector<std::int16_t>>* rows, Decode&& decode) {
+    Result<void> code(const Step& step, const Geometry& g, int channels, const api::Completion& ready, const Buffer& indexes,
+                      const Buffer& means, const Buffer& symbols, const std::vector<double>* y_scaled, Rows& rows,
+                      Decode&& decode) {
         const auto count = indexes.count();
         const std::span<const std::uint8_t> index = indexes.as<std::uint8_t>();
         auto out = symbols.as<std::int8_t>();
@@ -438,13 +451,15 @@ private:
             return {};
         }
         const auto& offsets = active(step, channels, g);
-        std::vector<std::int16_t> row(count);
+        auto packed = take(indexes.shape, true, api::TensorDataType::int16);
+        if (!packed) return packed.error();
+        const auto row = packed.value().template as<std::int16_t>();
         for (std::size_t r = 0; r < count; ++r) {
             const double v = std::nearbyint((*y_scaled)[offsets[r]] - static_cast<double>(means.ints()[r]) / static_cast<double>(one));
             out[r] = static_cast<std::int8_t>(std::clamp(v, -128.0, 127.0));
             row[r] = static_cast<std::int16_t>(static_cast<std::uint16_t>(static_cast<std::uint8_t>(out[r])) << 8U | index[r]);
         }
-        rows->push_back(std::move(row));
+        rows.emplace_back(std::move(packed.value()), ready);
         return {};
     }
 
@@ -512,99 +527,152 @@ private:
     // ---- I-frames ----
     struct IntraResult final {
         Buffer picture;
-        std::vector<std::vector<std::int16_t>> rows;
+        api::Completion done;
+        Rows rows;
     };
 
+    // y: the encoder's, in host memory when the host chooses the symbols; `decode` reads them otherwise.
     template <typename Decode>
-    Result<IntraResult> intra(const Geometry& g, std::uint32_t qp, std::span<const std::int8_t> z_symbols,
-                              const Buffer* y, Decode&& decode) {
-        const bool host = y != nullptr;  // the encoder reads q and the means
+    Result<IntraResult> intra(const Geometry& g, std::uint32_t qp, const Buffer& z, const Buffer* y, Decode&& decode) {
+        const bool ahead = y != nullptr && !y->host;
+        const bool host = y != nullptr && y->host;  // which then reads the means
         const std::array<std::int64_t, 4> reduced{1, 64, g.yh, g.yw};
-        auto z = z_fixed(z_symbols, g);
+        const auto index_type = ahead ? api::TensorDataType::int32 : for_indexes;
+        const auto symbol_type = ahead ? api::TensorDataType::int32 : for_symbols;
         auto ref = latent_ref(g);
         auto par = parity(g);
         auto params = take({1, 514, g.yh, g.yw}, false);
         auto common = take({1, 256, g.yh, g.yw}, false);
-        auto indexes = take(reduced, true, for_indexes);
+        auto indexes = take(reduced, !ahead, index_type);
         auto means = take(reduced, host);
-        auto q = take({1, 1, g.yh, g.yw}, host);
-        if (!z || !ref || !par || !params || !common || !indexes || !means || !q) {
-            return fail("cannot allocate I-frame tensors");
-        }
-        auto ran = run("i_prior", {{"z_fixed", &z.value()}, {"latent_ref", &ref.value()}, {"parity", &par.value()}},
-                       {{"params", &params.value()}, {"common", &common.value()}, {"indexes", &indexes.value()},
-                        {"means", &means.value()}, {"q", &q.value()}});
-        if (!ran) return ran.error();
+        auto q = take({1, 1, g.yh, g.yw}, y != nullptr);
+        if (!ref || !par || !params || !common || !indexes || !means || !q) return fail("cannot allocate I-frame tensors");
+        auto last = submit("i_prior", {{"z_fixed", &z}, {"latent_ref", &ref.value()}, {"parity", &par.value()}},
+                           {{"params", &params.value()}, {"common", &common.value()}, {"indexes", &indexes.value()},
+                            {"means", &means.value()}, {"q", &q.value()}});
+        if (!last) return last.error();
         IntraResult result;
         const std::vector<double>* y_scaled = nullptr;
+        std::optional<Buffer> steps;
         if (y != nullptr) {  // y q_enc, q_enc = 1.5 sigmoid(q) + 0.5 (encoder only)
+            if (auto ready = queue_.wait(last.value()); !ready) return ready.error();
             const auto plane = static_cast<std::size_t>(g.yh) * static_cast<std::size_t>(g.yw);
             std::vector<double> factor(plane);
             for (std::size_t i = 0; i < plane; ++i) {
                 factor[i] = 1.5 / (1.0 + std::exp(-static_cast<double>(q.value().ints()[i]) / static_cast<double>(one))) + 0.5;
             }
-            scaled_.resize(y->count());
-            const auto values = y->halves();
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                scaled_[i] = static_cast<double>(host_ops::to_float(values[i])) * factor[i % plane];
+            if (ahead) {
+                auto taken = take({1, 1, g.yh, g.yw}, true);
+                if (!taken) return taken.error();
+                steps = std::move(taken.value());
+                std::transform(factor.begin(), factor.end(), steps->ints().begin(),
+                               [](double f) { return static_cast<std::int32_t>(std::lround(static_cast<double>(one) / f)); });
+            } else {
+                scaled_.resize(y->count());
+                const auto values = y->halves();
+                for (std::size_t i = 0; i < values.size(); ++i) {
+                    scaled_[i] = static_cast<double>(host_ops::to_float(values[i])) * factor[i % plane];
+                }
+                y_scaled = &scaled_;
             }
-            y_scaled = &scaled_;
         }
         std::optional<Buffer> y_hat;
-        auto symbols = take(reduced, true, for_symbols);
+        auto symbols = take(reduced, !ahead, symbol_type);
         if (!symbols) return symbols.error();
         for (int k = 0;; ++k) {
-            auto coded = code(Step{4, k}, g, 256, indexes.value(), means.value(), symbols.value(), y_scaled,
-                              &result.rows, decode);
+            Result<void> coded{};
+            if (ahead) {
+                coded = choose_ahead("i_symbols_" + std::to_string(k),
+                                     {{"y", y}, {"steps", &*steps}, {"means", &means.value()}, {"indexes", &indexes.value()}},
+                                     symbols.value(), result.rows);
+            } else {
+                coded = queue_.wait(last.value());
+                if (coded) {
+                    coded = code(Step{4, k}, g, 256, last.value(), indexes.value(), means.value(), symbols.value(), y_scaled,
+                                 result.rows, decode);
+                }
+            }
             if (!coded) return coded.error();
             if (k == 3) break;
             auto next = take({1, 256, g.yh, g.yw}, false);
-            auto next_indexes = take(reduced, true, for_indexes);
+            auto next_indexes = take(reduced, !ahead, index_type);
             auto next_means = take(reduced, host);
             if (!next || !next_indexes || !next_means) return fail("cannot allocate I-frame tensors");
             Tensors in{{"symbols", &symbols.value()}, {"symbol_means", &means.value()},
                                  {"common", &common.value()}, {"parity", &par.value()}};
             if (y_hat) in.push_back({"y_hat", &*y_hat});
-            ran = run("i_spatial_prior_" + std::to_string(k + 1), in,
-                      {{"y_hat_next", &next.value()}, {"indexes", &next_indexes.value()}, {"means", &next_means.value()}});
-            if (!ran) return ran.error();
+            last = submit("i_spatial_prior_" + std::to_string(k + 1), in,
+                          {{"y_hat_next", &next.value()}, {"indexes", &next_indexes.value()}, {"means", &next_means.value()}});
+            if (!last) return last.error();
             y_hat = std::move(next.value());
             indexes = std::move(next_indexes);
             means = std::move(next_means);
-            symbols = take(reduced, true, for_symbols);
+            symbols = take(reduced, !ahead, symbol_type);
             if (!symbols) return symbols.error();
         }
-        auto picture = take({1, 3, g.padded_height, g.padded_width}, true);
+        auto picture = take({1, 3, g.padded_height, g.padded_width}, !chooses_intra_);  // which includes to convert it
         auto qp_t = qp_tensor(qp);
         if (!picture || !qp_t) return fail("cannot allocate the I-frame picture");
-        ran = run("i_synthesis",
-                  {{"y_hat", &*y_hat}, {"symbols", &symbols.value()}, {"symbol_means", &means.value()},
-                   {"params", &params.value()}, {"qp", &qp_t.value()}, {"parity", &par.value()}},
-                  {{"frame", &picture.value()}});
-        if (!ran) return ran.error();
+        last = submit("i_synthesis",
+                      {{"y_hat", &*y_hat}, {"symbols", &symbols.value()}, {"symbol_means", &means.value()},
+                       {"params", &params.value()}, {"qp", &qp_t.value()}, {"parity", &par.value()}},
+                      {{"frame", &picture.value()}});
+        if (!last) return last.error();
+        result.done = last.value();
         result.picture = std::move(picture.value());
         return result;
     }
 
+    // The I-frame to show, once it is there.
+    Result<Frame> display(const IntraResult& coded, const Geometry& g, Timestamp timestamp) {
+        if (!chooses_intra_) {
+            if (auto ready = queue_.wait(coded.done); !ready) return ready.error();
+            return display(coded.picture, g, timestamp);
+        }
+        const auto u8 = api::TensorDataType::uint8;
+        auto luma = take({1, 1, g.padded_height, g.padded_width}, true, u8);
+        auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
+        if (!luma || !chroma) return fail("cannot allocate the shown picture");
+        auto ran = run("i_display", {{"frame", &coded.picture}}, {{"luma", &luma.value()}, {"chroma", &chroma.value()}});
+        if (!ran) return ran.error();
+        return display(luma.value(), chroma.value(), g, timestamp);
+    }
+
     Result<CodecEncodeResult> encode_intra(const Frame& frame, const SequenceStateView& state) {
         const auto g = Geometry::of(frame.width(), frame.height());
-        auto analysed = analyse(frame, g, true, qp_, nullptr);
-        if (!analysed) return analysed.error();
-        auto& [y, z_symbols] = analysed.value();
-        auto coded = intra(g, qp_, z_symbols, &y, [](auto&) -> Result<std::vector<std::int8_t>> { return fail("decode"); });
+        const auto never = [](auto&) -> Result<std::vector<std::int8_t>> { return fail("decode"); };
+        std::optional<Analysed> ahead;
+        std::vector<std::int8_t> z_symbols;
+        const auto code_picture = [&]() -> Result<IntraResult> {
+            if (chooses_intra_) {
+                auto analysed = analyse_ahead(frame, g, qp_, nullptr);
+                if (!analysed) return analysed.error();
+                ahead = std::move(analysed.value());
+                return intra(g, qp_, ahead->z, &ahead->y, never);
+            }
+            auto analysed = analyse(frame, g, true, qp_, nullptr);
+            if (!analysed) return analysed.error();
+            z_symbols = std::move(analysed.value().second);
+            auto z = z_fixed(z_symbols, g);
+            if (!z) return z.error();
+            return intra(g, qp_, z.value(), &analysed.value().first, never);
+        };
+        auto coded = code_picture();
         if (!coded) return coded.error();
         const bool two_coders = static_cast<std::uint64_t>(g.width) * static_cast<std::uint64_t>(g.height) >= 1280ULL * 720ULL;
         auto begun = intra_.begin_encode(two_coders);
         if (!begun) return begun.error();
-        auto coded_z = intra_.encode_z(z_symbols, qp_, g.z_per_channel());
-        if (!coded_z) return coded_z.error();
-        for (const auto& row : coded.value().rows) {
-            auto coded_y = intra_.encode_y(row);
-            if (!coded_y) return coded_y.error();
+        if (ahead) {
+            auto z = coded_z(*ahead);
+            if (!z) return z.error();
+            z_symbols = std::move(z.value());
         }
+        auto encoded_z = intra_.encode_z(z_symbols, qp_, g.z_per_channel());
+        if (!encoded_z) return encoded_z.error();
+        if (auto encoded_y = encode_rows(intra_, coded.value().rows); !encoded_y) return encoded_y.error();
         auto payload = intra_.finish_encode(frame.width(), frame.height(), qp_, two_coders);
         if (!payload) return payload.error();
-        auto shown = display(coded.value().picture, g, frame.timestamp());
+        auto shown = display(coded.value(), g, frame.timestamp());
         if (!shown) return shown.error();
         encoder_.clear();
         encoder_.frame = std::move(coded.value().picture);
@@ -620,14 +688,16 @@ private:
         const auto g = Geometry::of(info.width, info.height);
         auto begun = intra_.begin_decode(info);
         if (!begun) return begun.error();
-        auto z = intra_.decode_z(128 * g.z_per_channel(), info.qp, g.z_per_channel());
+        auto symbols = intra_.decode_z(128 * g.z_per_channel(), info.qp, g.z_per_channel());
+        if (!symbols) return symbols.error();
+        auto z = z_fixed(symbols.value(), g);
         if (!z) return z.error();
         auto decoded = intra(g, info.qp, z.value(), nullptr,
                              [&](std::span<const std::uint8_t> indexes) { return intra_.decode_y(indexes); });
         if (!decoded) return decoded.error();
         auto ended = intra_.end_decode();
         if (!ended) return ended.error();
-        auto shown = display(decoded.value().picture, g, timestamp);
+        auto shown = display(decoded.value(), g, timestamp);
         if (!shown) return shown.error();
         decoder_.clear();
         decoder_.frame = std::move(decoded.value().picture);
@@ -730,9 +800,7 @@ private:
         Buffer luma;  // the shown picture, 8-bit 4:2:0 at the padded size
         Buffer chroma;
         Buffer feature;
-        std::vector<std::vector<std::int16_t>> rows;
-        // The same when the provider chose the symbols, and when they are there.
-        std::vector<std::pair<Buffer, api::Completion>> rows_ahead;
+        Rows rows;
         api::Completion done;  // of everything above, still to wait for
     };
 
@@ -769,14 +837,8 @@ private:
         const auto choose = [&](int k, const api::Completion& last, const Buffer& index, const Buffer& mean,
                                 const Buffer& symbol) -> Result<void> {
             if (ahead) {
-                auto rows = take(reduced, true, api::TensorDataType::int16);
-                if (!rows) return rows.error();
-                auto chosen = submit("p_symbols_" + std::to_string(k),
-                                     {{"y", y}, {"q", &q_dec.value()}, {"means", &mean}, {"indexes", &index}},
-                                     {{"symbols", &symbol}, {"rows", &rows.value()}});
-                if (!chosen) return chosen.error();
-                result.rows_ahead.emplace_back(std::move(rows.value()), chosen.value());
-                return {};
+                return choose_ahead("p_symbols_" + std::to_string(k),
+                                    {{"y", y}, {"q", &q_dec.value()}, {"means", &mean}, {"indexes", &index}}, symbol, result.rows);
             }
             if (auto more = advance(ctx); !more) return more;
             if (auto ready = queue_.wait(last); !ready) return ready;
@@ -789,7 +851,7 @@ private:
                 }
                 scaled = &scaled_;
             }
-            return code(Step{2, k}, g, 128, index, mean, symbol, scaled, &result.rows, decode);
+            return code(Step{2, k}, g, 128, last, index, mean, symbol, scaled, result.rows, decode);
         };
         auto coded = choose(0, prior.value(), indexes.value(), means.value(), symbols.value());
         if (!coded) return coded.error();
@@ -844,8 +906,8 @@ private:
         std::optional<Analysed> ahead;
         const auto code_picture = [&]() -> Result<PredictedResult> {
             const auto never = [](auto&) -> Result<std::vector<std::int8_t>> { return fail("decode"); };
-            if (chooses_symbols_) {
-                auto analysed = analyse_ahead(frame, g, qp, ctx.value().context);
+            if (chooses_predicted_) {
+                auto analysed = analyse_ahead(frame, g, qp, &ctx.value().context);
                 if (!analysed) return analysed.error();
                 ahead = std::move(analysed.value());
                 return predicted(g, qp, ctx.value(), ahead->z, &ahead->y, verify_, never);
@@ -870,22 +932,13 @@ private:
         auto begun = predicted_.begin_encode(two_coders);
         if (!begun) return begun.error();
         if (ahead) {
-            if (auto ready = queue_.wait(ahead->done); !ready) return ready.error();
-            const auto values = ahead->z_symbols.ints();
-            z_symbols.assign(values.size(), 0);
-            std::transform(values.begin(), values.end(), z_symbols.begin(), [](std::int32_t v) { return static_cast<std::int8_t>(v); });
+            auto z = coded_z(*ahead);
+            if (!z) return z.error();
+            z_symbols = std::move(z.value());
         }
-        auto coded_z = predicted_.encode_z(z_symbols, qp, g.z_per_channel());
-        if (!coded_z) return coded_z.error();
-        for (const auto& row : coded.value().rows) {
-            auto coded_y = predicted_.encode_y(row);
-            if (!coded_y) return coded_y.error();
-        }
-        for (const auto& [row, chosen] : coded.value().rows_ahead) {
-            if (auto ready = queue_.wait(chosen); !ready) return ready.error();
-            auto coded_y = predicted_.encode_y(row.as<std::int16_t>());
-            if (!coded_y) return coded_y.error();
-        }
+        auto encoded_z = predicted_.encode_z(z_symbols, qp, g.z_per_channel());
+        if (!encoded_z) return encoded_z.error();
+        if (auto encoded_y = encode_rows(predicted_, coded.value().rows); !encoded_y) return encoded_y.error();
         auto payload = predicted_.finish_encode(frame.width(), frame.height(), qp, two_coders,
                                                 decision.value().use_frame_reference);
         if (!payload) return payload.error();
@@ -939,7 +992,7 @@ private:
     }
 
     std::shared_ptr<api::IProviderSession> session_;
-    std::map<std::string, api::ExecutableStage, std::less<>> stages_;
+    codec::fx::Stages stages_;
     codec::fx::Queue queue_;
     codec::fx::BufferPool pool_;
     // A tensor inside p_reference_feature, at an eighth of the picture's size.
@@ -962,7 +1015,8 @@ private:
     std::uint32_t qp_{};
     std::uint32_t gop_size_{};
     bool verify_{};
-    bool chooses_symbols_{};  // whether the provider does that for P pictures
+    bool chooses_intra_{};  // whether the provider chooses the encoder's symbols and converts the picture,
+    bool chooses_predicted_{};  // and whether it does the first of P pictures
 };
 
 }  // namespace

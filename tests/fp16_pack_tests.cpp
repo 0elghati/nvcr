@@ -21,7 +21,7 @@ void require(bool condition, const std::string& what) {
 }
 
 // input a [4] -> unshuffle 2 -> [16] * q -> conv with b [2] -> [8] = middle -> shuffle 2 -> [2] = out
-const std::string valid = R"({"format":"nvcr.fp16-pack.v2","data_bytes":512,
+const std::string valid = R"({"format":"nvcr.fp16-pack.v3","data_bytes":512,
 "kernels":[{"entry":"conv","code":[0,4],"shared_bytes":64,"warps":4,"block_rows":128,"block_columns":128}],
 "programs":[{"name":"stage",
 "tensors":[{"name":"a","channels":4},{"name":"q","channels":16},{"name":"b","channels":2},{"name":"cells","channels":16},
@@ -60,9 +60,11 @@ int main() {
     require(!Fp16Pack::load("/nonexistent/pack.fp16"), "accepted a missing file");
     require(!Fp16Pack::load(write_pack(valid, 512, 'X')), "accepted a file that is not a pack");
     require(!Fp16Pack::load(write_pack(valid, 448)), "accepted a truncated file");
-    rejects("fp16-pack.v2", "fp16-pack.v3", "another format version");
-    auto first = valid;
-    require(static_cast<bool>(Fp16Pack::load(write_pack(first.replace(first.find("pack.v2"), 7, "pack.v1")))), "version 1 is read");
+    rejects("fp16-pack.v3", "fp16-pack.v4", "another format version");
+    for (const std::string older : {"pack.v1", "pack.v2"}) {
+        auto changed = valid;
+        require(static_cast<bool>(Fp16Pack::load(write_pack(changed.replace(changed.find("pack.v3"), 7, older)))), older + " is read");
+    }
     rejects("[0,4]", "[0,4096]", "kernel code outside the file");
     rejects("[64,288]", "[400,288]", "weights that run past the file");
     rejects("[64,288]", "[72,288]", "misaligned weights");
@@ -82,6 +84,32 @@ int main() {
     rejects("\"name\":\"b\",\"channels\":2", "\"name\":\"b\",\"channels\":2,\"type\":\"int64\"", "an unknown type");
     rejects("{\"op\":\"unshuffle\",\"inputs\":[0],\"output\":3,\"factor\":2}", "{\"op\":\"real\",\"inputs\":[0],\"output\":3,\"shift\":14}",
             "a conversion from integers that reads halves");
+
+    // An encoder's choices: of 8 values the 2 in the active group, or an update of all of them.
+    const std::string choices = R"({"format":"nvcr.fp16-pack.v3","data_bytes":0,"kernels":[],"programs":[{"name":"choices",
+"tensors":[{"name":"y","channels":8},{"name":"step","channels":1,"type":"int32"},{"name":"means","channels":2,"type":"int32"},
+{"name":"indexes","channels":2,"type":"int32"},{"name":"all","channels":8,"type":"int32"},{"name":"some","channels":2,"type":"int32"},
+{"name":"first","channels":8,"type":"int32"},{"name":"second","channels":8,"type":"int32"},{"name":"frame","channels":3,"type":"int32"},
+{"name":"luma","channels":1,"type":"uint8"}],
+"inputs":[0,1,2,3,4,8],"outputs":[5,6,7,9],
+"steps":[{"op":"choose","inputs":[0,1,2,3],"output":5,"shift":14,"groups":[0,1,2,3],"skipped":255},
+{"op":"update","inputs":[0,1,4,4],"output":6,"shift":14,"groups":[0,1,2,3],"skipped":255},
+{"op":"update","inputs":[0,4,4,4,6],"output":7,"shift":14,"groups":[3,2,1,0],"skipped":255},
+{"op":"bytes","inputs":[8],"output":9,"first":0,"factor":1,"centered":1,"nearest":1,"shift":14}]}]})";
+    const auto accepts = [&](const std::string& from, const std::string& to) {
+        auto changed = choices;
+        const auto at = changed.find(from);
+        require(at != std::string::npos, "a choice test changes nothing");
+        return static_cast<bool>(Fp16Pack::load(write_pack(changed.replace(at, from.size(), to), 0)));
+    };
+    require(accepts("choices", "choices"), "choices are read");
+    require(!accepts("\"inputs\":[0,1,2,3],", "\"inputs\":[0,2,2,3],"), "accepted steps of a part of the channels");
+    require(!accepts("\"inputs\":[0,1,2,3],", "\"inputs\":[0,1,4,3],"), "accepted means for more channels than are chosen");
+    require(!accepts("\"inputs\":[0,1,2,3],", "\"inputs\":[0,1,2,3,3],"), "accepted a choice that starts from another one");
+    require(!accepts("\"groups\":[0,1,2,3]", "\"groups\":[0,1,2,4]"), "accepted a group that does not exist");
+    require(!accepts("\"inputs\":[0,1,4,4]", "\"inputs\":[0,1,4]"), "accepted an update without indexes");
+    require(!accepts("\"inputs\":[8]", "\"inputs\":[4]"), "accepted a picture of eight channels");
+    require(!accepts(",\"shift\":14}]", "}]"), "accepted a picture of integers without their unit");
 
     // Running a part: from the start to `middle`, and from there on.
     const auto id = [&](const char* name) { return program.find(name); };
