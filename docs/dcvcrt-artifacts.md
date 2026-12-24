@@ -160,6 +160,28 @@ then run:
 The builder validates the model bundle before creating the first plan. Missing
 graphs, stale manifests, and digest mismatches are hard failures.
 
+### Add the FP16 programs
+
+On GPUs from Ampere (SM 8.0) on, NVCR can run DCVC-RT's networks from one file of GPU
+programs instead of the TensorRT plans. On an RTX 4070 this encodes about twice as
+fast at 720p and 1080p, at the same rate and quality
+([evidence](../evidence/dcvcrt-fp16-programs-rtx4070-20261224.md)). The file depends
+neither on the picture size nor on the GPU, so every bundle takes the same one:
+
+```bash
+pip install triton==3.5.1  # next to the PyTorch that exported the models
+python scripts/backends/dcvcrt/export_fp16_pack.py \
+  --dcvcrt-root /path/to/DCVC-RT \
+  --output build/dcvcrt.fp16 \
+  --bundle build/engines-rtx4070-exact/1080p
+```
+
+`--bundle` copies the file into a bundle and lists it in the manifest. NVCR then uses
+the programs and leaves that bundle's plans unloaded; without the file, or on an older
+GPU, it runs the plans. Native files written one way do not decode the other way, as
+with any other change of engines. The published bundles do not contain the file yet.
+See the [format](spec/fp16-pack-v1.md).
+
 ### Broader desktop hardware classes
 
 The same source-checkout command can request one of the two desktop

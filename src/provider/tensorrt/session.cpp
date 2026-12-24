@@ -992,7 +992,15 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
 Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
     const session_api::ExecutableStage& stage,
     std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage) {
+    EngineOutputStorage output_storage,
+    std::span<const std::string_view> wanted) {
+    if (const auto program = std::dynamic_pointer_cast<const TensorRTFp16Stage>(stage)) {
+        if (program->owner_id() != owner_id_) {
+            return Error(ErrorCode::invalid_argument, "TensorRT stage belongs to another provider session",
+                         std::string(subsystem));
+        }
+        return run_fp16_stage(*program, inputs, output_storage, wanted);
+    }
     if (const auto exact = std::dynamic_pointer_cast<const TensorRTExactStage>(stage)) {
         if (exact->owner_id() != owner_id_) {
             return Error(ErrorCode::invalid_argument, "TensorRT stage belongs to another provider session",
@@ -1053,8 +1061,9 @@ Result<std::vector<DeviceTensor>> run_device_stage(
     TensorRTExecutionSession& session,
     const session_api::ExecutableStage& stage,
     std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage) {
-    return session.run_stage(stage, inputs, output_storage);
+    EngineOutputStorage output_storage,
+    std::span<const std::string_view> wanted) {
+    return session.run_stage(stage, inputs, output_storage, wanted);
 }
 
 Result<session_api::Completion> TensorRTExecutionSession::submit(
@@ -1546,6 +1555,84 @@ Result<session_api::ExecutableStage> TensorRTExecutionSession::load_exact_stage(
     return session_api::ExecutableStage(stage);
 }
 
+Result<std::vector<session_api::ExecutableStage>> TensorRTExecutionSession::load_fp16_pack(
+    const std::string& filename) {
+    if (!ready_ || !bundle_files_.contains(filename)) {
+        return Error(ErrorCode::invalid_state, "the engine bundle has no " + filename, std::string(subsystem));
+    }
+    if (!runs_fp16_packs()) {
+        return Error(ErrorCode::incompatible_target, filename + " needs an Ampere GPU or newer",
+                     std::string(subsystem));
+    }
+    auto pack = cuda::Fp16Pack::load(bundle_root_ / filename);
+    if (!pack) return pack.error();
+    auto created = cuda::Fp16Executor::create(std::move(pack.value()), stream_);
+    if (!created) return created.error();
+    const std::shared_ptr<cuda::Fp16Executor> executor = std::move(created.value());
+    std::vector<session_api::ExecutableStage> stages;
+    for (const auto& program : executor->programs()) {
+        session_api::ExecutableStageDescriptor descriptor;
+        descriptor.stage_id = program.name + ".plan";
+        descriptor.artifact.component_id = filename;
+        stages.push_back(std::make_shared<const TensorRTFp16Stage>(
+            std::move(descriptor), owner_id_, executor, program));
+    }
+    has_fp16_stages_ = !stages.empty();
+    return stages;
+}
+
+Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_fp16_stage(
+    const TensorRTFp16Stage& stage,
+    std::span<const DeviceTensor* const> inputs,
+    EngineOutputStorage output_storage,
+    std::span<const std::string_view> wanted) {
+    const auto& program = stage.program();
+    std::vector<cuda::Fp16Tensor> given;
+    for (const auto* input : inputs) {
+        const auto& shape = input->shape;
+        if (shape.nbDims != 4 || shape.d[0] != 1 || input->data_type != session_api::TensorDataType::float16) {
+            return backend_error(program.name + " needs rank-4 batch-1 FP16 inputs");
+        }
+        given.push_back({input->name, static_cast<int>(shape.d[1]),
+                         {static_cast<int>(shape.d[2]), static_cast<int>(shape.d[3])}, input->storage.data});
+    }
+    std::vector<std::string_view> names(wanted.begin(), wanted.end());
+    if (names.empty()) {
+        for (const auto id : program.outputs) names.push_back(program.tensor_names[id]);
+    }
+    auto extents = stage.executor().extents(program, given, names);
+    if (!extents) return extents.error();
+    std::vector<DeviceTensor> outputs;
+    std::vector<cuda::Fp16Tensor> views;
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        const auto& extent = extents.value()[index];
+        const int channels = program.channels[program.find(names[index])];
+        const auto shape = make_dims(channels, extent.height, extent.width);
+        auto output = output_storage == EngineOutputStorage::scratch ?
+            allocate_device_tensor_scratch(std::string(names[index]), shape) :
+            allocate_device_tensor(std::string(names[index]), shape);
+        if (!output) return output.error();
+        views.push_back({names[index], channels, extent, output.value().storage.data});
+        outputs.push_back(std::move(output.value()));
+    }
+
+    const bool profiled = active_profiler != nullptr && active_profiler->enabled();
+    std::pair<cudaEvent_t, cudaEvent_t> events{};
+    if (profiled) {
+        auto created = create_profile_events("cudaEventCreate program profile");
+        if (!created) return created.error();
+        events = created.value();
+        static_cast<void>(cudaEventRecord(events.first, stream_));
+    }
+    auto ran = stage.executor().run(program, given, views);
+    if (profiled) {
+        static_cast<void>(cudaEventRecord(events.second, stream_));
+        active_profiler->record_cuda_stage(program.name + ".fp16", events.first, events.second);
+    }
+    if (!ran) return ran.error();
+    return outputs;
+}
+
 Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_exact_stage(
     const TensorRTExactStage& stage,
     std::span<const DeviceTensor* const> inputs,
@@ -1795,7 +1882,7 @@ Result<void> TensorRTExecutionSession::initialize(
 }
 
 Result<void> TensorRTExecutionSession::finalize_stages() {
-    if (!ready_ || initialized_ || engines_.empty()) {
+    if (!ready_ || initialized_ || (engines_.empty() && !has_fp16_stages_)) {
         return Error(
             ErrorCode::invalid_state,
             "TensorRT session has no loaded stages to finalize",

@@ -1,0 +1,202 @@
+"""Writes FP16 packs (docs/spec/fp16-pack-v1.md) and lowers the DCVC family's layers to their steps.
+
+A pack holds a codec's networks as lists of GPU steps, their weights in half precision and the compiled kernels, so
+NVCR runs them on any NVIDIA GPU from Ampere on without TensorRT and without building engines. The kernels come from
+Triton as PTX, which the driver compiles for the GPU it finds. Requires Triton (tested: 3.5.1).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+import torch
+
+import fp16_kernels
+
+ALIGNMENT = 64
+TARGET = ("cuda", 80, 32)  # Ampere: the oldest architecture the kernels are for
+# Within 3 % of the best tile for every DCVC-RT layer on an RTX 4070; few output channels need more tiles.
+# The tile does not change a single bit of the result.
+CONV_TILE, NARROW_TILE = dict(BM=128, BN=128, BK=32), dict(BM=128, BN=64, BK=32)
+
+
+def compile_kernel(fn, pointers, integers, constants, multiples_of_16, warps, stages):
+    """PTX, entry name and shared memory of one kernel. Pointers are half-precision and 16-byte aligned; NEXT is an
+    offset between two of them."""
+    import triton
+    from triton.backends.compiler import GPUTarget
+
+    target = GPUTarget(*TARGET)
+    signature = {**{name: "*fp16" for name in pointers}, **{name: "i64" if name == "NEXT" else "i32" for name in integers},
+                 **{name: "constexpr" for name in constants}}
+    index = {name: i for i, name in enumerate(fn.arg_names)}
+    attributes = {(index[name],): [["tt.divisibility", 16]] for name in [*pointers, *multiples_of_16]}
+    source = triton.compiler.ASTSource(fn=fn, constexprs=constants, signature=signature, attrs=attributes)
+    options = triton.compiler.make_backend(target).parse_options({"num_warps": warps, "num_stages": stages})
+    kernel = triton.compile(source, target=target, options=options.__dict__)
+    if getattr(kernel.metadata, "global_scratch_size", 0) or getattr(kernel.metadata, "profile_scratch_size", 0):
+        raise RuntimeError(f"{fn.__name__}: kernels with scratch memory are not supported")
+    return kernel.asm["ptx"], kernel.metadata.name, kernel.metadata.shared
+
+
+class Pack:
+    def __init__(self):
+        self.data, self.offsets, self.kernels, self.kernel_index, self.programs = bytearray(), {}, [], {}, []
+
+    def blob(self, content: bytes) -> list[int]:
+        """[offset, bytes] of the content; equal contents, such as weights that two programs share, are stored once."""
+        digest = hashlib.sha256(content).digest()
+        if digest not in self.offsets:
+            self.data += bytes(-len(self.data) % ALIGNMENT)
+            self.offsets[digest] = len(self.data)
+            self.data += content
+        return [self.offsets[digest], len(content)]
+
+    def half(self, tensor) -> list[int]:
+        values = tensor.detach().cpu().float().numpy().astype(np.dtype("<f2"))
+        assert np.isfinite(values).all()
+        return self.blob(np.ascontiguousarray(values).tobytes())
+
+    def kernel(self, key, build) -> int:
+        if key not in self.kernel_index:
+            (ptx, entry, shared), warps, rows, columns = build()
+            self.kernel_index[key] = len(self.kernels)
+            self.kernels.append({"entry": entry, "code": self.blob(ptx.encode() + b"\0"), "shared_bytes": shared,
+                                 "warps": warps, "block_rows": rows, "block_columns": columns})
+        return self.kernel_index[key]
+
+    def conv_kernel(self, outer, inner, act=False, chunks=1, residuals=0, scaled=False, pair=False) -> int:
+        tile = NARROW_TILE if outer <= 128 else CONV_TILE
+
+        def build():
+            constants = dict(PAIR=pair, ACT=act, CHUNKS=chunks, RES=residuals, SCALE=scaled, **tile)
+            sizes = ["O", "K", "N", "SX", "SR", "SS", "SO", "K1", "NEXT"]
+            multiples = [name for name in sizes if name not in ("O", "K", "K1")] + (["K"] if inner % 16 == 0 else [])
+            code = compile_kernel(fp16_kernels.conv1x1, ["w_ptr", "x_ptr", "b_ptr", "r_ptr", "s_ptr", "q_ptr", "out_ptr"],
+                                  sizes, constants, multiples, 4, 3)
+            return code, 4, tile["BM"], tile["BN"]
+        return self.kernel((tile["BN"], inner % 16 == 0, act, chunks, residuals, scaled, pair), build)
+
+    def write(self, path: Path) -> None:
+        document = {"format": "nvcr.fp16-pack.v1", "data_bytes": len(self.data), "kernels": self.kernels,
+                    "programs": [program.document() for program in self.programs]}
+        header = json.dumps(document, separators=(",", ":")).encode()
+        padding = bytes(-(16 + len(header)) % ALIGNMENT)
+        path.write_bytes(b"NVCRF16\n" + struct.pack("<Q", len(header)) + header + padding + bytes(self.data))
+
+
+class Program:
+    """One stage. Tensors are numbered; every method appends the steps of a layer and returns its output."""
+
+    def __init__(self, pack: Pack, name: str):
+        self.pack, self.name = pack, name
+        self.tensors, self.inputs, self.outputs, self.steps = [], [], [], []
+        pack.programs.append(self)
+
+    def document(self):
+        return {"name": self.name, "tensors": self.tensors, "inputs": self.inputs, "outputs": self.outputs,
+                "steps": self.steps}
+
+    def tensor(self, name, channels) -> int:
+        self.tensors.append({"name": name, "channels": int(channels)})
+        return len(self.tensors) - 1
+
+    def input(self, name, channels) -> int:
+        self.inputs.append(self.tensor(name, channels))
+        return self.inputs[-1]
+
+    def output(self, tensor, name) -> int:
+        self.tensors[tensor]["name"] = name
+        self.outputs.append(tensor)
+        return tensor
+
+    def channels(self, tensor) -> int:
+        return self.tensors[tensor]["channels"]
+
+    def step(self, op, inputs, channels, **fields) -> int:
+        output = self.tensor(f"{op}#{len(self.steps)}", channels)
+        self.steps.append({"op": op, "inputs": list(inputs), "output": output, **fields})
+        return output
+
+    def layer(self, weight, bias, kernel=0):
+        return {"weights": self.pack.half(weight), "bias": self.pack.half(bias), "kernel": kernel}
+
+    def product(self, weight, bias, inputs, scale=None) -> int:
+        """A 1x1 convolution of one tensor, or of two as if they were concatenated."""
+        assert weight.shape[1] == sum(self.channels(x) for x in inputs)
+        kernel = self.pack.conv_kernel(*weight.shape, scaled=scale is not None, pair=len(inputs) == 2)
+        return self.step("conv", [*inputs] if scale is None else [*inputs, scale], weight.shape[0],
+                         scaled=int(scale is not None), **self.layer(weight, bias, kernel))
+
+    def conv(self, m, x, scale=None) -> int:
+        size, stride, padding = m.kernel_size[0], m.stride[0], m.padding[0]
+        assert m.groups == 1 and m.kernel_size == (size, size) and m.stride == (stride, stride) and m.padding == (padding, padding)
+        if size > 1:
+            x = self.step("unfold", [x], self.channels(x) * size * size, kernel=size, stride=stride, padding=padding)
+        return self.product(m.weight.flatten(1), m.bias, x if isinstance(x, tuple) else (x,), scale)
+
+    def block(self, m, x, scale=None, adapt=True) -> int:
+        """DepthConvBlock. DCVC-RT's feed-forward half sums two halves of its channels, DCVC-UF's four interleaved ones."""
+        if m.adaptor is not None and adapt:
+            x = self.conv(m.adaptor, x)
+        channels, conv = self.channels(x), self.pack.conv_kernel
+        chunks, expand, bias = 2, m.ffn[0].weight.flatten(1), m.ffn[0].bias
+        if hasattr(m.ffn[1], "wsilu"):
+            chunks = 4
+            expand, bias = (t.unflatten(0, (-1, 4)).transpose(0, 1).flatten(0, 1) for t in (expand, bias))
+        inner, hidden = m.dc[0].out_channels, m.ffn[2].in_channels
+        parts = [(m.dc[0].weight.flatten(1), m.dc[0].bias, conv(inner, channels, act=True)),
+                 (m.dc[2].weight.flatten(1), m.dc[2].bias),
+                 (m.dc[3].weight.flatten(1), m.dc[3].bias, conv(channels, inner, residuals=1)),
+                 (expand, bias, conv(hidden, channels, act=True, chunks=chunks)),
+                 (m.ffn[2].weight.flatten(1), m.ffn[2].bias,
+                  conv(channels, hidden, residuals=2 if m.shortcut else 1, scaled=scale is not None))]
+        layers = [self.layer(*part) for part in parts]
+        return self.step("block", [x] if scale is None else [x, scale], channels, scaled=int(scale is not None),
+                         inner=inner, hidden=hidden, chunks=chunks, layers=layers)
+
+    def shuffle(self, x, factor, clamped=False) -> int:
+        return self.step("shuffle", [x], self.channels(x) // factor ** 2, factor=factor, clamped=int(clamped))
+
+    def unshuffle(self, x, factor) -> int:
+        return self.step("unshuffle", [x], self.channels(x) * factor ** 2, factor=factor)
+
+    def scale(self, x, factors) -> int:
+        return self.step("scale", [x, factors], self.channels(x))
+
+    def fused(self, first, second, x, y, scale=None) -> int:
+        """second(concat(first(x), y)) for two 1x1 convolutions, as one product: nothing non-linear lies between."""
+        split = first.out_channels
+        head, tail = second.weight.flatten(1).double().split((split, second.in_channels - split), 1)
+        weight = torch.cat((head @ first.weight.flatten(1).double(), tail), 1)
+        return self.product(weight, second.bias.double() + head @ first.bias.double(), (x, y), scale)
+
+    def concat(self, *tensors) -> int:
+        """Inputs of different sizes are cropped to the smallest."""
+        return self.step("concat", tensors, sum(self.channels(t) for t in tensors))
+
+    def run(self, m, x, scale=None) -> int:
+        """Any of the family's layers. `scale` multiplies the result of the last one. `x` can be two tensors where the
+        first layer starts with a 1x1 convolution."""
+        kind = type(m).__name__
+        if kind == "Sequential":
+            for layer in m[:-1]:
+                x = self.run(layer, x)
+            return self.run(m[-1], x, scale)
+        if kind == "Conv2d":
+            return self.conv(m, x, scale)
+        if kind == "DepthConvBlock":
+            return self.block(m, x, scale)
+        if kind == "ResidualBlockUpsample":
+            return self.run(m.conv, self.run(m.up, x), scale)
+        if kind == "ResidualBlockWithStride2":
+            return self.run(m.conv, self.conv(m.down, x), scale)
+        assert scale is None, kind
+        if kind == "PixelShuffle":
+            return self.shuffle(x, m.upscale_factor)
+        if kind == "SubpelConv2x":
+            return self.run(m.conv, x)
+        raise TypeError(f"no FP16 step for {kind}")

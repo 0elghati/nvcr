@@ -179,6 +179,10 @@ public:
         return q_reconstruction_;
     }
 
+    // Every 64th picture predicts from the drawn reference picture instead of its feature.
+    [[nodiscard]] static bool resets_feature(std::uint64_t frame_index) noexcept {
+        return frame_index % 64U == 1U;
+    }
     [[nodiscard]] Result<PredictedFrameDecision> select_frame(
         std::uint32_t base_qp,
         const codec::SequenceStateView& state,

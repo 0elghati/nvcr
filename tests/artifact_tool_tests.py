@@ -13,7 +13,9 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
+sys.path.insert(0, str(REPOSITORY_ROOT / "scripts/backends"))
 
+import fx_bundle  # noqa: E402
 import nvcr_artifacts as artifacts  # noqa: E402
 
 
@@ -215,6 +217,19 @@ def main() -> int:
         assert validated["model_profile_id"] == "dcvcrt-cvpr2025"
         assert artifacts.inspect_bundle(root)["file_count"] == 20
         check_engine_package(root)
+
+        # FP16 programs may sit next to the plans they replace; other files may not.
+        plain = (root / "engine.sha256").read_bytes()
+        for name, accepted in (("dcvcrt.fp16", True), ("other.fp16", False)):
+            write_bytes(root / name, b"programs")
+            fx_bundle.list_files(root, [root / name])
+            if accepted:
+                assert artifacts.inspect_bundle(root)["file_count"] == 21
+                artifacts.validate_engine_bundle(root)
+            else:
+                expect_invalid(lambda: artifacts.validate_engine_bundle(root), "an unknown file was accepted")
+            write_bytes(root / "engine.sha256", plain)
+            write_json(root / "engine_manifest.json", engine_manifest)
 
         bad_profile_digest = dict(engine_manifest)
         bad_profile_digest["target_profile_sha256"] = "z" * 64

@@ -14,6 +14,7 @@
 
 #include "../../deterministic/cuda_executor.hpp"
 #include "../../deterministic/normative_stage.hpp"
+#include "../cuda/fp16_executor.hpp"
 
 #include <NvInfer.h>
 #include <cuda_runtime_api.h>
@@ -689,6 +690,35 @@ private:
     std::shared_ptr<deterministic::CudaExecutor> executor_;
 };
 
+// A stage of an FP16 pack: a GPU program run on the session's stream instead of a TensorRT plan.
+// It can stop at any tensor the program names and carry on from there.
+class TensorRTFp16Stage final : public session_api::IExecutableStage {
+public:
+    TensorRTFp16Stage(
+        session_api::ExecutableStageDescriptor descriptor,
+        std::string owner_id,
+        std::shared_ptr<cuda::Fp16Executor> executor,
+        const cuda::Fp16Program& program)
+        : descriptor_(std::move(descriptor)),
+          owner_id_(std::move(owner_id)),
+          executor_(std::move(executor)),
+          program_(&program) {}
+
+    [[nodiscard]] const session_api::ExecutableStageDescriptor& descriptor()
+        const noexcept override {
+        return descriptor_;
+    }
+    [[nodiscard]] std::string_view owner_id() const noexcept override { return owner_id_; }
+    [[nodiscard]] const cuda::Fp16Program& program() const noexcept { return *program_; }
+    [[nodiscard]] cuda::Fp16Executor& executor() const noexcept { return *executor_; }
+
+private:
+    session_api::ExecutableStageDescriptor descriptor_;
+    std::string owner_id_;
+    std::shared_ptr<cuda::Fp16Executor> executor_;  // owns the program
+    const cuda::Fp16Program* program_{};
+};
+
 class TensorRTCompletion final : public session_api::ICompletion {
 public:
     TensorRTCompletion(
@@ -738,6 +768,11 @@ public:
     [[nodiscard]] Result<void> initialize(const RuntimeConfiguration& configuration);
     [[nodiscard]] Result<session_api::ExecutableStage> load_stage(
         TensorRTStageSpec specification, std::string codec_id);
+    // Loads an FP16 pack that engine.sha256 lists. Its programs become stages named after the plans
+    // they replace. Needs an NVIDIA GPU from Ampere (SM 8.0) on; see runs_fp16_packs().
+    [[nodiscard]] Result<std::vector<session_api::ExecutableStage>> load_fp16_pack(
+        const std::string& filename);
+    [[nodiscard]] bool runs_fp16_packs() const noexcept { return compute_major_ >= 8; }
     [[nodiscard]] Result<void> finalize_stages();
 
     [[nodiscard]] const fs::path& bundle_root() const noexcept { return bundle_root_; }
@@ -783,7 +818,8 @@ public:
     [[nodiscard]] Result<std::vector<DeviceTensor>> run_stage(
         const session_api::ExecutableStage& stage,
         std::span<const DeviceTensor* const> inputs,
-        EngineOutputStorage output_storage = EngineOutputStorage::owned);
+        EngineOutputStorage output_storage = EngineOutputStorage::owned,
+        std::span<const std::string_view> wanted = {});
 
     [[nodiscard]] std::vector<session_api::ExecutableStage> loaded_stages() const {
         return {stages_.begin(), stages_.end()};
@@ -812,6 +848,11 @@ private:
         const TensorRTExactStage& stage,
         std::span<const DeviceTensor* const> inputs,
         EngineOutputStorage output_storage);
+    [[nodiscard]] Result<std::vector<DeviceTensor>> run_fp16_stage(
+        const TensorRTFp16Stage& stage,
+        std::span<const DeviceTensor* const> inputs,
+        EngineOutputStorage output_storage,
+        std::span<const std::string_view> wanted);
 
     TensorRTLogger logger_;
     std::unique_ptr<nvinfer1::IRuntime> runtime_;
@@ -821,6 +862,7 @@ private:
     std::vector<std::shared_ptr<const TensorRTExactStage>> exact_stages_;
     int compute_major_{0};
     bool fx_ready_{false};
+    bool has_fp16_stages_{false};
     std::map<std::string, std::string> bundle_files_;
     DeviceScratchArena scratch_arena_;
     BackendProfiler profiler_{false};
@@ -871,11 +913,14 @@ private:
 };
 
 
+// `wanted` names the outputs to compute; empty means all. Only stages of an FP16 pack can compute
+// a part: others return all their outputs, so callers look at what they got.
 [[nodiscard]] Result<std::vector<DeviceTensor>> run_device_stage(
     TensorRTExecutionSession& session,
     const session_api::ExecutableStage& stage,
     std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage = EngineOutputStorage::owned);
+    EngineOutputStorage output_storage = EngineOutputStorage::owned,
+    std::span<const std::string_view> wanted = {});
 
 [[nodiscard]] provider::ProviderDescriptor provider_descriptor();
 // Creates a session with a validated bundle and no stages; the codec loads its

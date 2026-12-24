@@ -136,6 +136,8 @@ FX_FP16_PLANS = {
         "p_encode.plan", "p_display.plan",
     ),
 }
+# FP16 programs that replace the plans (scripts/backends/<codec>/export_fp16_pack.py).
+FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": set()}
 
 # These filenames are part of the pinned DCVC-RT artifact contract. Keeping
 # them here prevents a partially exported model from being stamped into an
@@ -500,9 +502,10 @@ def validate_engine_bundle(root: Path) -> dict[str, Any]:
         has_fx = any(".fx.plan" in name for name in names)
         if has_fx:
             required |= fx
-        if not required <= names or not names <= required | fx:
+        optional = fx | FP16_PACKS[backend]
+        if not required <= names or not names <= required | optional:
             missing = sorted(required - names)
-            extra = sorted(names - required - fx)
+            extra = sorted(names - required - optional)
             raise ValidationError(f"checksum set mismatch; missing={missing}, extra={extra}")
         if has_fx:
             validate_fx_programs(root, backend)
