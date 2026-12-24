@@ -34,6 +34,9 @@ DCVC-UF, 385 pictures:
 Skipping gives DCVC-UF 1.3 % over 97 pictures. The rest comes from compact units, which matter most where a group
 has few bits: a full unit spends 123 bytes on framing, 14 % of Johnny at QP 0.
 
+Native DCVC-UF, whose encoder has the same schedule and units, on TensorRT engines: -7.2 % for BasketballDrive and
+-33.8 % for FourPeople.
+
 **Reset interval.** Against 32 pictures, mean of BasketballDrive and FourPeople, DCVC-UF: 64 -11.6 %, 128 -17.5 %,
 256 +11.2 %, never +342 %. 96 is worse than 128 on the four other clips (-12.7 against -14.4 %). At QP 21 and 42 the
 worst picture with 128 is within 0.2 dB of the worst with 32, or better, on four clips. DCVC-RT's 64 stays:
@@ -110,5 +113,5 @@ picture less.
 
 ## Not measured
 
-Jetson, and any GPU but the RTX 4070; native DCVC-UF with the new reset interval; MLVC's rate control; energy.
+Jetson, and any GPU but the RTX 4070; MLVC's rate control; energy.
 [The JSON file next to this one](exact-bits-and-live-rtx4070-20261224.json) has the bytes and PSNR of every point.
