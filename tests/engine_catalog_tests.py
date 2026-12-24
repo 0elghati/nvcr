@@ -510,6 +510,41 @@ class CatalogTests(unittest.TestCase):
                     engine_root=Path(temporary),
                 )
 
+    def test_installing_again_replaces_a_damaged_bundle(self) -> None:
+        payload = b"catalog asset"
+        wanted = entry("qcif")
+        wanted.update(size_bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+
+        def extract(_archive: Path, root: Path) -> Path:
+            bundle = root / "bundle"
+            bundle.mkdir(parents=True)
+            manifest = {key: wanted[key] for key in wanted if key != "profile"}
+            (bundle / "engine_manifest.json").write_text(
+                json.dumps(manifest | {"engine_profile_id": "qcif"}), encoding="utf-8")
+            (bundle / "p_prior.plan").write_text("good", encoding="utf-8")
+            return bundle
+
+        def validate(bundle: Path) -> dict[str, object]:
+            if (bundle / "p_prior.plan").read_text(encoding="utf-8") != "good":
+                raise artifacts.ValidationError("SHA-256 mismatch: p_prior.plan")
+            return {}
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+            artifacts, "download_file", side_effect=lambda _url, path: path.write_bytes(payload)
+        ), mock.patch.object(artifacts, "extract_engine_archive", side_effect=extract), mock.patch.object(
+            artifacts, "validate_engine_bundle", side_effect=validate
+        ), mock.patch.object(artifacts, "atomic_symlink"):
+            def install() -> None:
+                artifacts.install_catalog_assets(
+                    [wanted], {str(wanted["filename"]): "https://example.invalid/qcif"}, identity(),
+                    backend="dcvcrt", requested_profiles=["qcif"], engine_root=Path(temporary))
+
+            install()
+            plan = next(Path(temporary).rglob("p_prior.plan"))
+            plan.write_text("damaged", encoding="utf-8")
+            install()
+            self.assertEqual(plan.read_text(encoding="utf-8"), "good")
+
     def test_archive_traversal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

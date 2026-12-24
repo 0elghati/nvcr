@@ -95,12 +95,16 @@ keyed by pinned DCVC-RT layer names (`I.<module>` and `P.<module>`).
 ## Using it
 
 ```bash
-nvcr encode -i in.yuv -o out.nvcr -s 1920x1080 --numerics nvcr.intconv.v1
+nvcr-artifacts install --profile 1080p --asset-release engine-assets-dcvcrt-fx
+nvcr encode -i in.yuv -o out.nvcr -s 1920x1080 --numerics nvcr.fx.v1
 nvcr decode -i out.nvcr -o out.yuv
 ```
 
-Decode reads the profile from the stream; there is nothing to pass. Bundles
-built by `scripts/backends/dcvcrt/prepare_artifacts.sh` and
+Decode reads the profile from the stream; there is nothing to pass. `nvcr.fx.v1` is
+the profile to use: it is faster, and engines for it are published. It also covers
+DCVC-UF.
+
+No published engine carries `nvcr.intconv.v1` programs. Bundles built by `scripts/backends/dcvcrt/prepare_artifacts.sh` and
 `build_tensorrt.sh` carry the programs; `export_normative_programs.sh` exports
 them for an existing bundle.
 

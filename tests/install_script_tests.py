@@ -27,7 +27,8 @@ PACKAGE = f"nvcr-vtest-{PACKAGE_FAMILY}.tar.gz"
 
 class InstallerTests(unittest.TestCase):
     def run_installer(
-        self, *arguments: str, tag: str = "vtest", releases: list[dict] | None = None
+        self, *arguments: str, tag: str = "vtest", releases: list[dict] | None = None,
+        damaged: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -50,7 +51,7 @@ class InstallerTests(unittest.TestCase):
                 output.addfile(info, io.BytesIO(artifact_script))
 
             content = archive.read_bytes()
-            digest = hashlib.sha256(content).hexdigest()
+            digest = hashlib.sha256(content + b"x" * damaged).hexdigest()
             for name in {PACKAGE} | {
                 asset["name"].removesuffix(".sha256")
                 for release in releases or [] for asset in release["assets"]
@@ -122,6 +123,20 @@ esac
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.profiles_from_arguments(arguments), ["qcif", "720p", "1080p"])
+
+    def test_each_backend_uses_its_own_engine_release(self) -> None:
+        result, arguments = self.run_installer("--backend", "dcvcuf", "--profile", "1080p")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--asset-release", arguments)
+        self.assertIn("profiles/dcvcuf/PROFILE", result.stdout)
+        _, arguments = self.run_installer("--asset-release", "engine-assets-dcvcrt-fx")
+        self.assertEqual(arguments[arguments.index("--asset-release") + 1], "engine-assets-dcvcrt-fx")
+
+    def test_damaged_package_is_explained(self) -> None:
+        result, arguments = self.run_installer(damaged=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is damaged or incomplete; nothing was installed", result.stderr)
+        self.assertEqual(arguments, [])
 
     def test_profile_requires_a_value(self) -> None:
         result, _ = self.run_installer("--profile")

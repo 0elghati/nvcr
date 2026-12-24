@@ -22,7 +22,8 @@ runtime can use a published engine.
 The native installer supports the Ubuntu 24.04 x86_64 package baseline and
 Jetson AArch64 on L4T 36. It requires `curl`, `tar`, `sha256sum`, Python 3,
 and network access. The host must already provide the NVIDIA driver and
-CUDA/TensorRT runtime expected by the selected package.
+CUDA/TensorRT runtime expected by the selected package; the
+[README](../README.md#what-you-need) has the two packages for Ubuntu 24.04.
 
 Resolve GitHub's latest stable release, fetch the installer from that exact
 tag, and pass the same tag to the installer:
@@ -103,10 +104,14 @@ nvcr-artifacts install --profile qcif
 Omitting `--profile` installs every compatible published profile. The
 first-run procedure selects only QCIF.
 
+Installing a profile again checks the installed bundle and replaces it when a file
+is damaged or missing. After installation NVCR needs no network.
+
 ## Engine selection and public access
 
-The `engine-assets` GitHub release and
-`nvcr-engine-catalog.json` are public. The current client uses anonymous
+The `engine-assets` GitHub release and its
+`nvcr-engine-catalog.json` are public, and so are `engine-assets-dcvcrt-fx` (DCVC-RT
+with `nvcr.fx.v1`), `engine-assets-dcvcuf` and `engine-assets-mlvc`. The current client uses anonymous
 access and does not consume `GH_TOKEN` or `GITHUB_TOKEN`.
 
 For each requested profile, the client validates catalog identity, detects the
