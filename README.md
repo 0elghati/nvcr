@@ -39,8 +39,9 @@ TensorRT on an RTX 4070 and ONNX Runtime on a CPU; see the
   RTX 4070, RTX 5060 Laptop and RTX 3050 Laptop. Other GPUs of compute capability
   8.9 or 12.0 (most of the RTX 40 and 50 series) share an engine that has not been
   tested on each model.
-- CUDA 12.8 and TensorRT 10.9. From NVIDIA's repository, NVCR needs two packages
-  (a 2 GB download):
+- CUDA 12.8 and TensorRT 10.9, unless you use the package for
+  [the driver alone](#run-nvcr-with-only-the-nvidia-driver). From NVIDIA's repository,
+  NVCR needs two packages (a 2 GB download):
 
 ```bash
 curl -fsSLo /tmp/cuda-keyring.deb \
@@ -108,6 +109,52 @@ reconstruction is not expected to be byte-identical to the input.
 NVCR uses the network only to install. Encoding and decoding work offline and
 never download, export or build a model. Install one engine for each picture size
 you use: `qcif`, `cif`, `360p`, `540p`, `720p` or `1080p`.
+
+## Run NVCR with only the NVIDIA driver
+
+The `cuda` package needs an NVIDIA driver but no CUDA and no TensorRT. It has one set of
+model files per codec for every picture size and every NVIDIA GPU from the RTX 30 series
+on (tested on an RTX 4070 only). It makes and reads [exact streams](#exact-streams) only.
+The package is new: if the installer does not know `--provider`, the current release does
+not have it yet.
+
+```bash
+export NVCR_RELEASE="$(
+  curl -fsSL https://api.github.com/repos/0elghati/nvcr/releases/latest |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])'
+)"
+
+curl -fsSLo /tmp/nvcr-install.sh \
+  "https://raw.githubusercontent.com/0elghati/nvcr/${NVCR_RELEASE}/scripts/install.sh"
+bash /tmp/nvcr-install.sh --tag "$NVCR_RELEASE" --provider cuda
+export PATH="$HOME/.local/nvcr/bin:$PATH"
+```
+
+This installs DCVC-RT (a 250 MB download). DCVC-UF is another 300 MB:
+
+```bash
+nvcr-artifacts install --backend dcvcuf
+```
+
+Encode and decode a four-frame 640x360 input with both. The first run with a codec takes
+a moment longer, because the driver compiles its kernels for your GPU:
+
+```bash
+mkdir -p nvcr-example
+python3 - nvcr-example/input.yuv <<'PY'
+from pathlib import Path
+import sys
+
+width, height, frames = 640, 360, 4
+frame = bytes([16]) * (width * height) + bytes([128]) * (width * height // 2)
+Path(sys.argv[1]).write_bytes(frame * frames)
+PY
+
+nvcr encode -i nvcr-example/input.yuv -o nvcr-example/dcvc-rt.nvcr -s 640x360 -r 30 --qp 32
+nvcr decode -i nvcr-example/dcvc-rt.nvcr -o nvcr-example/dcvc-rt.yuv
+nvcr encode --codec dcvc-uf -i nvcr-example/input.yuv -o nvcr-example/dcvc-uf.nvcr -s 640x360 -r 30 --qp 32
+nvcr decode --codec dcvc-uf -i nvcr-example/dcvc-uf.nvcr -o nvcr-example/dcvc-uf.yuv
+```
 
 ## Exact streams
 

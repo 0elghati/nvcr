@@ -11,6 +11,10 @@ Usage: $0 --engine-dir DIR [--output-dir DIR]
 Packages one validated target-local TensorRT bundle for the rolling
 'engine-assets' release. The stable archive name contains no NVCR application
 version and no user-facing precision suffix.
+
+A directory for the cuda provider (scripts/backends/cuda_bundle.py) works too.
+Its archive has the digest of its manifest in the name, for the release
+'engine-assets-cuda'; scripts/cuda_catalog.py writes that release's catalog.
 EOF_USAGE
 }
 
@@ -33,10 +37,18 @@ mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
 "$script_dir/nvcr_artifacts.py" validate "$engine_dir" --json >/dev/null
 
-asset_name="$(python3 - "$engine_dir/engine_manifest.json" <<'PY_NAME'
+manifest="engine_manifest.json"
+[[ -f "$engine_dir/$manifest" ]] || manifest="cuda_manifest.json"
+
+asset_name="$(PYTHONPATH="$script_dir" python3 - "$engine_dir/$manifest" <<'PY_NAME'
 import json
 import re
 import sys
+from pathlib import Path
+if Path(sys.argv[1]).name == "cuda_manifest.json":
+    import nvcr_artifacts
+    print(nvcr_artifacts.cuda_archive_stem(Path(sys.argv[1])))
+    raise SystemExit(0)
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 safe = re.compile(r"^[0-9A-Za-z._-]+$")
 values = []
@@ -66,7 +78,7 @@ trap 'rm -rf -- "$staging_root"' EXIT
 # The archive directory names the backend; MLVC bundles carry Microsoft's
 # libmlvc model bundle, DCVC-RT and DCVC-UF bundles derive from microsoft/DCVC.
 case "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model_profile_id"])' \
-        "$engine_dir/engine_manifest.json")" in
+        "$engine_dir/$manifest")" in
 mlvc)
     backend="mlvc"
     notices=("$script_dir/../third_party/mlvc_model/LICENSE.MIT"
@@ -86,8 +98,19 @@ cp -p "$script_dir/../LICENSE" "$bundle_root/LICENSE"
 notice_dir="$bundle_root/third_party/$(basename "$(dirname "${notices[0]}")")"
 mkdir -p "$notice_dir"
 cp -p "${notices[@]}" "$notice_dir/"
-cp -p "$engine_dir/engine_manifest.json" "$bundle_root/engine_manifest.json"
-cp -p "$engine_dir/engine.sha256" "$bundle_root/engine.sha256"
+cp -p "$engine_dir/$manifest" "$bundle_root/$manifest"
+mode=()
+if [[ "$manifest" == cuda_manifest.json ]]; then
+    mode=(--mode="u=rwX,go=rX")
+    # Its files in normative/ are copied below, with the data that they name.
+    checksums="$staging_root/files.sha256"
+    python3 -c 'import json,sys
+for name, digest in json.load(open(sys.argv[1]))["files"].items():
+    if "/" not in name: print(digest, name)' "$engine_dir/$manifest" >"$checksums"
+else
+    checksums="$engine_dir/engine.sha256"
+    cp -p "$checksums" "$bundle_root/engine.sha256"
+fi
 
 while read -r digest filename extra || [[ -n "${digest:-}${filename:-}${extra:-}" ]]; do
     [[ -z "${digest:-}${filename:-}${extra:-}" ]] && continue
@@ -103,7 +126,7 @@ while read -r digest filename extra || [[ -n "${digest:-}${filename:-}${extra:-}
         exit 1
     fi
     cp -p "$source_file" "$bundle_root/$filename"
-done <"$engine_dir/engine.sha256"
+done <"$checksums"
 # nvcr.fx.v1 reads its programs from normative/; ENGINE-ASSET-MANIFEST.sha256 covers them.
 if [[ -d "$engine_dir/normative" ]]; then
     mkdir "$bundle_root/normative"
@@ -121,7 +144,7 @@ manifest_tmp="$staging_root/ENGINE-ASSET-MANIFEST.sha256.tmp"
 mv "$manifest_tmp" "$staging_root/$asset_name/ENGINE-ASSET-MANIFEST.sha256"
 
 archive="$output_dir/$asset_name.tar.gz"
-tar -C "$staging_root" --sort=name --mtime="UTC 1970-01-01" \
+tar -C "$staging_root" --sort=name --mtime="UTC 1970-01-01" "${mode[@]}" \
     --owner=0 --group=0 --numeric-owner -czf "$archive" "$asset_name"
 (
     cd "$output_dir"

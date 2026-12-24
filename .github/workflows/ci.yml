@@ -173,7 +173,7 @@ jobs:
             -max_total_time=10
 
   build-cuda-only:
-    # The cuda provider without TensorRT. The TensorRT job compiles the same kernels for every GPU generation.
+    # The cuda provider without TensorRT, and its release package.
     needs: changes
     if: needs.changes.outputs.release_surface == 'true'
     runs-on: [self-hosted, Linux, X64]
@@ -189,7 +189,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DNVCR_ENABLE_TENSORRT=OFF \
             -DNVCR_ENABLE_CUDA=ON \
-            -DCMAKE_CUDA_ARCHITECTURES=80 \
+            -DNVCR_CUDA_ARCH_SET=portable \
             -DNVCR_FETCH_DEPENDENCIES=ON \
             -DNVCR_BUILD_TESTS=ON
 
@@ -199,13 +199,17 @@ jobs:
       - name: Test what needs no GPU
         run: ctest --test-dir build-cuda --output-on-failure -E 'fp16_steps|fx_cuda'
 
-      - name: Check that it needs nothing of NVIDIA's but the driver
+      - name: Package it, which checks that it needs nothing of NVIDIA's but the driver
         run: |
           set -euo pipefail
-          needed="$(readelf -d build-cuda/cli/nvcr | grep NEEDED)"
-          echo "$needed"
-          grep -q 'libcuda\.so' <<<"$needed"
-          if grep -E 'libcudart|libnvinfer' <<<"$needed"; then exit 1; fi
+          version="$(cat version.txt)"
+          cmake --install build-cuda --prefix "$RUNNER_TEMP/nvcr-install-cuda"
+          ./scripts/package_release.sh \
+            --version "$version" \
+            --platform linux-x86_64-cuda \
+            --install-prefix "$RUNNER_TEMP/nvcr-install-cuda" \
+            --output-dir "$RUNNER_TEMP/nvcr-dist-cuda"
+          (cd "$RUNNER_TEMP/nvcr-dist-cuda" && sha256sum -c "nvcr-v$version-linux-x86_64-cuda.tar.gz.sha256")
 
   build-cuda-portable:
     # Self-hosted CUDA/TensorRT build plus generic x86_64 packaging smoke coverage.

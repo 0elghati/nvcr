@@ -96,6 +96,21 @@ void check_selection(const fs::path& root) {
     write(root / "installed/profiles/dcvcrt/any/cuda_manifest.json", manifest(codecs[0].model, "any", "tables.bin"));
     const auto installed = nvcr::configuration_for(options("dcvc-rt", {}, 7680, 4320));
     expect(installed && installed.value().provider.id == "cuda", "an installed bundle serves any size");
+
+    ::unsetenv("NVCR_DCVCUF_BUNDLE");
+    const auto uf = root / "installed/profiles/dcvcuf/any";
+    expect(!nvcr::configuration_for(options("dcvc-uf", {}, 7680, 4320)), "DCVC-UF without a bundle is refused");
+    write(uf / "cuda_manifest.json", manifest(codecs[1].model, "any", "tables.bin"));
+    for (const auto& id : {codecs[1].id, codecs[1].model}) {
+        const auto found = nvcr::configuration_for(options(id, {}, 7680, 4320));
+        expect(found && found.value().provider.id == "cuda" && found.value().artifacts.intra_engine_path == uf,
+               id + ": DCVC-UF finds its installed bundle");
+    }
+    ::setenv("NVCR_DCVCUF_BUNDLE", (root / "dcvc-uf").c_str(), 1);
+    const auto named = nvcr::configuration_for(options("dcvc-uf", {}, 7680, 4320));
+    expect(named && named.value().artifacts.intra_engine_path == root / "dcvc-uf",
+           "NVCR_DCVCUF_BUNDLE goes before the installed bundle");
+    ::unsetenv("NVCR_DCVCUF_BUNDLE");
 }
 
 void check_refusals(const fs::path& root) {

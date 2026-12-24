@@ -25,6 +25,11 @@ if SOFTWARE_VERSION.startswith("@") and SOFTWARE_VERSION.endswith("@"):
         Path(__file__).resolve().parents[1] / "version.txt"
     ).read_text(encoding="utf-8").strip()
 
+# The provider whose models "install" fetches: cuda in a package without TensorRT.
+DEFAULT_PROVIDER = "@NVCR_ARTIFACT_PROVIDER@"
+if DEFAULT_PROVIDER.startswith("@"):
+    DEFAULT_PROVIDER = "tensorrt"
+
 if len(sys.argv) == 2 and sys.argv[1] == "--version":
     print(f"nvcr-artifacts {SOFTWARE_VERSION}")
     raise SystemExit(0)
@@ -42,6 +47,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 from nvcr_device import (  # noqa: E402
     DeviceDetectionError,
     detect_device_identity,
+    gpu_summary,
     identity_summary,
 )
 
@@ -145,6 +151,10 @@ FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": {"dcvcuf.fp16"}}
 CUDA_MANIFEST = "cuda_manifest.json"
 CUDA_SCHEMA = "nvcr.cuda-bundle.v1"
 CUDA_TABLES = {"dcvcrt": RUNTIME_ASSETS, "dcvcuf": ("tables.bin",)}
+# One archive per codec, in a release and a catalog of their own: installers refuse a whole engine
+# catalog if one entry has no GPU, CUDA and TensorRT version.
+CUDA_ASSET_RELEASE = "engine-assets-cuda"
+CUDA_CATALOG_SCHEMA = "nvcr.cuda-catalog.v1"
 
 # These filenames are part of the pinned DCVC-RT artifact contract. Keeping
 # them here prevents a partially exported model from being stamped into an
@@ -580,8 +590,17 @@ def validate_cuda_bundle(root: Path) -> dict[str, Any]:
     return manifest
 
 
+def is_cuda_bundle(root: Path) -> bool:
+    """A directory with both manifests is an engine that also has the programs."""
+    return (root / CUDA_MANIFEST).is_file() and not (root / "engine_manifest.json").is_file()
+
+
+def validate_bundle(root: Path) -> dict[str, Any]:
+    return validate_cuda_bundle(root) if is_cuda_bundle(root) else validate_engine_bundle(root)
+
+
 def inspect_bundle(root: Path) -> dict[str, Any]:
-    if (root / CUDA_MANIFEST).is_file() and not (root / "engine_manifest.json").is_file():
+    if is_cuda_bundle(root):
         manifest = load_json(root / CUDA_MANIFEST)
         return {
             "kind": "cuda",
@@ -801,6 +820,38 @@ def validate_catalog(
     return assets
 
 
+def cuda_archive_stem(manifest: Path) -> str:
+    """Name of a cuda bundle's archive. Its digest stands for all files: another model never reuses a name."""
+    model = require_string(load_json(manifest), "model_profile_id", manifest)
+    return f"nvcr-cuda-{model}-{sha256(manifest)[:12]}"
+
+
+def validate_cuda_catalog(document: dict[str, Any], source: str = CATALOG_FILENAME) -> dict[str, dict[str, Any]]:
+    """The catalog's entry per backend. Entries of backends that this version does not know are left out."""
+    if document.get("schema") != CUDA_CATALOG_SCHEMA:
+        raise ValidationError(f"{source} must use schema {CUDA_CATALOG_SCHEMA}")
+    assets = document.get("assets")
+    if not isinstance(assets, list) or not all(isinstance(entry, dict) for entry in assets):
+        raise ValidationError(f"{source} requires an assets list")
+    entries: dict[str, dict[str, Any]] = {}
+    for entry in assets:
+        backend = entry.get("backend")
+        if backend not in CUDA_TABLES:
+            continue
+        name, size = entry.get("filename"), entry.get("size_bytes")
+        if (
+            backend in entries
+            or MODEL_BACKENDS.get(str(entry.get("model_profile_id"))) != backend
+            or not isinstance(name, str)
+            or not re.fullmatch(rf"nvcr-cuda-{re.escape(entry['model_profile_id'])}-[0-9a-f]{{12}}\.tar\.gz", name)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(entry.get("sha256")))
+            or not isinstance(size, int) or isinstance(size, bool) or size <= 0
+        ):
+            raise ValidationError(f"{source} has an invalid or repeated entry for {backend}")
+        entries[backend] = entry
+    return entries
+
+
 def catalog_entry_match_rank(entry: dict[str, Any], identity: dict[str, Any]) -> int | None:
     common_fields = (
         "operating_system",
@@ -948,7 +999,7 @@ def extract_engine_archive(archive: Path, extract_root: Path) -> Path:
     if len(backends) != 1:
         raise ValidationError(f"{archive.name} must contain exactly one backend bundle directory")
     bundle_root = asset_root / backends[0]
-    if bundle_backend(validate_engine_bundle(bundle_root)) != backends[0]:
+    if bundle_backend(validate_bundle(bundle_root)) != backends[0]:
         raise ValidationError(f"{archive.name} bundle directory does not match its model")
     return bundle_root
 
@@ -962,6 +1013,59 @@ def atomic_symlink(target: Path, link: Path) -> None:
         os.replace(temporary, link)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def download_bundle(entry: dict[str, Any], asset_urls: dict[str, str], extract_root: Path) -> Path:
+    """A catalog entry's bundle, downloaded, checked against the entry and extracted."""
+    filename = entry["filename"]
+    url = asset_urls.get(filename)
+    if not url:
+        raise ValidationError(f"rolling release is missing catalog asset: {filename}")
+    archive = extract_root / filename
+    print(f"Downloading {filename}")
+    download_file(url, archive)
+    if archive.stat().st_size != entry["size_bytes"]:
+        raise ValidationError(f"downloaded size mismatch: {filename}")
+    if sha256(archive) != entry["sha256"]:
+        raise ValidationError(f"downloaded SHA-256 mismatch: {filename}")
+    return extract_engine_archive(archive, extract_root / "extract")
+
+
+def store_bundle(bundle_root: Path, final: Path) -> None:
+    """Moves a checked bundle to its place, unless it is there already and intact."""
+    if final.exists():
+        try:
+            validate_bundle(final)
+        except ValidationError as error:
+            print(f"Replacing the damaged bundle {final}: {error}")
+            shutil.rmtree(final)
+    if not final.exists():
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(bundle_root), str(final))
+    validate_bundle(final)
+
+
+def install_cuda_bundle(
+    entries: dict[str, dict[str, Any]],
+    asset_urls: dict[str, str],
+    *,
+    backend: str,
+    engine_root: Path,
+) -> Path:
+    """Installs a codec's model files for the cuda provider, for every picture size and GPU."""
+    entry = entries.get(backend)
+    if entry is None:
+        raise ValidationError(f"no {backend} model files are published for the cuda provider")
+    engine_root = engine_root.expanduser().resolve()
+    with tempfile.TemporaryDirectory(prefix="nvcr-engine-install-") as temporary:
+        bundle_root = download_bundle(entry, asset_urls, Path(temporary))
+        if load_json(bundle_root / CUDA_MANIFEST).get("model_profile_id") != entry["model_profile_id"]:
+            raise ValidationError(f"catalog and bundle identity differ: {entry['filename']}")
+        final = engine_root / "bundles" / backend / "cuda" / "any" / entry["sha256"]
+        store_bundle(bundle_root, final)
+    link = engine_root / "profiles" / backend / "any"
+    atomic_symlink(final, link)
+    return link
 
 
 def install_catalog_assets(
@@ -1035,20 +1139,8 @@ def install_catalog_assets(
     engine_root = engine_root.expanduser().resolve()
     for profile in profiles:
         entry = by_profile[profile]
-        filename = entry["filename"]
-        url = asset_urls.get(filename)
-        if not url:
-            raise ValidationError(f"rolling release is missing catalog asset: {filename}")
         with tempfile.TemporaryDirectory(prefix="nvcr-engine-install-") as temporary:
-            temporary_root = Path(temporary)
-            archive = temporary_root / filename
-            print(f"Downloading {filename}")
-            download_file(url, archive)
-            if archive.stat().st_size != entry["size_bytes"]:
-                raise ValidationError(f"downloaded size mismatch: {filename}")
-            if sha256(archive) != entry["sha256"]:
-                raise ValidationError(f"downloaded SHA-256 mismatch: {filename}")
-            bundle_root = extract_engine_archive(archive, temporary_root / "extract")
+            bundle_root = download_bundle(entry, asset_urls, Path(temporary))
             manifest = load_json(bundle_root / "engine_manifest.json")
             catalog_manifest_fields = (
                 "device_name",
@@ -1071,7 +1163,7 @@ def install_catalog_assets(
                 or manifest.get("cuda_runtime_version") != entry["cuda_runtime_version"]
                 or manifest_compatibility != entry.get("hardware_compatibility", "exact")
             ):
-                raise ValidationError(f"catalog and bundle identity differ: {filename}")
+                raise ValidationError(f"catalog and bundle identity differ: {entry['filename']}")
             final = (
                 engine_root
                 / "bundles"
@@ -1080,16 +1172,7 @@ def install_catalog_assets(
                 / profile
                 / entry["sha256"]
             )
-            if final.exists():
-                try:
-                    validate_engine_bundle(final)
-                except ValidationError as error:
-                    print(f"Replacing the damaged bundle {final}: {error}")
-                    shutil.rmtree(final)
-            if not final.exists():
-                final.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(bundle_root), str(final))
-            validate_engine_bundle(final)
+            store_bundle(bundle_root, final)
         canonical_link = engine_root / "profiles" / backend / profile
         atomic_symlink(final, canonical_link)
         if backend == "dcvcrt":
@@ -1112,6 +1195,14 @@ def install_command(arguments: list[str]) -> int:
         description="Install the best compatible engines from the rolling NVCR asset catalog.",
     )
     parser.add_argument(
+        "--provider",
+        choices=("tensorrt", "cuda"),
+        default=DEFAULT_PROVIDER,
+        help="tensorrt: engines for this GPU, one per resolution profile; cuda: one set of model "
+             "files for nvcr.fx.v1 that serves every resolution and needs only the NVIDIA driver "
+             "(default: %(default)s)",
+    )
+    parser.add_argument(
         "--profile",
         action="append",
         nargs="+",
@@ -1131,7 +1222,16 @@ def install_command(arguments: list[str]) -> int:
         raise ValidationError(
             f"unsupported backend: {args.backend}; expected one of {', '.join(BACKEND_PROFILES)}"
         )
-    args.asset_release = args.asset_release or BACKEND_ASSET_RELEASES[args.backend]
+    cuda = args.provider == "cuda"
+    if cuda and args.backend not in CUDA_TABLES:
+        raise ValidationError(f"the cuda provider does not run {args.backend}, only {', '.join(CUDA_TABLES)}")
+    if cuda and args.profile:
+        raise ValidationError(
+            "the cuda provider's model files serve every resolution; install them without --profile"
+        )
+    args.asset_release = args.asset_release or (
+        CUDA_ASSET_RELEASE if cuda else BACKEND_ASSET_RELEASES[args.backend]
+    )
     if (
         args.repo.count("/") != 1
         or args.repo.startswith("/")
@@ -1141,6 +1241,16 @@ def install_command(arguments: list[str]) -> int:
         raise ValidationError(f"invalid GitHub repository: {args.repo}")
     if not SAFE_IDENTIFIER.fullmatch(args.asset_release):
         raise ValidationError(f"invalid engine asset release: {args.asset_release}")
+    if cuda:
+        try:
+            gpu = detect_device_identity(args.device_id, driver_only=True)
+        except DeviceDetectionError as error:
+            raise ValidationError(str(error)) from error
+        if gpu["compute_capability_major"] < 8:
+            raise ValidationError(
+                f"the cuda provider needs a GPU of the Ampere generation (SM 8.0) or newer, not {gpu_summary(gpu)}"
+            )
+        print(f"Detected {gpu_summary(gpu)}")
     api_url = f"https://api.github.com/repos/{args.repo}/releases/tags/{args.asset_release}"
     release = github_request_json(api_url)
     release_assets = release.get("assets")
@@ -1160,6 +1270,12 @@ def install_command(arguments: list[str]) -> int:
         catalog_path = Path(temporary) / CATALOG_FILENAME
         download_file(catalog_url, catalog_path)
         catalog = load_json(catalog_path)
+    if cuda:
+        installed_at = install_cuda_bundle(
+            validate_cuda_catalog(catalog), asset_urls, backend=args.backend, engine_root=args.engine_root
+        )
+        print(f"Installed {args.backend} for every resolution: {installed_at}")
+        return 0
     entries = validate_catalog(catalog, skip_unknown=True)
     try:
         identity = detect_device_identity(args.device_id)
@@ -1321,19 +1437,11 @@ def main() -> int:
         args = parser.parse_args(sys.argv[2:])
         root = args.bundle.resolve()
         if command == "validate":
-            if (root / "engine_manifest.json").is_file():
-                manifest = validate_engine_bundle(root)
+            if (root / "engine_manifest.json").is_file() or is_cuda_bundle(root):
+                manifest = validate_bundle(root)
                 result = {
                     "valid": True,
-                    "kind": "engine",
-                    "schema": manifest["schema"],
-                    "model_profile_id": manifest["model_profile_id"],
-                }
-            elif (root / CUDA_MANIFEST).is_file():
-                manifest = validate_cuda_bundle(root)
-                result = {
-                    "valid": True,
-                    "kind": "cuda",
+                    "kind": "cuda" if is_cuda_bundle(root) else "engine",
                     "schema": manifest["schema"],
                     "model_profile_id": manifest["model_profile_id"],
                 }

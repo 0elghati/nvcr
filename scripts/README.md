@@ -11,9 +11,10 @@ The runtime does not depend on Python. These scripts prepare artifacts, package 
 | `install_from_source.sh` | Build and test a local source checkout |
 | `detect_platform.sh` | Inspect CUDA, TensorRT, GPU, and target properties |
 | `backends/cuda_bundle.py` | Make a codec's directory for the `cuda` provider ([format](../docs/spec/cuda-bundle.md)) |
+| `cuda_catalog.py` | Write the catalog of the `cuda` provider's model archives |
 | `package_release.sh` | Create an engine-free binary package |
 | `first_run_acceptance.py` | Install a package in a clean container, run the README quick start, and use it again offline |
-| `package_engine_bundle.sh` | Package one validated target-local engine bundle |
+| `package_engine_bundle.sh` | Package one validated target-local engine bundle, or a codec's directory for the `cuda` provider |
 | `release_engine_assets.sh` | Stage and publish rolling engine assets |
 | `ci/check_jetson_cross_toolchain.sh` | Validate the x86-hosted Jetson cross-build environment |
 | `generate_sample_yuv.py` | Generate deterministic planar YUV420P8 functional-validation input |

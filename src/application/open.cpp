@@ -104,7 +104,9 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
 #ifdef NVCR_HAS_DCVC_UF
     // Opt-in codec modules own their artifact, provider, and model identities.
     if (codec_id == dcvcuf::codec_descriptor().id) {
-        auto configuration = dcvcuf::runtime_configuration(options.engine_dir);
+        const bool programs = options.provider_id.empty() || options.provider_id == "cuda";
+        auto configuration = dcvcuf::runtime_configuration(
+            options.engine_dir, programs ? default_engine_root() : fs::path{});
         if (configuration && !options.provider_id.empty()) {
             provider::select(configuration.value(), options.provider_id);
         }
@@ -160,7 +162,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         return open_error(
             ErrorCode::dependency_unavailable,
             "no engine bundle for the cuda provider in " + engine_dir.string() + " (" +
-                std::string(provider::cuda_manifest) + "); scripts/backends/cuda_bundle.py makes one");
+                std::string(provider::cuda_manifest) + "); install it: nvcr-artifacts install --provider cuda");
     }
     if (provider_id == "tensorrt" && !provider::has_manifest(engine_dir, provider::tensorrt_manifest)) {
         return open_error(

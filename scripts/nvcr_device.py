@@ -190,7 +190,8 @@ def query_tensorrt_version() -> tuple[int, int, int] | None:
     return encoded // 10000, (encoded // 100) % 100, encoded % 100
 
 
-def detect_device_identity(device_id: int = 0) -> dict[str, Any]:
+def detect_device_identity(device_id: int = 0, *, driver_only: bool = False) -> dict[str, Any]:
+    """The GPU, and the CUDA and TensorRT versions unless only the driver has to be installed."""
     if platform.system() != "Linux":
         raise DeviceDetectionError(f"unsupported host operating system: {platform.system()}")
     if device_id < 0:
@@ -219,6 +220,19 @@ def detect_device_identity(device_id: int = 0) -> dict[str, Any]:
         )
         if key not in device
     ]
+    gpu = {
+        "operating_system": "linux",
+        "architecture": normalize_architecture(),
+        "device_id": device_id,
+        **device,
+    }
+    guide = "https://github.com/0elghati/nvcr/blob/main/docs/installation.md"
+    if driver_only:
+        if missing:
+            raise DeviceDetectionError(
+                f"could not detect GPU {', '.join(missing)}. NVCR needs an NVIDIA GPU and its driver: {guide}"
+            )
+        return gpu
     cuda_runtime = query_cuda_runtime_version()
     tensorrt = query_tensorrt_version()
     if missing or cuda_runtime is None or tensorrt is None:
@@ -231,13 +245,10 @@ def detect_device_identity(device_id: int = 0) -> dict[str, Any]:
             details.append("TensorRT version")
         raise DeviceDetectionError(
             "could not detect " + "; ".join(details) + ". NVCR needs an NVIDIA GPU and its driver, "
-            "CUDA, and TensorRT: https://github.com/0elghati/nvcr/blob/main/docs/installation.md"
+            "CUDA, and TensorRT, or its package for the driver alone (install.sh --provider cuda): " + guide
         )
     return {
-        "operating_system": "linux",
-        "architecture": normalize_architecture(),
-        "device_id": device_id,
-        **device,
+        **gpu,
         "cuda_runtime_version": cuda_runtime,
         "tensorrt_version_major": tensorrt[0],
         "tensorrt_version_minor": tensorrt[1],
@@ -245,12 +256,17 @@ def detect_device_identity(device_id: int = 0) -> dict[str, Any]:
     }
 
 
-def identity_summary(identity: dict[str, Any]) -> str:
+def gpu_summary(identity: dict[str, Any]) -> str:
     return (
         f"{identity['architecture']} {identity['device_name']} "
         f"SM {identity['compute_capability_major']}.{identity['compute_capability_minor']} "
-        f"({identity['multiprocessor_count']} multiprocessors), "
-        f"CUDA runtime {identity['cuda_runtime_version']}, TensorRT "
+        f"({identity['multiprocessor_count']} multiprocessors)"
+    )
+
+
+def identity_summary(identity: dict[str, Any]) -> str:
+    return (
+        f"{gpu_summary(identity)}, CUDA runtime {identity['cuda_runtime_version']}, TensorRT "
         f"{identity['tensorrt_version_major']}.{identity['tensorrt_version_minor']}."
         f"{identity['tensorrt_version_patch']}"
     )

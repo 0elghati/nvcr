@@ -17,10 +17,11 @@ void register_execution_provider();
 
 // Selects this codec, its provider, and its model identity for a directory of
 // TensorRT plans or programs, by its manifest, or for a converted weight bundle.
-// An empty path falls back to NVCR_DCVCUF_BUNDLE; another directory selects the
-// default bundle file inside it. Callers apply generic options (device, QP, GOP,
+// An empty path falls back to NVCR_DCVCUF_BUNDLE, then to the programs installed
+// under engine_root, if given; another directory selects the default bundle file
+// inside it. Callers apply generic options (device, QP, GOP,
 // logging) afterwards.
 [[nodiscard]] Result<RuntimeConfiguration> runtime_configuration(
-    std::filesystem::path bundle);
+    std::filesystem::path bundle, const std::filesystem::path& engine_root = {});
 
 }  // namespace nvcr::dcvcuf

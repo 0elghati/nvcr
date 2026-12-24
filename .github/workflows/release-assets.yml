@@ -13,6 +13,15 @@ permissions:
 jobs:
   build-self-hosted-x86_64:
     runs-on: [self-hosted, Linux, X64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64-nvidia
+            options: -DNVCR_ENABLE_TENSORRT=ON
+          # Runs with the NVIDIA driver alone.
+          - platform: linux-x86_64-cuda
+            options: -DNVCR_ENABLE_TENSORRT=OFF -DNVCR_ENABLE_CUDA=ON
     env:
       NVCR_TAG: ${{ inputs.tag }}
     steps:
@@ -33,7 +42,7 @@ jobs:
       - name: Configure self-hosted portable release build
         run: |
           set -euo pipefail
-          cmake -S . -B build-release-self-hosted -DCMAKE_BUILD_TYPE=Release -DNVCR_ENABLE_TENSORRT=ON -DNVCR_CUDA_ARCH_SET=portable -DNVCR_FETCH_DEPENDENCIES=ON -DNVCR_BUILD_TESTS=ON
+          cmake -S . -B build-release-self-hosted -DCMAKE_BUILD_TYPE=Release ${{ matrix.options }} -DNVCR_CUDA_ARCH_SET=portable -DNVCR_FETCH_DEPENDENCIES=ON -DNVCR_BUILD_TESTS=ON
 
       - name: Build and run portable tests
         run: |
@@ -41,20 +50,20 @@ jobs:
           cmake --build build-release-self-hosted --parallel
           ctest --test-dir build-release-self-hosted --output-on-failure -R 'nvcr_(artifact_profiles|engine_catalog|smoke_tests|parser_fuzz_boundaries|rans_conformance)'
 
-      - name: Install, package, and verify the generic x86_64 archive
+      - name: Install, package, and verify the x86_64 archive
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-linux-x86_64-nvidia.tar.gz"
+          archive="$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz"
           checksum="$archive.sha256"
           cmake --install build-release-self-hosted --prefix "$RUNNER_TEMP/nvcr-install"
-          ./scripts/package_release.sh --version "${NVCR_TAG#v}" --platform linux-x86_64-nvidia --install-prefix "$RUNNER_TEMP/nvcr-install" --output-dir "$RUNNER_TEMP/nvcr-dist"
+          ./scripts/package_release.sh --version "${NVCR_TAG#v}" --platform ${{ matrix.platform }} --install-prefix "$RUNNER_TEMP/nvcr-install" --output-dir "$RUNNER_TEMP/nvcr-dist"
           test -f "$archive"
           test -f "$checksum"
           (cd "$RUNNER_TEMP/nvcr-dist" && sha256sum -c "$(basename "$checksum")")
           archive_list="$RUNNER_TEMP/nvcr-archive-list.txt"
           tar -tzf "$archive" >"$archive_list"
-          grep -qx "nvcr-$NVCR_TAG-linux-x86_64-nvidia/PACKAGE-MANIFEST.sha256" "$archive_list"
-          if grep -Eq '(\.plan|\.engine|\.onnx|\.pth(\.tar)?)$|/(i|p)_(entropy|quant)\.bin$|/engine_manifest\.json$|/engine\.sha256$' "$archive_list"; then
+          grep -qx "nvcr-$NVCR_TAG-${{ matrix.platform }}/PACKAGE-MANIFEST.sha256" "$archive_list"
+          if grep -Eq '(\.plan|\.engine|\.onnx|\.pth(\.tar)?)$|/(i|p)_(entropy|quant)\.bin$|/engine_manifest\.json$|/engine\.sha256$|/cuda_manifest\.json$|\.(fp16|fxw)$' "$archive_list"; then
             echo "release archive contains forbidden model or engine assets" >&2
             exit 1
           fi
@@ -63,7 +72,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$NVCR_TAG" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-linux-x86_64-nvidia.tar.gz" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-linux-x86_64-nvidia.tar.gz.sha256" --clobber
+          gh release upload "$NVCR_TAG" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz.sha256" --clobber
 
   build-jetson-aarch64:
     runs-on: [self-hosted, Linux, ARM64, Jetson]

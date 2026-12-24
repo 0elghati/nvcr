@@ -17,8 +17,12 @@ NVCR publishes separate native Linux archives:
 
 ```text
 nvcr-vX.Y.Z-linux-x86_64-nvidia.tar.gz
+nvcr-vX.Y.Z-linux-x86_64-cuda.tar.gz
 nvcr-vX.Y.Z-linux-aarch64-jetson-l4t36.tar.gz
 ```
+
+`linux-x86_64-cuda` is built without TensorRT and runs with the NVIDIA driver alone. It has
+NVIDIA's static CUDA runtime library in it, and code for every GPU generation from Ampere on.
 
 These archives contain different ELF architectures and are not
 interchangeable. CUDA architecture coverage does not make an x86_64 executable
@@ -51,6 +55,10 @@ when a damaged or missing part is not refused with a clear message. The result
 file records the versions and identities used. `--section "Exact streams"` after
 `--section "Run NVCR on Linux"` runs that README section too. Run it from the
 release tag: it serves the installer of the checkout.
+
+For the `linux-x86_64-cuda` package it runs the README section for the driver alone, in a
+container with no CUDA and no TensorRT, and codes with both codecs at three sizes. Add
+`--model-release DIR` to test model archives before you publish them.
 
 ## Rate and quality
 
@@ -163,6 +171,29 @@ Catalog selection ranks candidates in this order:
 TensorRT matching remains exact. Jetson engines remain exact target-local
 artifacts. The installer validates archive hashes, manifests, required files,
 and bundle digests; it never builds a missing engine automatically.
+
+## Model files for the cuda provider
+
+These do not depend on the GPU, the picture size or the NVCR version, and have the release
+`engine-assets-cuda` with a [catalog of its own](spec/cuda-bundle.md#archive-and-catalog).
+Publish both codecs' archives together and the catalog last:
+
+```bash
+for codec in dcvcrt dcvcuf; do
+  scripts/package_engine_bundle.sh --engine-dir bundles/$codec --output-dir models
+done
+python3 scripts/cuda_catalog.py --output models/nvcr-engine-catalog.json models/nvcr-cuda-*.tar.gz
+python3 scripts/first_run_acceptance.py --model-release models \
+  --package dist/nvcr-vX.Y.Z-linux-x86_64-cuda.tar.gz
+
+gh release create engine-assets-cuda --latest=false --title "NVCR model files for the cuda provider" \
+  --notes "One archive per codec for nvcr.fx.v1, independent of NVCR versions." models/nvcr-cuda-*
+gh release upload engine-assets-cuda models/nvcr-engine-catalog.json
+```
+
+`--latest=false` matters: the quick start asks GitHub for the latest release. For an update,
+upload the new archives next to the old ones, and then the catalog with `--clobber`. Do not
+replace or delete an archive. `upload-engine-assets.yml` refuses these archives.
 
 ## Engine catalog admission gate
 

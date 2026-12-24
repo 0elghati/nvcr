@@ -50,6 +50,17 @@ class TraceTests(unittest.TestCase):
                 self.assertTrue(any(kind in found for found in self.violations(line)), self.violations(line))
 
 
+    def test_the_driver_may_compile_the_portable_kernels_only(self) -> None:
+        def opened(library: str) -> list[str]:
+            trace = f'openat(AT_FDCWD</home/user>, "/usr/lib/x86_64-linux-gnu/{library}", O_RDONLY) = 3</x>'
+            return check.trace_violations(trace, driver_compiles=True)
+        self.assertEqual(opened("libnvidia-ptxjitcompiler.so.1"), [])
+        self.assertEqual(self.violations('openat(AT_FDCWD</home/user>, "/usr/lib/libnvidia-ptxjitcompiler.so.1", '
+                                         'O_RDONLY) = 3</x>'),
+                         ["model export or engine build: openat /usr/lib/libnvidia-ptxjitcompiler.so.1"])
+        self.assertTrue(opened("libnvrtc.so.12"))
+
+
 class ReadmeTests(unittest.TestCase):
     README = (ROOT / "README.md").read_text(encoding="utf-8")
 
@@ -59,6 +70,13 @@ class ReadmeTests(unittest.TestCase):
             self.assertIn(command, script)
         self.assertNotIn("sudo", script)
         self.assertEqual(check.wanted_engines(script), [("engine-assets", "qcif")])
+
+    def test_the_driver_alone_is_enough_for_both_codecs(self) -> None:
+        script = check.quick_start(self.README, [check.CudaCheck.section])
+        for command in ("--provider cuda", "install --backend dcvcuf", "nvcr encode -i", "nvcr encode --codec dcvc-uf"):
+            self.assertIn(command, script)
+        self.assertNotIn("sudo", script)
+        self.assertNotIn("--profile", script)
 
     def test_later_sections_name_their_engines(self) -> None:
         self.assertEqual(check.wanted_engines(check.quick_start(self.README, ["Exact streams", "DCVC-UF"])),

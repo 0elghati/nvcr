@@ -44,6 +44,38 @@ NVCR reads the manifest and checks every digest before it uses the GPU. It refus
 another schema, model, numerics or shape profile, and any file that differs. `nvcr-artifacts
 validate` also checks that the set of files is complete.
 
+## Where NVCR finds it
+
+`nvcr-artifacts install --provider cuda` puts it in `profiles/<codec>/any` of the
+[engine collection](../cli.md#install-and-inspect-engines), with `dcvcrt` or `dcvcuf` for the
+codec. DCVC-RT uses it when there is no TensorRT engine for the picture size, DCVC-UF when
+neither `--engine-dir` nor `NVCR_DCVCUF_BUNDLE` names one. A directory made by hand works with
+`--engine-dir`.
+
+## Archive and catalog
+
+[`package_engine_bundle.sh`](../../scripts/package_engine_bundle.sh) packs a directory as
+`nvcr-cuda-<model>-<first 12 digits of the manifest's SHA-256>.tar.gz`. Another model gets
+another name, so a published archive never changes. The archives have a release of their own,
+`engine-assets-cuda`, whose `nvcr-engine-catalog.json` lists one per codec:
+
+```json
+{
+  "schema": "nvcr.cuda-catalog.v1",
+  "assets": [{
+    "backend": "dcvcrt",
+    "model_profile_id": "dcvcrt-cvpr2025",
+    "filename": "nvcr-cuda-dcvcrt-cvpr2025-e9462374f6ca.tar.gz",
+    "size_bytes": 260535826,
+    "sha256": "<SHA-256>"
+  }]
+}
+```
+
+They must not go into the catalogs of the other releases (`nvcr.engine-catalog.v1`): installers
+require a GPU, a CUDA and a TensorRT version in every entry there, and refuse the whole catalog
+if one is missing. Readers skip entries for a `backend` that they do not know.
+
 ## What the provider runs
 
 Only `nvcr.fx.v1`, which it selects by itself. It refuses native numerics and

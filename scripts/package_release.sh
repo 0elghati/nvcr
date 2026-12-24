@@ -47,7 +47,7 @@ if [[ "$version" == v* || "$version" =~ [^0-9A-Za-z.+-] ||
     exit 2
 fi
 case "$platform" in
-linux-x86_64-nvidia)
+linux-x86_64-nvidia|linux-x86_64-cuda)
     target_profile="rtx4070-ubuntu2404.json"
     expected_machine="Advanced Micro Devices X86-64"
     ;;
@@ -56,7 +56,7 @@ linux-aarch64-jetson-l4t36)
     expected_machine="AArch64"
     ;;
 *)
-    echo "unsupported release platform: $platform (expected linux-x86_64-nvidia or linux-aarch64-jetson-l4t36)" >&2
+    echo "unsupported release platform: $platform (expected linux-x86_64-nvidia, linux-x86_64-cuda or linux-aarch64-jetson-l4t36)" >&2
     exit 2
     ;;
 esac
@@ -122,11 +122,22 @@ if [[ "$elf_machine" != "$expected_machine" ]]; then
     echo "release install has machine '$elf_machine', expected '$expected_machine' for $platform" >&2
     exit 1
 fi
+if [[ "$platform" == linux-x86_64-cuda ]]; then
+    # This package promises to need nothing of NVIDIA's but the driver.
+    needed="$(readelf -d "$package_root/bin/nvcr" | grep NEEDED)"
+    if ! grep -q 'libcuda\.so' <<<"$needed" || grep -Eq 'libcudart|libnvinfer' <<<"$needed"; then
+        echo "release nvcr is not a build with the cuda provider alone; it needs:" >&2
+        echo "$needed" >&2
+        exit 1
+    fi
+fi
 forbidden="$(find "$package_root" -type f \( \
     -name '*.plan' -o -name '*.engine' -o -name '*.onnx' -o \
     -name '*.pth' -o -name '*.pth.tar' -o -name 'i_entropy.bin' -o \
     -name 'i_quant.bin' -o -name 'p_entropy.bin' -o -name 'p_quant.bin' -o \
-    -name 'engine_manifest.json' -o -name 'engine.sha256' \
+    -name 'engine_manifest.json' -o -name 'engine.sha256' -o \
+    -name 'cuda_manifest.json' -o -name '*.fp16' -o -name '*.fxw' -o \
+    -name '*.fxprog.json' -o -name 'tables.bin' \
     \) -print -quit)"
 if [[ -n "$forbidden" ]]; then
     echo "release package contains forbidden model/engine asset: $forbidden" >&2

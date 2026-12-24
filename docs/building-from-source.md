@@ -102,7 +102,7 @@ provider decodes on another without an error but reconstructs the wrong frames.
 ## CUDA build without TensorRT (experimental)
 
 The `cuda` provider runs DCVC-RT and DCVC-UF under `nvcr.fx.v1` on NVCR's own kernels.
-Building it needs the CUDA toolkit (12.x); running it needs only an NVIDIA driver and a GPU
+Building it needs the CUDA toolkit (12.x, for `portable` 12.8); running it needs only an NVIDIA driver and a GPU
 from Ampere (SM 8.0) on:
 
 ```bash
@@ -115,8 +115,9 @@ ctest --test-dir build-cuda --output-on-failure
 ```
 
 `portable` covers all GPUs; without it, the build is for the GPU in this machine. Each
-codec needs one directory of model files for all picture sizes and GPUs. The
-[format](spec/cuda-bundle.md) says how to make it; there are no published ones yet.
+codec needs one directory of model files for all picture sizes and GPUs. Install it with
+`nvcr-artifacts install --provider cuda`, or make it as the [format](spec/cuda-bundle.md)
+says and name it:
 
 ```bash
 build-cuda/cli/nvcr encode --engine-dir bundles/dcvcrt \

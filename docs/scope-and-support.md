@@ -8,7 +8,7 @@ for.
 |---|---|---|
 | Linux x86_64 with an NVIDIA GPU | Native package or Docker | The GPU, CUDA, TensorRT, and selected engine must match. |
 | Windows with Docker Desktop/WSL 2 | Linux Docker container | NVCR runs in the Linux container; this is not a native Windows build. |
-| Linux x86_64 with an NVIDIA GPU, without TensorRT | [Build from source](building-from-source.md#cuda-build-without-tensorrt-experimental) | Experimental. It needs only the driver and one directory of model files per codec, which you have to make yourself. |
+| Linux x86_64 with an NVIDIA GPU, without TensorRT | [Package for the driver alone](installation.md#package-without-cuda-and-tensorrt) | Experimental. It needs only the driver and one set of model files per codec, and codes exact streams only. |
 | Jetson Orin | Native AArch64 package | JetPack/L4T, CUDA, TensorRT, and the Jetson engine must match. |
 | CPU-only machine | Build and contract tests | This checks runtime behaviour; it does not run neural inference. |
 

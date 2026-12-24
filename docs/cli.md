@@ -65,6 +65,19 @@ Same-compute matching compares the numeric major and minor (for example,
 SM 8.9 matches only SM 8.9), and Jetson is exact-only. Every class still
 requires the TensorRT `major.minor.patch` recorded in the bundle.
 
+### Without TensorRT
+
+```bash
+nvcr-artifacts install --provider cuda
+nvcr-artifacts install --provider cuda --backend dcvcuf
+```
+
+This installs one [directory per codec](spec/cuda-bundle.md) for every picture size and every
+NVIDIA GPU from Ampere on, so there is no `--profile`. It needs the NVIDIA driver, not CUDA or
+TensorRT. In the `linux-x86_64-cuda` package `cuda` is the default.
+
+### Inspect and validate
+
 `inspect` reports the installed manifest without running a TensorRT plan.
 `validate` checks the bundle schema, file inventory, and digests:
 
@@ -90,7 +103,8 @@ The manifest in the directory selects the provider: `engine_manifest.json` means
 `tensorrt`, `cuda_manifest.json` means `cuda`. If it has both, NVCR takes TensorRT when the
 build has it, unless `--provider cuda` asks otherwise. A
 [directory for `cuda`](spec/cuda-bundle.md) serves every picture size; in a collection it
-is `profiles/dcvcrt/any`, used when there is no engine for the size or no TensorRT.
+is `profiles/dcvcrt/any`, used when there is no engine for the size or no TensorRT, or
+`profiles/dcvcuf/any`.
 
 Within a collection, installed profiles live under
 `profiles/dcvcrt/<profile>`. Dimensions map to `qcif`, `cif`, exact
@@ -130,10 +144,10 @@ provider with that profile. The engine must carry its programs; see
 [cross-target decode](cross-target-decode.md#using-it). The `cuda` provider always encodes this
 way and refuses `--numerics native`; decode reads the profile from the stream.
 
-`--codec dcvc-uf` selects the experimental DCVC-UF codec. Install its engine with
+`--codec dcvc-uf` selects the experimental DCVC-UF codec. NVCR finds its directory for the
+`cuda` provider by itself. A TensorRT engine is not selected by picture size: install it with
 `nvcr-artifacts install --backend dcvcuf --profile 1080p` and name it for encode and
-decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`; it is not selected by picture
-size.
+decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`.
 
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider
