@@ -3,7 +3,7 @@
 Builder optimization level 5 against 2 for the `720p` and `1080p` profiles, same
 models, on an RTX 4070 (driver 580.178.04, TensorRT 10.9.0, CUDA 12.8).
 
-- **Faster:** 9 to 25 % less time per frame.
+- **Faster:** 9 to 22 % less time per frame.
 - **Rate and quality:** no consistent change.
 - **`nvcr.fx.v1`:** files decode across both levels with identical pictures.
 - **Native files break:** engines at one level reject native files written at the
@@ -13,17 +13,21 @@ models, on an RTX 4070 (driver 580.178.04, TensorRT 10.9.0, CUDA 12.8).
 
 Codec interval in ms per frame, medians of 3 to 5 interleaved runs, GPU otherwise
 idle. NVCR `650c837d147e5f54f963740a6d628103e0b47736`, Release build. GOP 100: 100
-frames at QP 21. All-intra: 32 frames at QP 21.
+frames at QP 21. All-intra: 32 frames at QP 21. The GOP 100 encode figures were
+measured again after a fix to the benchmark clock: since 1.1.0 it had left the last
+wait for the GPU out of every frame, so predicted frames looked 35 to 40 % faster to
+encode than they are (they read 14.44, 12.28, 6.78 and 5.09 ms before).
 
 | Case | Encode, level 2 | Level 5 | | Decode, level 2 | Level 5 | |
 |---|---:|---:|---:|---:|---:|---:|
-| 1080p BasketballDrive, GOP 100 | 14.44 | 12.28 | -15 % | 19.78 | 17.63 | -11 % |
+| 1080p BasketballDrive, GOP 100 | 22.44 | 19.63 | -13 % | 19.78 | 17.63 | -11 % |
 | 1080p BasketballDrive, all-intra | 47.47 | 41.93 | -12 % | 37.38 | 32.88 | -12 % |
-| 720p FourPeople, GOP 100 | 6.78 | 5.09 | -25 % | 9.08 | 7.24 | -20 % |
+| 720p FourPeople, GOP 100 | 10.46 | 8.11 | -22 % | 9.08 | 7.24 | -20 % |
 | 720p Johnny, all-intra | 20.01 | 17.93 | -10 % | 15.71 | 14.23 | -9 % |
 
-Control: 720p engines rebuilt at level 2 from the same models take 6.77 and 9.09 ms
-in the third case, so the gain is the level and not the rebuild.
+Control: 720p engines rebuilt at level 2 from the same models match the current ones
+in the third case (6.77 against 6.78 ms with the old clock, 9.09 against 9.08 ms), so
+the gain is the level and not the rebuild.
 
 Building the 720p set takes 8.6 minutes instead of 3.1. Plan sizes are the same.
 

@@ -111,8 +111,7 @@ them for an existing bundle.
   +0.064%). Each random-access unit carries about 130 bytes of identity and
   NVAU v2 framing; P-frame units are unchanged in size.
 - Speed: exact stages are slower than TensorRT FP16. Diagnostic 1080p decode on
-  an RTX 4070 runs at 18.4 fps against 48.7 fps native (encode 30.1 against
-  64.5 fps). The exact path is
+  an RTX 4070 runs at 18.4 fps against 48.7 fps native. The exact path is
   memory-bound (float32 intermediates, two-pass activation quantization);
   8-bit weights and FP16 intermediate storage both cost rate and are not
   used.

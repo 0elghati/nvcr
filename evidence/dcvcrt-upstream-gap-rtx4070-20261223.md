@@ -55,7 +55,9 @@ Decoded pictures with compact framing are identical to 1.7.0's in all 20 cases.
 ## Speed
 
 Codec interval from `--measurement-json`, median of 5 interleaved processes, 10
-warm-up frames, idle GPU, ms per frame:
+warm-up frames, idle GPU, ms per frame. The GOP 100 encode figures were measured
+again on 2026-12-24 (3 runs): the first ones, 16.01, 14.44, 7.52 and 6.81 ms, came
+from a clock that stopped before the GPU had finished the frame.
 
 | Input | Build | Encode | Decode |
 |---|---|---:|---:|
@@ -63,16 +65,16 @@ warm-up frames, idle GPU, ms per frame:
 | | I-frame output on the GPU | 47.44 | 40.23 |
 | FourPeople 720p, all-intra, QP 32 | 1.7.0 | 26.33 | 23.72 |
 | | I-frame output on the GPU | 20.06 | 17.13 |
-| BasketballDrive 1080p, GOP 100, QP 21 | 1.7.0 | 16.01 | 21.28 |
-| | all fixes | 14.44 | 19.78 |
-| FourPeople 720p, GOP 100, QP 21 | 1.7.0 | 7.52 | 9.89 |
-| | all fixes | 6.81 | 9.10 |
+| BasketballDrive 1080p, GOP 100, QP 21 | 1.7.0 | 22.31 | 21.28 |
+| | all fixes | 22.26 | 19.78 |
+| FourPeople 720p, GOP 100, QP 21 | 1.7.0 | 10.34 | 9.89 |
+| | all fixes | 10.39 | 9.10 |
 
 The Python reference encodes the 1080p, GOP 100, QP 21 case in 19.3 ms per frame once
 its chroma upsampling runs on the GPU, and in 46 to 47 ms with upstream's CPU
-upsampling in the timed interval. The encoded streams are identical. NVCR 1.7.0's
-steady-state encode advantage there is therefore 1.2×, not the 2.1× that the
-retained 1.0.7 campaign gives.
+upsampling in the timed interval. The encoded streams are identical. NVCR 1.7.0 has
+no steady-state encode advantage there: it takes 16 % longer. The 2.1× of the retained
+1.0.7 campaign comes from the CPU upsampling.
 
 ## Compatibility
 
