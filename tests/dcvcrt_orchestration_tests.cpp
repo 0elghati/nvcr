@@ -73,6 +73,11 @@ int main() {
         return fail("reference state from another generation was accepted");
     }
 
+    if (!orchestration.needs_two_coders(1280, 720, true) || orchestration.needs_two_coders(1280, 720, false) ||
+        orchestration.needs_two_coders(1278, 720, true)) {
+        return fail("only large frames that may need many bytes get a second entropy coder");
+    }
+
     reference.reset();
     if (reference.matches(state(0, 0)) || reference.has_feature()) {
         return fail("reference reset retained codec state");

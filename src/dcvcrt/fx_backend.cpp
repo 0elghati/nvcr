@@ -930,7 +930,7 @@ private:
         if ((gop_size_ == 0U || following % gop_size_ != 0U) && !PredictedOrchestration::resets_feature(following)) {
             if (auto prepared = prepare(next, g, true); !prepared) return prepared.error();
         }
-        const bool two_coders = static_cast<std::uint64_t>(g.width) * static_cast<std::uint64_t>(g.height) >= 1280ULL * 720ULL;
+        const bool two_coders = predicted_.needs_two_coders(frame.width(), frame.height(), decision.value().use_frame_reference);
         auto begun = predicted_.begin_encode(two_coders);
         if (!begun) return begun.error();
         if (ahead) {
