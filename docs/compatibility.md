@@ -94,8 +94,7 @@ reference state are bit-identical to the encoder's. P pictures are drawn from
 that state in FP16 and are not part of the profile.
 
 Exact numerics currently cost speed: at 1080p on the RTX 4070, decode runs at
-18.4 fps against 48.7 fps native and encode at 30.1 against 64.5 fps (codec
-interval, diagnostic measurement).
+18.4 fps against 48.7 fps native (codec interval, diagnostic measurement).
 Under `nvcr.fx.v1` it runs at 29.4 fps decode and 24.5 fps encode, against
 47.6 and 45.5 fps native (codec interval, diagnostic). Native remains DCVC-RT's default.
 Evidence: [issue #216](../evidence/issue-216-cross-hardware-fix-20261104.md),

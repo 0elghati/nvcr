@@ -618,6 +618,13 @@ bool measurement_sync(const Options& options) {
 #endif
 }
 
+// The measurement contract counts the ending barrier: calls return while the device still works
+// on the frame.
+bool ending_sync(const Options& options, std::chrono::nanoseconds& codec_time) {
+    return nvcr::cli::detail::time_codec_operation(
+        [&] { return measurement_sync(options); }, codec_time);
+}
+
 // Time to the first output includes lazy model loading, so report the rest apart.
 void print_steady_rate(std::size_t frames, std::chrono::nanoseconds first,
                        std::chrono::nanoseconds total) {
@@ -780,7 +787,7 @@ int encode(const Options& options) {
             std::cerr << "nvcr: " << drained.error().describe() << '\n';
             return 1;
         }
-        if (!measurement_sync(options)) return 1;
+        if (!ending_sync(options, codec_time)) return 1;
         if (!first_output_time && access_unit_index > 0U) first_output_time = codec_time;
         if (options.verbose) {
             const double milliseconds =
@@ -802,7 +809,7 @@ int encode(const Options& options) {
         std::cerr << "nvcr: " << drained.error().describe() << '\n';
         return 1;
     }
-    if (!measurement_sync(options)) return 1;
+    if (!ending_sync(options, codec_time)) return 1;
     if (options.verbose) {
         const double milliseconds =
             std::chrono::duration<double, std::milli>(codec_time - previous_time).count();
@@ -993,7 +1000,7 @@ int decode(const Options& options) {
             std::cerr << "nvcr: " << drained.error().describe() << '\n';
             return 1;
         }
-        if (!measurement_sync(options)) return 1;
+        if (!ending_sync(options, codec_time)) return 1;
         if (!first_output_time && frame_index > 0U) first_output_time = codec_time;
         if (options.verbose) {
             const double milliseconds =
@@ -1019,7 +1026,7 @@ int decode(const Options& options) {
             std::cerr << "nvcr: " << drained.error().describe() << '\n';
             return 1;
         }
-        if (!measurement_sync(options)) return 1;
+        if (!ending_sync(options, codec_time)) return 1;
         if (options.verbose) {
             const double milliseconds =
                 std::chrono::duration<double, std::milli>(codec_time - previous_time).count();
