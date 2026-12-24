@@ -48,6 +48,12 @@ slightly different FP16 scales. Any scale near one of the 128 entropy-table
 boundaries then selects a neighbouring table and desynchronizes the rANS
 decoder (issue #216).
 
+This also applies to new engines for the same GPU. On an RTX 4070, `720p` and
+`1080p` engines built at optimization level 5 reject native files written with
+level 2 engines ([evidence](../evidence/dcvcrt-engine-level5-rtx4070-20261224.md)).
+Before installing them, copy the old bundle; `nvcr decode --engine-dir OLD_BUNDLE`
+still opens those files. `nvcr.fx.v1` files are not affected.
+
 Such a decode fails with `malformed_bitstream` ("DCVC-RT entropy decoding
 desynchronized") instead of reconstructing wrong frames. Each frame's rANS
 stream must end exactly at the encoder's initial state with every byte

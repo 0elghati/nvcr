@@ -197,8 +197,8 @@ Do not use either mode on Jetson.
 | `cif` | 64x64 to 352x288 | 512 MiB | 1 |
 | `360p` | fixed 640x360 | 1024 MiB | 4 |
 | `540p` | fixed 960x540 | 1024 MiB | 4 |
-| `720p` | 64x64 to 1280x720 | 1024 MiB | 2 |
-| `1080p` | 64x64 to 1920x1080 | 1024 MiB | 2 |
+| `720p` | 64x64 to 1280x720 | 1024 MiB | 5 |
+| `1080p` | 64x64 to 1920x1080 | 1024 MiB | 5 |
 
 Internal graph shapes may include codec padding. Manifests record visible
 dimensions, and the TensorRT plans record their actual optimization shapes.
