@@ -13,8 +13,8 @@ content, disappears with the bundles that depend on the GPU and picture size.
   Ampere on, so there is one per codec: 261 MB for DCVC-RT and 313 MB for DCVC-UF. Layers then
   only help updates: 123 MB instead of 261 when the FP16 pack changes. Two files on a release
   do the same.
-- **ORAS cannot continue a stopped layer.** After a break at 60 % it fetched everything
-  again. Downloads from GitHub Releases continue where they stopped.
+- **ORAS cannot continue a stopped layer.** After a break at 60 % it fetched 64 to 100 % again.
+  Downloads from GitHub Releases continue where they stopped.
 
 Not tested: a hosted registry. See [what is missing](#not-tested).
 
@@ -26,7 +26,7 @@ Not tested: a hosted registry. See [what is missing](#not-tested).
   [CNCF Distribution](https://github.com/distribution/distribution/releases/tag/v3.1.5) 3.1.5,
   both checked against their published SHA-256.
 - A proxy between client and registry counts bytes and limits downloads to 2 Gbit/s.
-- [`scripts/oci_prototype.py`](../scripts/oci_prototype.py) does everything; each codec ran twice.
+- [`scripts/oci_prototype.py`](../scripts/oci_prototype.py) does everything. Each codec ran at least twice.
 
 | Material | Files | As one `.tar.gz` |
 |---|---:|---:|
@@ -87,24 +87,30 @@ DCVC-RT 4.76 GB, of which 46 % is repeated; DCVC-UF 6.23 GB, 28 % repeated.
 
 Seconds at 2 Gbit/s, the faster of two runs:
 
-| | DCVC-RT, today's client | Single | Layered |
-|---|---:|---:|---:|
-| Bundle, empty cache | 3.7 | 3.4 | 2.8 |
-| Second picture size | 3.7 | 3.4 | 1.5 |
-| Model after a new FP16 pack | – | 1.5 | 0.6 |
-| Same bundle again | 3.7 | 0.5 | 0.3 |
-| Unpack and validate the bundle | 5.9 | 6.6 | 2.1 |
+| | DCVC-RT, today's client | Single | Layered | DCVC-UF, today's client | Single | Layered |
+|---|---:|---:|---:|---:|---:|---:|
+| Bundle, empty cache | 3.7 | 3.4 | 2.8 | 4.7 | 4.5 | 4.1 |
+| Second picture size | as above | 3.4 | 1.5 | as above | 4.4 | 2.8 |
+| Same bundle again | as above | 0.5 | 0.3 | as above | 0.7 | 0.5 |
+| Model after a new FP16 pack | – | 1.5 | 0.6 | – | – | – |
+| Unpack and validate the bundle | 5.9 | 6.6 | 2.1 | 8.5 | 5.5 | 3.9 |
 
-Layers unpack faster because four are unpacked at once.
+Today's client downloads the whole archive each time. Layers unpack faster because up to four are
+unpacked at once.
 
 The catalogue answers in 10 to 20 ms on localhost, 3 kB. Today's client asks GitHub's API for the
 release first: 0.3 s and 54 kB from this machine, at most 60 times an hour without an account.
 
 **Stopped at 60 % and repeated**
 
-RESUME
+| Received on the second try, MB | DCVC-RT | DCVC-UF |
+|---|---:|---:|
+| `curl -C -`, archive | 279 | 367 |
+| ORAS, single | 697 | 918 |
+| ORAS, layered | 696 | 605 |
+| ORAS, layered, one layer at a time | 443 | 848 |
 
-ORAS keeps only finished layers, and it fetches several at once, so none was finished. The real
+ORAS keeps only finished layers, so the second try depends on which ones were done. The real
 download from GitHub also continued: the 574 MB archive of `engine-assets-dcvcrt-fx` was stopped
 once on purpose, and a second time when the workstation's network dropped. Each time
 `curl -C -` fetched only the rest (HTTP 206), and the digest was right. It ran at about 14 MB/s,
@@ -116,11 +122,13 @@ ones, so a bundle takes up to three times its size until the first two are delet
 
 ## Integrity and repeatability
 
-- **One changed byte is refused** in a layer, in the manifest, in a layer of the exported folder,
-  and in a layer of the local cache. All four fail with a digest error.
-- **What arrives is what was packed:** after every pull the installed files equal the source by
-  SHA-256, and bundles pass `validate_engine_bundle`.
-- **Same inputs, same digests:** both runs of each codec gave identical digests for every layer,
+- **Changed content is refused.** ORAS stops with "mismatched digest" for one changed byte in a
+  layer of the registry, of the exported folder or of the local cache, and for a manifest changed
+  on its way to the client. A damaged manifest in the registry's own storage is not served at all
+  (error 500).
+- **What arrives is what was packed:** every pulled layer has its packed digest, unpacked files equal
+  the source by SHA-256, and the bundle passes `validate_engine_bundle`.
+- **Same inputs, same digests:** all runs of a codec gave identical digests for every layer,
   manifest and catalogue.
 - **But only with the same gzip.** Python's zlib compresses the same files to other bytes than
   GNU gzip at the same level, so a digest also pins the compressor. This holds for release
@@ -154,10 +162,10 @@ must keep their names. The new model directories can start with better ones.
 | Limits | 1000 files per release, 2 GiB per file | [10 GB per layer, 10 minutes per upload](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) |
 | Download without account | Yes | Yes, once the package is made public; it starts private |
 | Upload | The workflow's token | The workflow's token, or a classic personal access token |
-| Fixed content | Not on rolling releases. [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) lock files and tag, but allow no later additions. GitHub also reports each file's SHA-256 | By digest, always |
+| Fixed content | Not on rolling releases. [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) lock files and tag after publication, so every update needs a new release. GitHub also reports each file's SHA-256 | By digest, always |
 | Rollback | Upload the earlier catalogue | Move the tag to the earlier catalogue |
 | Revocation | Delete the file, at any time | [Not alone after 5000 downloads](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package); otherwise restorable for 30 days |
-| Attachments | Files next to each other | Not documented. [Users report](https://github.com/orgs/community/discussions/163029) no referrers API, so clients fall back to extra tags |
+| Attachments | Files next to each other | Not documented. [A user reports](https://github.com/orgs/community/discussions/163029) that its referrers API finds none; clients then use extra tags |
 | Client | `curl`, or Python alone | ORAS (6.6 MB), or our own client for tokens, manifests and layers |
 | Outage | GitHub down: no new installs, installed bundles work | Same host, same effect |
 

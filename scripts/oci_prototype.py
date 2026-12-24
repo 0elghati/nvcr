@@ -5,7 +5,8 @@ usage: oci_prototype.py --oras BIN --registry BIN --work NEW_DIR --model DIR [--
 
 ARCHIVE is an output of package_engine_bundle.sh, which is what the releases hold, for two picture sizes of one codec.
 DIR is that codec's model directory for all GPUs and sizes (scripts/backends/cuda_bundle.py); --old-model is an
-earlier version of it. A second run must print the same digests. Nothing leaves the machine, and nothing is written outside NEW_DIR.
+earlier version of it. A second run must print the same digests. Nothing leaves the machine, and nothing is
+written outside NEW_DIR.
 """
 from __future__ import annotations
 
@@ -182,6 +183,7 @@ class Link:
 
     def __init__(self, port: int, bytes_per_second: float):
         self.rate, self.port, self.up, self.down, self.free, self.lock = bytes_per_second, port, 0, 0, 0.0, threading.Lock()
+        self.swap: tuple[bytes, bytes] | None = None  # what a dishonest registry would change
         self.server = socket.create_server(("127.0.0.1", 0))
         self.address = f"localhost:{self.server.getsockname()[1]}"
         threading.Thread(target=self.accept, daemon=True).start()
@@ -200,6 +202,8 @@ class Link:
                     setattr(self, way, getattr(self, way) + len(data))
                     self.free = max(self.free, time.monotonic()) + (len(data) / self.rate if way == "down" else 0)
                     wait = self.free - time.monotonic()
+                if self.swap and way == "down":
+                    data = data.replace(*self.swap)
                 if way == "down" and wait > 0:
                     time.sleep(wait)
                 target.sendall(data)
@@ -259,20 +263,23 @@ class Bench:
             result[tag] = {"seconds": result[tag]["seconds"], "sent": result[tag]["sent"], "stored": du(self.storage) - before}
         return result
 
-    def refused(self, path: Path, action) -> str:
-        """The error of an action that must fail because one byte of path is wrong."""
-        original = path.read_bytes()
-        path.chmod(0o644)
-        path.unlink()  # the blob may be a hard link
-        path.write_bytes(original[:-9] + bytes([original[-9] ^ 1]) + original[-8:])
+    def refused(self, action, path: Path | None = None, swap: tuple[bytes, bytes] | None = None) -> str:
+        """The error of an action that must fail: one byte of path is wrong, or the registry's answers are changed."""
+        original = path.read_bytes() if path else b""
+        if path:
+            path.chmod(0o644)
+            path.unlink()  # the blob may be a hard link
+            path.write_bytes(original[:-9] + bytes([original[-9] ^ 1]) + original[-8:])
+        self.link.swap = swap
         try:
             action()
         except RuntimeError as error:
-            assert "digest" in str(error) or "content" in str(error), f"failed for another reason: {error}"
-            return str(error)[-160:]
+            return " ".join(str(error).replace(str(self.work), "").split())[-300:]
         finally:
-            path.write_bytes(original)
-        raise AssertionError(f"a changed {path} was accepted")
+            self.link.swap = None
+            if path:
+                path.write_bytes(original)
+        raise AssertionError(f"changed content was accepted: {path or swap}")
 
 
 def unpack(pulled: Path, target: Path) -> Path:
@@ -390,10 +397,12 @@ def measure(bench: Bench, archives: dict[str, Path], hashes: dict[str, dict[str,
     stored = lambda digest: bench.storage / "docker/registry/v2/blobs/sha256" / digest[:2] / digest / "data"
     empty = lambda: bench.pull(first, bench.work / f"cache-{time.monotonic_ns()}", bench.work / "refused")
     result["refused"] = {
-        "changed layer": bench.refused(stored(small), empty),
-        "changed manifest": bench.refused(stored(bench.digest(first)[7:]), empty),
-        "changed layer in the folder": bench.refused(folder / "blobs/sha256" / small, offline),
-        "changed layer in the cache": bench.refused(next((caches / "main").rglob(small)), lambda: bench.pull(first, caches / "main", bench.work / "refused")),
+        "layer in the registry": bench.refused(empty, stored(small)),
+        "manifest in the registry": bench.refused(empty, stored(bench.digest(first)[7:])),
+        "manifest on the way": bench.refused(empty, swap=(b"-ubuntu2404", b"-ubuntu2405")),
+        "layer in the folder": bench.refused(offline, folder / "blobs/sha256" / small),
+        "layer in the cache": bench.refused(lambda: bench.pull(first, caches / "main", bench.work / "refused"),
+                                            next((caches / "main").rglob(small))),
     }
     return result
 
