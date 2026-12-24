@@ -3,6 +3,7 @@
 
 #include "common/sha256.hpp"
 
+#include <nvcr/dcvcuf/backend.hpp>
 #include <nvcr/nvcr.hpp>
 
 #include <algorithm>
@@ -82,6 +83,10 @@ void check_selection(const fs::path& root) {
         expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1",
                codec.id + ": the provider can be asked for");
     }
+
+    const auto direct = nvcr::dcvcuf::runtime_configuration(root / "dcvc-uf");
+    expect(direct && direct.value().provider.id == "cuda" && direct.value().codec.numerics_profile == "nvcr.fx.v1",
+           "DCVC-UF's own configuration names the numerics too");
 
     ::unsetenv("NVCR_ENGINE_DIR");
     ::setenv("NVCR_ENGINE_ROOT", (root / "installed").c_str(), 1);

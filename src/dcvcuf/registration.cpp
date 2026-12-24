@@ -111,7 +111,7 @@ Result<RuntimeConfiguration> runtime_configuration(std::filesystem::path bundle)
     // provider reads it from the single artifact slot.
     configuration.artifacts.intra_engine_path = bundle;
     configuration.codec.id = codec_descriptor().id;
-    configuration.provider.id = provider.empty() ? kProviderId : provider;
+    provider::select(configuration, provider.empty() ? kProviderId : provider);
     configuration.artifacts.model_id = model_id;
     configuration.stream.bitstream_model_id = model_id;
     return configuration;

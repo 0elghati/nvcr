@@ -7,7 +7,6 @@
 #include "nvcr/dcvcuf/backend.hpp"
 #endif
 #include "nvcr/mlvc/codec.hpp"
-#include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
 
 #include <cstdlib>
@@ -82,12 +81,6 @@ std::string codec_of(const std::string& id) {
     return id;
 }
 
-// The cuda provider has one numerics profile, which users need not name.
-RuntimeConfiguration with_numerics(RuntimeConfiguration configuration) {
-    if (configuration.provider.id == "cuda") configuration.codec.numerics_profile = numerics::fx_v1;
-    return configuration;
-}
-
 }  // namespace
 
 void register_builtin_components() {
@@ -113,10 +106,9 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     if (codec_id == dcvcuf::codec_descriptor().id) {
         auto configuration = dcvcuf::runtime_configuration(options.engine_dir);
         if (configuration && !options.provider_id.empty()) {
-            configuration.value().provider.id = options.provider_id;
+            provider::select(configuration.value(), options.provider_id);
         }
-        if (!configuration) return configuration;
-        return with_numerics(std::move(configuration.value()));
+        return configuration;
     }
 #endif
 
@@ -163,7 +155,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     // Bundles for these two have a manifest; other providers report their own
     // missing stage artifacts.
     RuntimeConfiguration configuration;
-    configuration.provider.id = provider_id;
+    provider::select(configuration, provider_id);
     if (provider_id == "cuda" && !provider::has_manifest(engine_dir, provider::cuda_manifest)) {
         return open_error(
             ErrorCode::dependency_unavailable,
@@ -183,7 +175,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         // MLVC engine bundles name this model profile (scripts/backends/mlvc/build_tensorrt_bundle.py).
         configuration.artifacts.model_id = "mlvc";
     }
-    return with_numerics(std::move(configuration));
+    return configuration;
 }
 
 }  // namespace nvcr

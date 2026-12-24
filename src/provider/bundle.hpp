@@ -2,6 +2,8 @@
 
 // Which provider runs a directory of model files, by the manifest in it.
 
+#include "nvcr/configuration/configuration.hpp"
+#include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
 
 #include <filesystem>
@@ -27,6 +29,12 @@ inline constexpr std::string_view cuda_manifest = "cuda_manifest.json";        /
         return "tensorrt";
     }
     return programs ? "cuda" : "";
+}
+
+// The cuda provider has one numerics profile, which callers need not name; others start with the codec's default.
+inline void select(RuntimeConfiguration& configuration, const std::string& provider_id) {
+    configuration.provider.id = provider_id;
+    configuration.codec.numerics_profile = provider_id == "cuda" ? numerics::fx_v1 : std::string_view{};
 }
 
 }  // namespace nvcr::provider
