@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.1](https://github.com/0elghati/nvcr/compare/v1.9.0...v1.9.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **cli:** count the closing GPU wait in benchmark timings ([#313](https://github.com/0elghati/nvcr/issues/313)) ([f09321a](https://github.com/0elghati/nvcr/commit/f09321a28a65c8ec0a5ab1fb81582b8a674491cc))
+* **cuda:** reject FP16 packs whose steps name missing tensors ([#316](https://github.com/0elghati/nvcr/issues/316)) ([bd68662](https://github.com/0elghati/nvcr/commit/bd686623eeb37ff3eb881526c97ca78987748895))
+
+
+### Performance Improvements
+
+* **dcvcrt:** run the networks as FP16 GPU programs ([#315](https://github.com/0elghati/nvcr/issues/315)) ([d2f13df](https://github.com/0elghati/nvcr/commit/d2f13df6d644ede58c5fcfe22a6a9f87cac6514f))
+
 ## [1.9.0](https://github.com/0elghati/nvcr/compare/v1.8.0...v1.9.0) (2026-12-24)
 
 
