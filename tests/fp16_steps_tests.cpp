@@ -15,6 +15,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -272,11 +273,20 @@ void edges(int height, int width, bool interleaved) {
     };
     const auto luma = tensor("luma", 1, uint8), chroma = tensor("chroma", 2, uint8), fixed = tensor("fixed", 64, int32),
                steps = tensor("steps", 64, int32), means = tensor("means", 32, int32), indexes = tensor("indexes", 32, int32);
-    program.inputs = {luma, chroma, fixed, steps, means, indexes};
+    // Two pictures around 0, an exact picture, one step size per position or for all, and a choice for all channels.
+    const auto lumas = tensor("lumas", 2, uint8), chromas = tensor("chromas", 4, uint8), drawn = tensor("drawn", 3, int32),
+               even = tensor("even", 1, int32), single = tensor("single", 1, int32), means_64 = tensor("means_64", 64, int32),
+               indexes_64 = tensor("indexes_64", 64, int32);
+    program.inputs = {luma, chroma, fixed, steps, means, indexes, lumas, chromas, drawn, even, single, means_64, indexes_64};
     const auto frame = tensor("frame", 3, half), y = tensor("y", 64, half), wide = tensor("wide", 64, half),
                whole = tensor("whole", 64, int32), symbols = tensor("symbols", 32, int32), rows = tensor("rows", 32, int16),
                shown = tensor("shown", 1, uint8), colors = tensor("colors", 2, uint8);
-    program.outputs = {frame, y, wide, whole, symbols, rows, shown, colors};
+    const auto frames = tensor("frames", 6, half), shown_2 = tensor("shown_2", 2, uint8), colors_2 = tensor("colors_2", 4, uint8),
+               exact = tensor("exact", 1, uint8), nearest = tensor("nearest", 2, uint8), lower = tensor("lower", 2, uint8),
+               evenly = tensor("evenly", 32, int32), singly = tensor("singly", 32, int32), before = tensor("before", 64, int32),
+               after = tensor("after", 64, int32);
+    program.outputs = {frame, y, wide, whole, symbols, rows, shown, colors,
+                       frames, shown_2, colors_2, exact, nearest, lower, evenly, singly, before, after};
     const std::array<int, 4> groups{1, 0, 0, 1};
     const auto step = [&](Fp16Step::Op op, std::vector<std::size_t> inputs, std::size_t output, int factor, int first, int by) {
         Fp16Step next;
@@ -296,7 +306,28 @@ void edges(int height, int width, bool interleaved) {
     step(Fp16Step::Op::choose, {y, steps, means}, symbols, 1, 0, shift);
     step(Fp16Step::Op::rows, {symbols, indexes}, rows, 1, 0, 0);
     step(Fp16Step::Op::bytes, {frame}, shown, 1, 0, 0);
+    program.steps.back().nearest = true;
     step(Fp16Step::Op::bytes, {frame}, colors, 2, 1, 0);
+    constexpr int skipped = 5;
+    const std::array<std::array<int, 4>, 2> quarters{{{0, 1, 2, 3}, {3, 2, 1, 0}}};
+    step(Fp16Step::Op::picture, {lumas, chromas}, frames, 1, 0, 0);
+    program.steps.back().centered = true;
+    for (const auto& [in, out, factor, centered, near] : std::vector<std::tuple<std::size_t, std::size_t, int, bool, bool>>{
+             {frames, shown_2, 1, true, true}, {frames, colors_2, 2, true, true},
+             {drawn, exact, 1, true, true}, {drawn, nearest, 2, true, true}, {drawn, lower, 2, false, false}}) {
+        step(Fp16Step::Op::bytes, {in}, out, factor, factor - 1, in == drawn ? shift : 0);
+        program.steps.back().centered = centered;
+        program.steps.back().nearest = near;
+    }
+    step(Fp16Step::Op::choose, {y, even, means, indexes}, evenly, 1, 0, shift);
+    program.steps.back().skipped = skipped;
+    step(Fp16Step::Op::choose, {y, single, means}, singly, 1, 0, shift);
+    step(Fp16Step::Op::update, {y, steps, means_64, indexes_64}, before, 1, 0, shift);
+    program.steps.back().groups = quarters[0];
+    program.steps.back().skipped = skipped;
+    step(Fp16Step::Op::update, {y, steps, means_64, indexes_64, before}, after, 1, 0, shift);
+    program.steps.back().groups = quarters[1];
+    program.steps.back().skipped = skipped;
     pack.programs.push_back(program);
     pack.data.resize(64);
     cudaStream_t stream{};
@@ -308,6 +339,9 @@ void edges(int height, int width, bool interleaved) {
     const auto v_luma = integers(1, plane, 0, 255), v_chroma = integers(2, plane / 4, 0, 255);
     const auto v_fixed = integers(64, plane, -200 << shift, 200 << shift), v_steps = integers(64, plane, 1 << 10, 3 << shift);
     const auto v_means = integers(32, plane, -9 << shift, 9 << shift), v_indexes = integers(32, plane, 0, 127);
+    const auto v_lumas = integers(2, plane, 0, 255), v_chromas = integers(4, plane / 4, 0, 255);
+    const auto v_drawn = integers(3, plane, -(2 << shift) / 3, (4 << shift) / 3), v_even = integers(1, plane, 1 << 10, 3 << shift);
+    const auto v_means_64 = integers(64, plane, -9 << shift, 9 << shift), v_indexes_64 = integers(64, plane, 0, 9);
     const int tall = (height + 3) / 4 * 4, broad = (width + 3) / 4 * 4;
     const auto as_half = [](float value) { return __half2float(__float2half(value)); };
     auto e_frame = fill(3, height, width, [&](int c, int r, int k) {
@@ -318,6 +352,54 @@ void edges(int height, int width, bool interleaved) {
         return as_half(static_cast<float>(v_fixed[static_cast<std::size_t>(c * plane + r * width + k)]) * unit);
     });
     auto e_wide = fill(64, tall, broad, [&](int c, int r, int k) { return e_y.at(c, std::min(r, height - 1), std::min(k, width - 1)); });
+    const auto at = [&](const std::vector<int>& planes, int c, int n) { return planes[static_cast<std::size_t>(c * plane + n)]; };
+    auto e_frames = fill(6, height, width, [&](int c, int r, int k) {
+        const int color = c / 3 * 2 + c % 3 - 1;
+        const int value = c % 3 == 0 ? at(v_lumas, c / 3, r * width + k)
+                                     : v_chromas[static_cast<std::size_t>(color * plane / 4 + r / 2 * (width / 2) + k / 2)];
+        return as_half(static_cast<float>(value) / 255.0F - 0.5F);
+    });
+    const auto e_symbol = [&](int from, int n, int step_size, int mean) {
+        const float value = std::nearbyint(e_y.at(from, n / width, n % width) / std::max(static_cast<float>(step_size) * unit, 0.5F) -
+                                           static_cast<float>(mean) * unit);
+        return static_cast<int>(std::clamp(value, -128.0F, 127.0F));
+    };
+    std::vector<int> e_evenly, e_singly, e_exact, e_nearest, e_lower;
+    for (int c = 0; c < 32; ++c) {
+        for (int n = 0; n < plane; ++n) {
+            const int from = groups[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 32 + c;
+            e_evenly.push_back(at(v_indexes, c, n) == skipped ? 0 : e_symbol(from, n, at(v_even, 0, n), at(v_means, c, n)));
+            e_singly.push_back(e_symbol(from, n, 1 << shift, at(v_means, c, n)));
+        }
+    }
+    std::vector<std::vector<int>> e_updates;
+    for (const auto& quarter : quarters) {
+        std::vector<int> next;
+        for (int c = 0; c < 64; ++c) {
+            for (int n = 0; n < plane; ++n) {
+                const bool active = quarter[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] == c / 16;
+                next.push_back(!active ? (e_updates.empty() ? 0 : at(e_updates[0], c, n))
+                               : at(v_indexes_64, c, n) == skipped ? 0 : e_symbol(c, n, at(v_steps, c, n), at(v_means_64, c, n)));
+            }
+        }
+        e_updates.push_back(std::move(next));
+    }
+    // An exact picture from -1/2 to 1/2, or from 0 to 1, with values beyond both.
+    const auto drawn_at = [&](int c, int n, int low) { return std::clamp(at(v_drawn, c, n) + low, 0, 1 << shift); };
+    for (int n = 0; n < plane; ++n) e_exact.push_back((drawn_at(0, n, 1 << (shift - 1)) * 255 + (1 << (shift - 1))) >> shift);
+    for (int c = 1; c < 3; ++c) {
+        for (int r = 0; r < height; r += 2) {
+            for (int k = 0; k < width; k += 2) {
+                int around = 0, above = 0;
+                for (const int n : {r * width + k, r * width + k + 1, (r + 1) * width + k, (r + 1) * width + k + 1}) {
+                    around += drawn_at(c, n, 1 << (shift - 1));
+                    above += drawn_at(c, n, 0);
+                }
+                e_nearest.push_back((around * 255 + (2 << shift)) >> (shift + 2));
+                e_lower.push_back((above * 255) >> (shift + 2));
+            }
+        }
+    }
     std::vector<int> e_whole, e_symbols, e_rows, e_shown, e_colors;
     for (const float value : e_wide.values) e_whole.push_back(static_cast<int>(std::clamp(std::round(value), -128.0F, 127.0F)) * 8);
     for (int c = 0; c < 32; ++c) {
@@ -344,7 +426,12 @@ void edges(int height, int width, bool interleaved) {
     const std::vector<Fp16Tensor> inputs{
         {"luma", 1, full, put(v_luma, 1, std::uint8_t{}, false), false}, {"chroma", 2, small, put(v_chroma, 2, std::uint8_t{}, false), false},
         {"fixed", 64, full, put(v_fixed, 64, int{}, interleaved), interleaved}, {"steps", 64, full, put(v_steps, 64, int{}, interleaved), interleaved},
-        {"means", 32, full, put(v_means, 32, int{}, interleaved), interleaved}, {"indexes", 32, full, put(v_indexes, 32, int{}, interleaved), interleaved}};
+        {"means", 32, full, put(v_means, 32, int{}, interleaved), interleaved}, {"indexes", 32, full, put(v_indexes, 32, int{}, interleaved), interleaved},
+        {"lumas", 2, full, put(v_lumas, 2, std::uint8_t{}, false), false}, {"chromas", 4, small, put(v_chromas, 4, std::uint8_t{}, false), false},
+        {"drawn", 3, full, put(v_drawn, 3, int{}, interleaved), interleaved}, {"even", 1, full, put(v_even, 1, int{}, interleaved), interleaved},
+        {"single", 1, {1, 1}, put({1 << shift}, 1, int{}, interleaved), interleaved},
+        {"means_64", 64, full, put(v_means_64, 64, int{}, interleaved), interleaved},
+        {"indexes_64", 64, full, put(v_indexes_64, 64, int{}, interleaved), interleaved}};
     const auto room = [&](int channels, Extent extent, std::size_t bytes) {
         void* pointer = nullptr;
         require(cudaMalloc(&pointer, static_cast<std::size_t>(channels * extent.height * extent.width) * bytes) == cudaSuccess, "cudaMalloc");
@@ -353,7 +440,11 @@ void edges(int height, int width, bool interleaved) {
     const std::vector<Fp16Tensor> outputs{
         {"frame", 3, full, room(3, full, 2), false}, {"y", 64, full, room(64, full, 2), false}, {"wide", 64, big, room(64, big, 2), false},
         {"whole", 64, big, room(64, big, 4), interleaved}, {"symbols", 32, full, room(32, full, 4), interleaved},
-        {"rows", 32, full, room(32, full, 2), false}, {"shown", 1, full, room(1, full, 1), false}, {"colors", 2, small, room(2, small, 1), false}};
+        {"rows", 32, full, room(32, full, 2), false}, {"shown", 1, full, room(1, full, 1), false}, {"colors", 2, small, room(2, small, 1), false},
+        {"frames", 6, full, room(6, full, 2), false}, {"shown_2", 2, full, room(2, full, 1), false}, {"colors_2", 4, small, room(4, small, 1), false},
+        {"exact", 1, full, room(1, full, 1), false}, {"nearest", 2, small, room(2, small, 1), false}, {"lower", 2, small, room(2, small, 1), false},
+        {"evenly", 32, full, room(32, full, 4), interleaved}, {"singly", 32, full, room(32, full, 4), interleaved},
+        {"before", 64, full, room(64, full, 4), interleaved}, {"after", 64, full, room(64, full, 4), interleaved}};
     auto status = created.value()->run(created.value()->programs()[0], inputs, outputs);
     require(static_cast<bool>(status), (status ? "" : status.error().describe()) + size);
     require(cudaStreamSynchronize(stream) == cudaSuccess, "edges" + size);
@@ -365,6 +456,16 @@ void edges(int height, int width, bool interleaved) {
     same(outputs[5].data, e_rows, 32, std::int16_t{}, false, "rows");
     same(outputs[6].data, e_shown, 1, std::uint8_t{}, false, "bytes of the luma");
     same(outputs[7].data, e_colors, 2, std::uint8_t{}, false, "bytes of the chroma");
+    compare(outputs[8].data, plane, e_frames, 0.0F, "two pictures" + size);
+    same(outputs[9].data, v_lumas, 2, std::uint8_t{}, false, "bytes of two lumas");  // there and back
+    same(outputs[10].data, v_chromas, 4, std::uint8_t{}, false, "bytes of two chromas");
+    same(outputs[11].data, e_exact, 1, std::uint8_t{}, false, "exact bytes of the luma");
+    same(outputs[12].data, e_nearest, 2, std::uint8_t{}, false, "exact bytes of the chroma");
+    same(outputs[13].data, e_lower, 2, std::uint8_t{}, false, "exact bytes of the chroma, rounded down");
+    same(outputs[14].data, e_evenly, 32, int{}, interleaved, "choose with a step per position");
+    same(outputs[15].data, e_singly, 32, int{}, interleaved, "choose with one step");
+    same(outputs[16].data, e_updates[0], 64, int{}, interleaved, "update");
+    same(outputs[17].data, e_updates[1], 64, int{}, interleaved, "second update");
     for (const auto* list : {&inputs, &outputs}) {
         for (const auto& t : *list) cudaFree(t.data);
     }

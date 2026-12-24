@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 namespace nvcr::codec::fx {
 
@@ -84,6 +85,45 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
     if (!identity) return identity.error();
     result.identity = std::move(identity.value());
     return result;
+}
+
+namespace {
+
+api::TensorContract tensor(std::string name, api::TensorDataType type, std::int64_t channels, api::TensorAccess access,
+                           std::int64_t most) {
+    return {std::move(name), type, access, {{1, 1}, {channels, channels}, {1, most}, {1, most}}};
+}
+constexpr std::int64_t largest_side = 65535;
+
+}  // namespace
+
+api::TensorContract reads(std::string name, api::TensorDataType type, std::int64_t channels) {
+    return tensor(std::move(name), type, channels, api::TensorAccess::read, largest_side);
+}
+api::TensorContract writes(std::string name, api::TensorDataType type, std::int64_t channels) {
+    return tensor(std::move(name), type, channels, api::TensorAccess::write, largest_side);
+}
+api::TensorContract factors(std::string name, std::int64_t channels) {
+    return tensor(std::move(name), api::TensorDataType::float16, channels, api::TensorAccess::read, 1);
+}
+
+Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& configuration, std::string_view codec_id,
+                  std::span<const Fp16Stage> wanted, Stages& stages) {
+    for (const auto& [component, tensors] : wanted) {
+        api::ExecutableStageDescriptor descriptor;
+        descriptor.stage_id = component + ".plan";
+        descriptor.artifact.codec_id = std::string(codec_id);
+        descriptor.artifact.model_set_id = configuration.artifacts.model_id;
+        descriptor.artifact.component_id = component;
+        descriptor.artifact.provider_id = configuration.provider.id;
+        descriptor.artifact.precision = "fp16";
+        descriptor.artifact.path = configuration.artifacts.intra_engine_path.string();
+        descriptor.tensors = tensors;
+        auto loaded = session.load_stage(std::move(descriptor));
+        if (!loaded) return loaded.error();
+        stages[component] = std::move(loaded.value());
+    }
+    return {};
 }
 
 Result<void> Queue::finish_first() {

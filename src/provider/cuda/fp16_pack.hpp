@@ -1,6 +1,6 @@
 #pragma once
 
-// FP16 GPU programs (format nvcr.fp16-pack.v2, docs/spec/fp16-pack.md): one file with a codec's
+// FP16 GPU programs (format nvcr.fp16-pack.v3, docs/spec/fp16-pack.md): one file with a codec's
 // networks as lists of GPU steps, their half-precision weights, and the compiled kernels that run
 // them. Reading and checking a pack needs no GPU.
 
@@ -40,7 +40,7 @@ enum class Fp16Type : std::uint8_t { half, int32, uint8, int16 };
 struct Fp16Step final {
     // From `picture` on: conversions at the edges of a program, and the integers an encoder decides on.
     enum class Op : std::uint8_t {
-        conv, block, unfold, shuffle, unshuffle, scale, concat, picture, real, bytes, pad, round, choose, rows
+        conv, block, unfold, shuffle, unshuffle, scale, concat, picture, real, bytes, pad, round, choose, update, rows
     };
     Op op{Op::conv};
     // A conv reads one tensor or two as if concatenated. A scaled step and `scale` end with the factors.
@@ -52,9 +52,12 @@ struct Fp16Step final {
     int hidden{0};                  // block: channels between the two products of its second half ...
     int chunks{1};                  // ... each the sum of this many
     int factor{1};                  // shuffle, unshuffle, bytes; pad: what the size becomes a multiple of
-    int first{0};                   // bytes: the first channel
-    int shift{0};                   // real, round, choose: the integers count 2^-shift
-    std::array<int, 4> groups{};    // choose: the channel group for each parity of row and column
+    int first{0};                   // bytes: the first channel of each picture
+    bool centered{false};           // picture, bytes: the pictures lie in [-1/2, 1/2] instead of [0, 1]
+    bool nearest{false};            // bytes: rounded to the nearest number instead of down
+    int shift{0};                   // real, round, bytes, choose, update: the integers count 2^-shift
+    std::array<int, 4> groups{};    // choose, update: the channel group for each parity of row and column
+    int skipped{0};                 // choose, update: the index of values that are not coded
     int kernel{1};                  // unfold
     int stride{1};
     int padding{0};

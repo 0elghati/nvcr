@@ -407,6 +407,15 @@ struct Fp16Executor::Impl final {
             if (callers[id]->interleaved) return {data, program.channels[id], 1};
             return {data, 1, columns(plan.extents[id])};
         };
+        const auto choice = [&](const Fp16Step& step) -> ops::Choice {
+            const auto input = [&](std::size_t index) {
+                return index < step.inputs.size() ? integers(step.inputs[index]) : fx::Values{};
+            };
+            ops::Choice by{input(1), input(2), input(3), input(4), step.shift, step.groups, step.skipped};
+            if (program.channels[step.inputs[1]] == 1) by.steps.channel_step = 0;  // all channels have the same steps,
+            if (plan.extents[step.inputs[1]] == Extent{1, 1}) by.steps.position_step = 0;  // all positions
+            return by;
+        };
         const auto through_copy = [&](std::size_t id) {
             return callers[id] != nullptr && plan.owner[id] == id && plan.offsets[id] != in_caller_memory;
         };
@@ -453,13 +462,17 @@ struct Fp16Executor::Impl final {
             case Fp16Step::Op::picture:
                 status = check(ops::picture(static_cast<const std::uint8_t*>(callers[input]->data),
                                             static_cast<const std::uint8_t*>(callers[step.inputs[1]]->data),
-                                            view(step.output), stream), "picture");
+                                            step.centered, view(step.output), stream), "picture");
                 break;
             case Fp16Step::Op::real:
                 status = check(ops::real(integers(input), step.shift, view(step.output), stream), "real");
                 break;
             case Fp16Step::Op::bytes:
-                status = check(ops::bytes(view(input), step.first, step.factor, dense(step.output), stream), "bytes");
+                status = check(program.types[input] == Fp16Type::int32
+                                   ? ops::bytes(integers(input), program.channels[input], step.shift,
+                                                {step.first, step.factor, step.centered, step.nearest}, dense(step.output), stream)
+                                   : ops::bytes(view(input), {step.first, step.factor, step.centered, step.nearest},
+                                                dense(step.output), stream), "bytes");
                 break;
             case Fp16Step::Op::pad:
                 status = check(ops::pad(view(input), view(step.output), stream), "pad");
@@ -468,8 +481,11 @@ struct Fp16Executor::Impl final {
                 status = check(ops::round(view(input), step.shift, integers(step.output), stream), "round");
                 break;
             case Fp16Step::Op::choose:
-                status = check(ops::choose(view(input), integers(step.inputs[1]), integers(step.inputs[2]), step.shift,
-                                           step.groups, program.channels[step.output], integers(step.output), stream), "choose");
+                status = check(ops::choose(view(input), choice(step), program.channels[step.output], integers(step.output),
+                                           stream), "choose");
+                break;
+            case Fp16Step::Op::update:
+                status = check(ops::update(view(input), choice(step), integers(step.output), stream), "update");
                 break;
             case Fp16Step::Op::rows:
                 status = check(ops::rows(integers(input), integers(step.inputs[1]), dense(step.output), stream), "rows");

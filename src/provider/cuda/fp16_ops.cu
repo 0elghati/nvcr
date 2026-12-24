@@ -163,9 +163,13 @@ struct Picture {
     const std::uint8_t* luma;
     const std::uint8_t* chroma;
     int height, width;
+    float low;
     __device__ __half operator()(int c, int y, int x) const {
-        const int v = c == 0 ? luma[y * width + x] : chroma[((c - 1) * (height / 2) + y / 2) * (width / 2) + x / 2];
-        return __float2half(static_cast<float>(v) / 255.0F);
+        const int picture = c / 3;
+        const int plane = 2 * picture + c % 3 - 1;  // of the chroma
+        const int v = c % 3 == 0 ? luma[static_cast<long long>(picture) * height * width + y * width + x]
+                                 : chroma[(static_cast<long long>(plane) * (height / 2) + y / 2) * (width / 2) + x / 2];
+        return __float2half(static_cast<float>(v) / 255.0F + low);
     }
 };
 
@@ -209,15 +213,34 @@ __global__ void deinterleave(const fx::Values in, float unit, Lanes* out, int ch
 }
 
 // Sources of integers.
-struct Bytes {
+struct Shown {
     const __half* in;
-    int width, stride, first, factor;
+    int width, stride, first, each, factor;  // each: channels per picture
+    float low, bias;
+    __device__ float value(const __half* at) const { return fminf(fmaxf(__half2float(*at) - low, 0.0F), 1.0F); }
     __device__ std::uint8_t operator()(int c, int y, int x) const {
-        const __half* plane = in + static_cast<long long>(first + c) * stride;
-        if (factor == 1) return static_cast<std::uint8_t>(fminf(fmaxf(__half2float(plane[y * width + x]), 0.0F), 1.0F) * 255.0F + 0.5F);
+        const __half* plane = in + static_cast<long long>(c / each * 3 + first + c % each) * stride;
+        if (factor == 1) return static_cast<std::uint8_t>(value(plane + y * width + x) * 255.0F + bias);
         const __half* cell = plane + (y * width + x) * 2;
-        const float sum = __half2float(cell[0]) + __half2float(cell[1]) + __half2float(cell[width]) + __half2float(cell[width + 1]);
-        return static_cast<std::uint8_t>(fminf(fmaxf(sum * 0.25F * 255.0F, 0.0F), 255.0F));
+        const float sum = value(cell) + value(cell + 1) + value(cell + width) + value(cell + width + 1);
+        return static_cast<std::uint8_t>(sum * 0.25F * 255.0F + bias);
+    }
+};
+struct ShownExactly {
+    fx::Values in;
+    int width, each, shift;
+    Bytes how;
+    __device__ int value(int c, int n) const {
+        const int one = 1 << shift;
+        return min(max(read(in, c, n) + (how.centered ? one / 2 : 0), 0), one);
+    }
+    __device__ std::uint8_t operator()(int c, int y, int x) const {
+        const int from = c / each * 3 + how.first + c % each;
+        const int n = (y * width + x) * how.factor;
+        const int half = how.nearest ? 1 << (shift - 1) : 0;
+        if (how.factor == 1) return static_cast<std::uint8_t>((value(from, n) * 255 + half) >> shift);
+        const int sum = value(from, n) + value(from, n + 1) + value(from, n + width) + value(from, n + width + 1);
+        return static_cast<std::uint8_t>((sum * 255 + 4 * half) >> (shift + 2));
     }
 };
 struct Round {
@@ -228,19 +251,34 @@ struct Round {
         return static_cast<int>(fminf(fmaxf(v, -128.0F), 127.0F)) * (1 << shift);
     }
 };
-struct Choose {
+__device__ __forceinline__ int symbol(float value, int step, int mean, float unit) {
+    const float v = value / fmaxf(static_cast<float>(step) * unit, 0.5F) - static_cast<float>(mean) * unit;
+    return static_cast<int>(fminf(fmaxf(rintf(v), -128.0F), 127.0F));
+}
+struct Chosen {
     const __half* in;
-    fx::Values steps, means;
+    Choice by;
     int width, stride, channels;
-    int groups[4];
     float unit;
+    int groups[4];
     __device__ int operator()(int c, int y, int x) const {
         const int n = y * width + x;
         const int from = groups[2 * (y % 2) + x % 2] * channels + c;
-        const float step = fmaxf(static_cast<float>(read(steps, from, n)) * unit, 0.5F);
-        const float v = __half2float(in[static_cast<long long>(from) * stride + n]) / step -
-            static_cast<float>(read(means, c, n)) * unit;
-        return static_cast<int>(fminf(fmaxf(rintf(v), -128.0F), 127.0F));
+        if (by.indexes.data != nullptr && read(by.indexes, c, n) == by.skipped) return 0;
+        return symbol(__half2float(in[static_cast<long long>(from) * stride + n]), read(by.steps, from, n), read(by.means, c, n), unit);
+    }
+};
+struct Updated {
+    const __half* in;
+    Choice by;
+    int width, stride, channels;
+    float unit;
+    int groups[4];
+    __device__ int operator()(int c, int y, int x) const {
+        const int n = y * width + x;
+        if (groups[2 * (y % 2) + x % 2] != c / (channels / 4)) return by.before.data != nullptr ? read(by.before, c, n) : 0;
+        if (read(by.indexes, c, n) == by.skipped) return 0;
+        return symbol(__half2float(in[static_cast<long long>(c) * stride + n]), read(by.steps, c, n), read(by.means, c, n), unit);
     }
 };
 struct Rows {
@@ -323,8 +361,8 @@ cudaError_t depthwise(View in, const void* weights, const void* bias, View out, 
     return cudaGetLastError();
 }
 
-cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, View out, cudaStream_t stream) {
-    return run(Picture{luma, chroma, out.height, out.width}, out, stream);
+cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out, cudaStream_t stream) {
+    return run(Picture{luma, chroma, out.height, out.width, centered ? -0.5F : 0.0F}, out, stream);
 }
 
 cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream) {
@@ -337,8 +375,14 @@ cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream) {
     return cudaGetLastError();
 }
 
-cudaError_t bytes(View in, int first, int factor, View out, cudaStream_t stream) {
-    return write(Bytes{half(in), in.width, in.stride, first, factor},
+cudaError_t bytes(View in, const Bytes& how, View out, cudaStream_t stream) {
+    return write(Shown{half(in), in.width, in.stride, how.first, out.channels / (in.channels / 3), how.factor,
+                       how.centered ? -0.5F : 0.0F, how.nearest ? 0.5F : 0.0F},
+                 static_cast<std::uint8_t*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
+}
+
+cudaError_t bytes(fx::Values in, int channels, int shift, const Bytes& how, View out, cudaStream_t stream) {
+    return write(ShownExactly{in, out.width * how.factor, out.channels / (channels / 3), shift, how},
                  static_cast<std::uint8_t*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
 }
 
@@ -351,11 +395,18 @@ cudaError_t round(View in, int shift, fx::Values out, cudaStream_t stream) {
                  in.width, stream);
 }
 
-cudaError_t choose(View in, fx::Values steps, fx::Values means, int shift, const std::array<int, 4>& groups, int channels,
-                   fx::Values out, cudaStream_t stream) {
-    return write(Choose{half(in), steps, means, in.width, in.stride, channels, {groups[0], groups[1], groups[2], groups[3]},
-                        1.0F / static_cast<float>(1 << shift)},
+cudaError_t choose(View in, const Choice& by, int channels, fx::Values out, cudaStream_t stream) {
+    const auto& g = by.groups;
+    return write(Chosen{half(in), by, in.width, in.stride, channels, 1.0F / static_cast<float>(1 << by.shift),
+                        {g[0], g[1], g[2], g[3]}},
                  out.data, out.channel_step == 1, channels, in.height, in.width, stream);
+}
+
+cudaError_t update(View in, const Choice& by, fx::Values out, cudaStream_t stream) {
+    const auto& g = by.groups;
+    return write(Updated{half(in), by, in.width, in.stride, in.channels, 1.0F / static_cast<float>(1 << by.shift),
+                         {g[0], g[1], g[2], g[3]}},
+                 out.data, out.channel_step == 1, in.channels, in.height, in.width, stream);
 }
 
 cudaError_t rows(fx::Values symbols, fx::Values indexes, View out, cudaStream_t stream) {
