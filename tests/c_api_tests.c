@@ -161,6 +161,7 @@ static void arguments(void) {
     nvcr_context* context = (nvcr_context*)store;
     nvcr_picture picture;
     char error[24];
+    char message[256];
 
     expect(nvcr_version()[0] != '\0', "the version is known");
     expect(strcmp(nvcr_status_string(NVCR_ERROR_INVALID_DATA), "invalid data") == 0, "a status has a name");
@@ -178,6 +179,15 @@ static void arguments(void) {
     memset(error, 'x', sizeof error);
     expect(nvcr_open(&options, &context, error, sizeof error) == NVCR_ERROR_NOT_FOUND, "an unknown codec is not found");
     expect(error[0] != '\0' && strlen(error) == sizeof error - 1, "a long message is cut to the buffer");
+    nvcr_options_init(&options);
+    options.engine_dir = "no-such-bundle";
+    options.codec = "dcvcrt"; /* the model ID in a DCVC-RT stream */
+    expect(nvcr_open(&options, &context, message, sizeof message) < 0 && strstr(message, "engine bundle") != NULL,
+           "a stream's model ID selects its codec");
+    options.codec = "any_mlvc_bundle-320x192";
+    expect(nvcr_open(&options, &context, message, sizeof message) < 0 &&
+               strstr(message, "any_mlvc_bundle") == NULL,
+           "also when it names an MLVC bundle and canvas");
     nvcr_options_init(&options);
     options.width = 4096;
     options.height = 2160;
@@ -250,6 +260,7 @@ static int round_trip(char** argv, const char* numerics) {
                 if (nvcr_probe(packet.data, packet.size, &info) != NVCR_OK || info.width != width ||
                     info.height != height) return 1;
                 nvcr_options_init(&options);
+                options.codec = info.model_id;
                 options.engine_dir = argv[1];
                 options.numerics = info.numerics;
                 if (nvcr_open(&options, &decoder, error, sizeof error) != NVCR_OK) {

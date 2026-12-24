@@ -41,7 +41,7 @@ typedef enum nvcr_status {
 /* Set with nvcr_options_init, then change what you need. */
 typedef struct nvcr_options {
     size_t struct_size;       /* set by nvcr_options_init */
-    const char* codec;        /* NULL: "dcvc-rt" */
+    const char* codec;        /* NULL: "dcvc-rt"; a decoder passes model_id from nvcr_probe */
     const char* provider;     /* NULL: the codec's default */
     const char* engine_dir;   /* NULL: NVCR_ENGINE_DIR, then the installed bundle for the size */
     const char* numerics;     /* NULL: native; a decoder takes it from nvcr_probe */
@@ -106,7 +106,11 @@ nvcr_status nvcr_reset_encoder(nvcr_context* context);
  */
 nvcr_status nvcr_probe(const uint8_t* data, size_t size, nvcr_stream_info* info);
 
-/* Decoding. The packet is one nvcr_packet, whole; it is copied. */
+/*
+ * Decoding. The packet is one nvcr_packet, whole; it is copied. Its pts comes
+ * back with its picture. A codec that puts several pictures in a packet stores
+ * the pts of each in the stream instead; give those in microseconds.
+ */
 nvcr_status nvcr_send_packet(nvcr_context* context, const uint8_t* data, size_t size, int64_t pts);
 /* picture->planes stay valid until the next nvcr_receive_picture or nvcr_close. */
 nvcr_status nvcr_receive_picture(nvcr_context* context, nvcr_picture* picture);

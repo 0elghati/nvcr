@@ -110,10 +110,12 @@ nvcr_close(encoder);
 - Pictures are 8-bit YUV 4:2:0 planes with a stride each; input is copied. Output
   pointers belong to the context and last until the next receive of the same kind.
 - Timestamps are opaque: whatever goes in with a picture comes out with it.
-- A decoder calls `nvcr_probe` on the first keyframe packet and passes the size and
-  numerics it returns to `nvcr_open`.
+- A decoder calls `nvcr_probe` on the first keyframe packet and passes what it
+  returns to `nvcr_open`: the size, the numerics, and `model_id` as the codec.
 - A packet is one access unit. Containers must keep packet boundaries and order,
   and start playback at a packet marked `keyframe`.
+- DCVC-UF holds pictures back and returns packets of up to eight, which store the
+  timestamps of their pictures. Give those in microseconds.
 - Failures return a negative status; `nvcr_last_error` has the message. C++
   exceptions do not cross the interface.
 

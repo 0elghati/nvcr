@@ -12,7 +12,7 @@ namespace nvcr {
 // What an application chooses to run a codec. Everything else in the runtime
 // configuration follows from the codec and the engine bundle.
 struct OpenOptions final {
-    std::string codec_id{"dcvc-rt"};
+    std::string codec_id{"dcvc-rt"};     // or the model ID of a stream to decode
     std::string provider_id;             // empty: the codec's default provider
     std::filesystem::path engine_dir;    // empty: NVCR_ENGINE_DIR, then the installed bundle
     std::string engine_profile;          // empty: chosen from the dimensions
