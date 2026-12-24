@@ -141,3 +141,25 @@ cc api_tests.c -o api_tests $(pkg-config --cflags --static --libs libavcodec) \
 python3 test_ffmpeg.py --ffmpeg-dir "$FFMPEG_PREFIX/bin" --nvcr NVCR \
   --engine-dir BUNDLE --input CLIP.yuv --size 176x144 --codec mlvc --provider tensorrt
 ```
+
+## Live over a network
+
+Matroska over TCP carries a live stream. The receiver listens first:
+
+```bash
+ffmpeg -c:v libnvcr -i "tcp://0.0.0.0:5000?listen=1" -fps_mode passthrough -f rawvideo out.yuv
+```
+
+```bash
+ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libnvcr -numerics nvcr.fx.v1 -b:v 1M -g 300 \
+  -fps_mode passthrough -f matroska -live 1 -cluster_time_limit 1 -flush_packets 1 tcp://RECEIVER:5000
+```
+
+- `-live 1 -cluster_time_limit 1 -flush_packets 1` make the Matroska writer send each packet when the next one comes.
+  Without them it collects packets, for up to five seconds. An application that calls `av_write_frame` with no packet
+  after each one sends it at once.
+- `-numerics nvcr.fx.v1` lets a receiver with another GPU decode the stream.
+- Don't use `-fflags nobuffer` on the receiver. FFmpeg then throws away the packets it looks at first, and with them the
+  keyframe, so nothing is shown until the next one.
+- A receiver that joins late waits for the next keyframe: up to `-g` pictures.
+- DCVC-RT is the codec for low delay. DCVC-UF sends groups of eight pictures.
