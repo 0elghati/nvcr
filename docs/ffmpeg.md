@@ -56,6 +56,8 @@ enables GPL parts such as libx264.
 |---|---|---|
 | `-nvcr_codec` | encoder | See the table above |
 | `-qp 0..63` | encoder | Quality; **higher is better**, unlike x264. Default 32 |
+| `-b:v RATE` | encoder | Bits per second to keep to instead of a QP, e.g. `2M`. An application can change `bit_rate` at any time |
+| `-force_key_frames` | encoder | Extra keyframes, as with other encoders. Each starts a new GOP |
 | `-g N` | encoder | Keyframe distance. Default 32; for MLVC, the bundle's own (1024 for MLVC-S). For DCVC-UF, N is 1 or a multiple of 8 and counts the pictures after the keyframe |
 | `-numerics nvcr.fx.v1` | encoder | Exact arithmetic, for decoding on a different GPU model. The decoder reads it from the stream. Not for MLVC |
 | `-engine_dir DIR` | both | Engine bundle |
@@ -65,8 +67,8 @@ For the decoder, options go before `-i`: `ffmpeg -c:v libnvcr -engine_dir DIR -i
 Choose a GPU with `CUDA_VISIBLE_DEVICES`.
 
 Limits: 8-bit YUV 4:2:0 (FFmpeg converts other formats), even dimensions, one size
-per stream. There is no rate control, so `-b:v` is ignored with a warning.
-Keyframes cannot be forced. The DCVC-UF encoder holds back up to eight pictures.
+per stream. The DCVC-UF encoder holds back up to eight pictures; a forced keyframe
+completes the packet that is open.
 
 ## How FFmpeg calls map to NVCR
 
@@ -77,6 +79,8 @@ nothing about FFmpeg or containers.
 |---|---|---|
 | Encoder init | `nvcr_open` | Codec, size, QP, GOP, and numerics are fixed here. A missing engine or unknown profile fails before any output |
 | Encode a frame | `nvcr_send_picture`, `nvcr_receive_packet` | One packet at once, or none while DCVC-UF fills a group |
+| A frame of type I | `nvcr_request_keyframe` | With DCVC-UF, the packet of the open group comes out first |
+| `bit_rate` set or changed | `nvcr_set_bit_rate` | From the next packet on |
 | Encoder drain | `nvcr_flush_encoder`, `nvcr_receive_packet` | DCVC-UF's unfinished group |
 | Encoder flush | `nvcr_reset_encoder` | The next frame is a keyframe |
 | Decoder init | none | Engines load with the first keyframe, so `ffprobe` needs no GPU |
