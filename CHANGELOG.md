@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.2](https://github.com/0elghati/nvcr/compare/v1.9.1...v1.9.2) (2026-12-24)
+
+
+### Performance Improvements
+
+* **fx:** run the exact stages on NVCR's own CUDA kernels ([#317](https://github.com/0elghati/nvcr/issues/317)) ([562528e](https://github.com/0elghati/nvcr/commit/562528e00106a23b5dd679b7e7bd3f492f9fc947))
+
 ## [1.9.1](https://github.com/0elghati/nvcr/compare/v1.9.0...v1.9.1) (2026-12-24)
 
 
