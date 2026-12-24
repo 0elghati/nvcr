@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.3](https://github.com/0elghati/nvcr/compare/v1.9.2...v1.9.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **dcvcuf:** hash files in a way Python 3.10 knows ([#323](https://github.com/0elghati/nvcr/issues/323)) ([08827ad](https://github.com/0elghati/nvcr/commit/08827ad3e093651ae56df975bf3b41a2680ceeeb))
+
+
+### Performance Improvements
+
+* **dcvcuf:** run exact DCVC-UF and keyframes without waiting for the CPU ([#321](https://github.com/0elghati/nvcr/issues/321)) ([cf7af91](https://github.com/0elghati/nvcr/commit/cf7af91e2556e4b3856e2b91c5baf0812a5e5c5f))
+* start sessions x3 to x8 times as fast ([#320](https://github.com/0elghati/nvcr/issues/320)) ([1b8ccec](https://github.com/0elghati/nvcr/commit/1b8ccecb6983d0c9ef45efe3aff74a56df301688))
+
 ## [1.9.2](https://github.com/0elghati/nvcr/compare/v1.9.1...v1.9.2) (2026-12-24)
 
 
