@@ -210,7 +210,7 @@ class FFmpegTests(unittest.TestCase):
 
     def test_unsupported_requests_are_explained(self) -> None:
         output = self.root / "refused.mkv"
-        missing = ("needs an engine directory" if ARGS.codec == "dcvc-uf" else
+        missing = ("needs an engine directory" if ARGS.codec == "dcvc-uf" else "cuda_manifest.json" if ARGS.provider == "cuda" else
                    "bundle_manifest.json" if ARGS.codec == "mlvc" and ARGS.provider != "tensorrt" else
                    "no installed TensorRT engine bundle")
         for arguments, message in (

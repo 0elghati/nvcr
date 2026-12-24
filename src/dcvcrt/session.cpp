@@ -221,6 +221,7 @@ public:
     void reset_encoder() noexcept {
         encoder_state_.reset();
         encoded_sequence_.reset();
+        encoded_frames_ = 0;
         backend_->reset_encoder();
         logger_->log(LogLevel::debug, "encoder sequence state reset");
     }
