@@ -247,6 +247,26 @@ endif()
 nvcr_set_project_warnings(nvcr_dcvcuf_rans_conformance_tests)
 add_test(NAME nvcr_dcvcuf_rans_conformance COMMAND nvcr_dcvcuf_rans_conformance_tests)
 
+# The adapter's packet layout, on a stand-in engine that needs no GPU.
+add_executable(nvcr_dcvcuf_adapter_tests dcvcuf_adapter_tests.cpp)
+target_include_directories(
+    nvcr_dcvcuf_adapter_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/dcvcuf" "${PROJECT_SOURCE_DIR}/src/dcvcuf/entropy")
+target_link_libraries(nvcr_dcvcuf_adapter_tests PRIVATE NVCR::nvcr)
+if(NOT (NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF))
+    target_sources(
+        nvcr_dcvcuf_adapter_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/dcvcuf/adapter.cpp"
+            "${PROJECT_SOURCE_DIR}/src/dcvcuf/fx_session.cpp"
+            "${PROJECT_SOURCE_DIR}/src/dcvcuf/numerics.cpp"
+            "${PROJECT_SOURCE_DIR}/src/dcvcuf/registration.cpp"
+            "${PROJECT_SOURCE_DIR}/src/dcvcuf/tables.cpp"
+            $<TARGET_OBJECTS:nvcr_dcvcuf_entropy>
+            $<TARGET_OBJECTS:nvcr_dcvcuf_rans>)
+endif()
+nvcr_set_project_warnings(nvcr_dcvcuf_adapter_tests)
+add_test(NAME nvcr_dcvcuf_adapter COMMAND nvcr_dcvcuf_adapter_tests)
+
 # C13 G1 (encoder-internal reconstruction equals decoder output) and the #194
 # partly-filled-group lifecycle checks. Needs a GPU, a DCVC-UF bundle and an
 # input sequence; scripts/backends/dcvcuf/run_reconstruction_identity.py runs
