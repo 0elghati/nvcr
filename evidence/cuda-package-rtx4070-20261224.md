@@ -2,7 +2,12 @@
 
 A clean Ubuntu 24.04 container with the NVIDIA driver, and no CUDA and no TensorRT, installs
 the `linux-x86_64-cuda` package and the model files of DCVC-RT and DCVC-UF, and encodes and
-decodes with both. Nothing is published yet: the container got local copies.
+decodes with both. The container got local copies of the files, which were not published yet.
+
+The model files were published later that day, unchanged, as
+[`engine-assets-cuda`](https://github.com/0elghati/nvcr/releases/tag/engine-assets-cuda). The same
+check passes with them, run from `main` at `7e2cfec` with the package below. The package itself is
+not in a release yet.
 
 ## Setup
 
