@@ -69,7 +69,7 @@ which the published ones do not have yet (574 MB for DCVC-RT at 1080p).
 | + 720p TensorRT bundle | 696 | 304 | 908 | 595 |
 | Total | 1914 | 1124 | 2139 | 1513 |
 
-Releases need as much as "single". Bytes sent when uploading equal the bytes stored.
+Releases need as much as "single". Uploads send what is stored plus a few kB.
 
 All six picture sizes for one GPU, counted by the digest of each file, before compression:
 DCVC-RT 4.76 GB, of which 46 % is repeated; DCVC-UF 6.23 GB, 28 % repeated.
