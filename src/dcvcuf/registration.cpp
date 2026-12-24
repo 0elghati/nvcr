@@ -15,7 +15,6 @@ namespace nvcr::dcvcuf {
 namespace {
 
 constexpr const char* kProviderId = "dcvcuf-upstream-cuda";
-constexpr const char* kModelId = "dcvcuf-cvpr2026-hts";
 constexpr const char* kBundleFile = "dcvcuf-cvpr2026-hts.pt";
 constexpr const char* kBundleEnvironment = "NVCR_DCVCUF_BUNDLE";
 
@@ -112,8 +111,8 @@ Result<RuntimeConfiguration> runtime_configuration(std::filesystem::path bundle)
     configuration.artifacts.intra_engine_path = bundle;
     configuration.codec.id = codec_descriptor().id;
     configuration.provider.id = tensorrt ? "tensorrt" : kProviderId;
-    configuration.artifacts.model_id = kModelId;
-    configuration.stream.bitstream_model_id = kModelId;
+    configuration.artifacts.model_id = model_id;
+    configuration.stream.bitstream_model_id = model_id;
     return configuration;
 }
 

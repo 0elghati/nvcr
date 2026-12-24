@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 namespace nvcr::mlvc {
 
@@ -23,6 +24,10 @@ namespace nvcr::mlvc {
 inline constexpr std::uint32_t use_model_iframe_period = std::numeric_limits<std::uint32_t>::max();
 
 [[nodiscard]] codec::CodecDescriptor codec_descriptor();
+
+// Whether an access unit's model ID is one of this codec's. They name the
+// bundle and the canvas, as in "dmc61sbr_mini_reglu-perceptual_v1-320x192".
+[[nodiscard]] bool owns_model_id(std::string_view model_id);
 
 // Registers the "mlvc" codec adapter. Idempotent.
 void register_codec();
