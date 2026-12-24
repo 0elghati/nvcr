@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,10 +41,11 @@ int main() {
         require(sha256_text(text) == digest, "digest of " + std::to_string(text.size()) + " bytes");
     }
     // Files are read in pieces, and each one continues where the last one ended in a block.
+    const auto name = "nvcr_sha256_test_" + std::to_string(std::random_device{}());  // tests may run side by side
     std::vector<std::filesystem::path> files;
     std::string all;
     for (const std::size_t size : {std::size_t{100}, std::size_t{0}, std::size_t{28}, (std::size_t{1} << 20U) + 7U}) {
-        files.push_back(std::filesystem::temp_directory_path() / ("nvcr_sha256_test_" + std::to_string(files.size())));
+        files.push_back(std::filesystem::temp_directory_path() / (name + "_" + std::to_string(files.size())));
         const auto part = many.substr(0, size) + std::string(size > many.size() ? size - many.size() : 0U, 'b');
         std::ofstream(files.back(), std::ios::binary) << part;
         all += part;
