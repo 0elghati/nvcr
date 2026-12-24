@@ -54,6 +54,11 @@ level 2 engines ([evidence](../evidence/dcvcrt-engine-level5-rtx4070-20261224.md
 Before installing them, copy the old bundle; `nvcr decode --engine-dir OLD_BUNDLE`
 still opens those files. `nvcr.fx.v1` files are not affected.
 
+The same goes for a bundle with [FP16 programs](dcvcrt-artifacts.md#add-the-fp16-programs)
+and one without. The programs themselves always round the same way on one GPU
+generation, however they are tuned or split, but an RTX 4070 and an RTX 5060 round
+them differently.
+
 Such a decode fails with `malformed_bitstream` ("DCVC-RT entropy decoding
 desynchronized") instead of reconstructing wrong frames. Each frame's rANS
 stream must end exactly at the encoder's initial state with every byte

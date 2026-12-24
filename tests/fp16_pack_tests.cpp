@@ -1,0 +1,101 @@
+// The FP16 pack loader and the planning that needs no GPU.
+
+#include "provider/cuda/fp16_pack.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nvcr::cuda;
+
+void require(bool condition, const std::string& what) {
+    if (condition) return;
+    std::cerr << "FAILED: " << what << '\n';
+    std::exit(1);
+}
+
+// input a [4] -> unshuffle 2 -> [16] * q -> conv with b [2] -> [8] = middle -> shuffle 2 -> [2] = out
+const std::string valid = R"({"format":"nvcr.fp16-pack.v1","data_bytes":512,
+"kernels":[{"entry":"conv","code":[0,4],"shared_bytes":64,"warps":4,"block_rows":128,"block_columns":128}],
+"programs":[{"name":"stage",
+"tensors":[{"name":"a","channels":4},{"name":"q","channels":16},{"name":"b","channels":2},{"name":"cells","channels":16},
+{"name":"scaled","channels":16},{"name":"middle","channels":8},{"name":"out","channels":2}],
+"inputs":[0,1,2],"outputs":[5,6],
+"steps":[{"op":"unshuffle","inputs":[0],"output":3,"factor":2},{"op":"scale","inputs":[3,1],"output":4},
+{"op":"conv","inputs":[4,2],"output":5,"scaled":0,"weights":[64,288],"bias":[384,16],"kernel":0},
+{"op":"shuffle","inputs":[5],"output":6,"factor":2,"clamped":1}]}]})";
+
+std::filesystem::path write_pack(const std::string& header, std::size_t data_bytes = 512, char first = 'N') {
+    const auto path = std::filesystem::temp_directory_path() / "nvcr_fp16_pack_test.fp16";
+    std::ofstream file(path, std::ios::binary);
+    const std::uint64_t size = header.size();
+    file << first << "VCRF16\n";
+    file.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    file << header << std::string((64U - (16U + header.size()) % 64U) % 64U, '\0') << std::string(data_bytes, '\0');
+    return path;
+}
+
+void rejects(const std::string& from, const std::string& to, const std::string& why) {
+    auto changed = valid;
+    const auto at = changed.find(from);
+    require(at != std::string::npos, "test case '" + why + "' changes nothing");
+    changed.replace(at, from.size(), to);
+    require(!Fp16Pack::load(write_pack(changed)), "accepted " + why);
+}
+
+}  // namespace
+
+int main() {
+    auto loaded = Fp16Pack::load(write_pack(valid));
+    require(static_cast<bool>(loaded), loaded ? "" : loaded.error().describe());
+    const auto& program = loaded.value().programs.at(0);
+    require(program.steps.size() == 4U && program.steps[2].inputs.size() == 2U, "steps are read");
+
+    require(!Fp16Pack::load("/nonexistent/pack.fp16"), "accepted a missing file");
+    require(!Fp16Pack::load(write_pack(valid, 512, 'X')), "accepted a file that is not a pack");
+    require(!Fp16Pack::load(write_pack(valid, 448)), "accepted a truncated file");
+    rejects("fp16-pack.v1", "fp16-pack.v2", "another format version");
+    rejects("[0,4]", "[0,4096]", "kernel code outside the file");
+    rejects("[64,288]", "[400,288]", "weights that run past the file");
+    rejects("[64,288]", "[72,288]", "misaligned weights");
+    rejects("[64,288]", "[64,256]", "too few weights");
+    rejects("\"kernel\":0", "\"kernel\":1", "an unknown kernel");
+    rejects("\"output\":3", "\"output\":9", "a tensor that does not exist");
+    rejects("\"inputs\":[3,1],\"output\":4", "\"inputs\":[5,1],\"output\":4", "a step that reads ahead");
+    rejects("\"output\":6", "\"output\":5", "two steps writing one tensor");
+    rejects("\"inputs\":[3,1]", "\"inputs\":[1,3]", "a scale that is not an input");
+    rejects("\"op\":\"scale\"", "\"op\":\"divide\"", "an unknown step");
+    rejects("\"factor\":2,\"clamped\"", "\"factor\":4,\"clamped\"", "a factor without a kernel");
+    rejects("\"name\":\"b\",\"channels\":2", "\"name\":\"b\",\"channels\":3", "a layer that does not match its inputs");
+    rejects("\"inputs\":[4,2]", "\"inputs\":[4,2,2]", "a convolution of three tensors");
+
+    // Running a part: from the start to `middle`, and from there on.
+    const auto id = [&](const char* name) { return program.find(name); };
+    require(id("nothing") == program.tensor_names.size(), "unknown names are reported");
+    const std::vector<std::size_t> given{id("a"), id("q"), id("b")}, half{id("middle")}, all{id("out")};
+    auto steps = needed_steps(program, given, half);
+    require(steps && steps.value() == std::vector<std::size_t>{0, 1, 2}, "the first part stops at the wanted tensor");
+    steps = needed_steps(program, half, all);
+    require(steps && steps.value() == std::vector<std::size_t>{3}, "the second part starts from the given tensor");
+    require(!needed_steps(program, std::vector<std::size_t>{id("a")}, half), "accepted a missing input");
+
+    steps = needed_steps(program, given, all);
+    auto sizes = [&](Extent a, Extent q, Extent b) {
+        const std::vector<GivenExtent> extents{{id("a"), a}, {id("q"), q}, {id("b"), b}};
+        return infer_extents(program, steps.value(), extents);
+    };
+    auto extents = sizes({6, 10}, {1, 1}, {3, 5});
+    require(extents && extents.value()[id("middle")] == Extent{3, 5} && extents.value()[id("out")] == Extent{6, 10},
+            "sizes follow the steps");
+    require(!sizes({6, 9}, {1, 1}, {3, 4}), "accepted a size the unshuffle cannot divide");
+    require(!sizes({6, 10}, {3, 5}, {3, 5}), "accepted factors with positions");
+    require(!sizes({6, 10}, {1, 1}, {3, 4}), "accepted two inputs of different sizes");
+    std::filesystem::remove(std::filesystem::temp_directory_path() / "nvcr_fp16_pack_test.fp16");
+    std::cout << "FP16 pack tests passed\n";
+}

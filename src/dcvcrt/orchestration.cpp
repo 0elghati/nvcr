@@ -491,7 +491,7 @@ Result<PredictedFrameDecision> PredictedOrchestration::select_frame(
     }
     return PredictedFrameDecision{
         qp,
-        !reference.has_feature() || (state.frame_index % 64U) == 1U,
+        !reference.has_feature() || resets_feature(state.frame_index),
     };
 }
 

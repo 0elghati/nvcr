@@ -25,6 +25,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <map>
 #include <iostream>
@@ -206,13 +207,20 @@ struct VideoQuantDeviceCache final {
 
 
 struct DeviceDpb final {
-    std::optional<DeviceTensor> frame;
+    std::optional<DeviceTensor> frame;  // absent after a predicted picture that nobody drew
     std::optional<DeviceTensor> feature;
+    std::uint32_t feature_qp{};
+    // The reference extractor's work on `feature`, done before the next picture is known: the
+    // temporal context is `features` scaled by that picture's QP, the context does not depend on it.
+    std::optional<DeviceTensor> features;
+    std::optional<DeviceTensor> context;
     ReferenceState semantics;
 
     void clear() noexcept {
         frame.reset();
         feature.reset();
+        features.reset();
+        context.reset();
         semantics.reset();
     }
 };
@@ -319,6 +327,28 @@ Result<DeviceTensor> take_device_tensor(
     return backend_error("TensorRT device output is missing " + std::string(name));
 }
 
+std::optional<DeviceTensor> take_if_present(
+    std::vector<DeviceTensor>& tensors, std::string_view name) {
+    for (auto& tensor : tensors) {
+        if (tensor.name == name) return std::move(tensor);
+    }
+    return std::nullopt;
+}
+
+// Whether the stage can stop at a tensor inside its network and carry on from there.
+bool runs_in_parts(const session_api::ExecutableStage& stage) {
+    return std::dynamic_pointer_cast<const tensorrt::TensorRTFp16Stage>(stage) != nullptr;
+}
+
+// Runs the part of such a stage from one of its tensors to another.
+Result<DeviceTensor> run_part(
+    TensorRTExecutionSession& engines, const session_api::ExecutableStage& stage,
+    std::span<const DeviceTensor* const> inputs, std::string_view wanted, EngineOutputStorage storage) {
+    auto outputs = run_device_stage(engines, stage, inputs, storage, std::array{wanted});
+    if (!outputs) return outputs.error();
+    return take_device_tensor(outputs.value(), wanted);
+}
+
 __half to_half(float value) { return __float2half_rn(value); }
 
 std::int32_t round_up(std::int32_t value, std::int32_t multiple) {
@@ -331,7 +361,8 @@ Result<Frame> ycbcr_device_to_yuv420p8(
     std::uint32_t height,
     Timestamp timestamp,
     PinnedHostBuffer<std::byte>& host_buffer,
-    cudaStream_t stream) {
+    cudaStream_t stream,
+    const std::function<Result<void>()>& meanwhile = {}) {
     if ((width & 1U) != 0U || (height & 1U) != 0U) {
         return Error(
             ErrorCode::invalid_argument,
@@ -364,7 +395,17 @@ Result<Frame> ycbcr_device_to_yuv420p8(
         host_buffer.data, output_device.value().data, byte_count,
         cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync decoded YUV420P8 frame");
     if (!copied) return copied.error();
-    auto synchronized = synchronize_stream(stream, "cudaStreamSynchronize decoded YUV420P8 frame");
+    // `meanwhile` queues work the GPU can do while this picture is copied out.
+    CudaEvent complete;
+    const auto created = cudaEventCreateWithFlags(&complete.data, cudaEventDisableTiming);
+    if (created != cudaSuccess) return cuda_error("cudaEventCreateWithFlags decoded frame", created);
+    auto recorded = record_cuda_event(complete.data, stream, "cudaEventRecord decoded frame");
+    if (!recorded) return recorded.error();
+    if (meanwhile) {
+        auto queued = meanwhile();
+        if (!queued) return queued.error();
+    }
+    auto synchronized = synchronize_event(complete.data, "cudaEventSynchronize decoded YUV420P8 frame");
     if (!synchronized) return synchronized.error();
     return Frame::copy_from(
         width, height, PixelFormat::yuv420p8,
@@ -935,8 +976,49 @@ Result<CodecDecodeResult> decode_intra(
     return CodecDecodeResult{std::move(frame.value()), {}};
 }
 
+struct Extraction final {
+    DeviceTensor temporal_context;
+    // One or both, depending on what the stage computed at once.
+    std::optional<DeviceTensor> features;
+    std::optional<DeviceTensor> context;
+};
+
+// Runs the reference extractor as far as the temporal context and `also`, or takes what was
+// prepared after the previous picture. A TensorRT plan always computes the whole context.
+Result<Extraction> extract_reference(
+    DeviceDpb& device_dpb, TensorRTExecutionSession& engines, const PredictedOrchestration& orchestration,
+    VideoQuantDeviceCache& quant_cache, std::uint32_t qp, bool use_frame_reference, std::string_view also) {
+    auto& q_feature = quant_cache.q_feature[qp];
+    if (!q_feature.has_value()) return backend_error("missing cached q_feature tensor");
+    std::optional<DeviceTensor> features;
+    std::optional<DeviceTensor> context;
+    if (!use_frame_reference) {
+        features = std::move(device_dpb.features);
+        context = std::move(device_dpb.context);
+    }
+    device_dpb.features.reset();
+    device_dpb.context.reset();
+    DeviceTensor* start = features ? &*features : nullptr;
+    if (start == nullptr) {
+        start = use_frame_reference ? &*device_dpb.frame : &*device_dpb.feature;
+        start->name = use_frame_reference ? "reference_frame" : "reference_feature";
+    }
+    std::vector<std::string_view> wanted{"temporal_context"};
+    if (!(also == "features" ? features : context)) wanted.push_back(also);
+    const auto stage = use_frame_reference ? PredictedStage::reference_frame : PredictedStage::reference_feature;
+    const std::array<DeviceTensor*, 2> inputs{start, &*q_feature};
+    auto outputs = run_device_stage(
+        engines, orchestration.stage(stage), inputs, EngineOutputStorage::scratch, wanted);
+    if (!outputs) return outputs.error();
+    auto temporal_context = take_device_tensor(outputs.value(), "temporal_context");
+    if (!temporal_context) return temporal_context.error();
+    if (!features) features = take_if_present(outputs.value(), "features");
+    if (!context) context = take_if_present(outputs.value(), "context");
+    return Extraction{std::move(temporal_context.value()), std::move(features), std::move(context)};
+}
+
 Result<CodecEncodeResult> encode_predicted(
-    const Frame& frame, std::uint32_t base_qp, const SequenceStateView& state,
+    const Frame& frame, std::uint32_t base_qp, const SequenceStateView& state, bool next_is_predicted,
     DeviceDpb& device_dpb,
     TensorRTExecutionSession& engines, PredictedOrchestration& orchestration,
     VideoQuantDeviceCache& quant_cache,
@@ -955,7 +1037,7 @@ Result<CodecEncodeResult> encode_predicted(
                      "native P-frame dimensions must be even and within 64x64 and 1920x1080",
                      std::string(subsystem));
     }
-    if (!device_dpb.frame) {
+    if (!device_dpb.frame && !device_dpb.feature) {
         return Error(ErrorCode::invalid_state, "encoder device DPB is unavailable",
                      std::string(subsystem));
     }
@@ -969,26 +1051,24 @@ Result<CodecEncodeResult> encode_predicted(
                      std::string(subsystem));
     }
 
-    const std::string reference_name = use_frame_reference ? "reference_frame" : "reference_feature";
-    auto* reference_device = use_frame_reference ? &*device_dpb.frame : &*device_dpb.feature;
-    reference_device->name = reference_name;
-    auto& q_feature_opt = quant_cache.q_feature[qp];
-    if (!q_feature_opt.has_value()) return backend_error("missing cached q_feature tensor");
-    auto* q_feature_device = &q_feature_opt.value();
-    std::array<DeviceTensor*, 2> reference_inputs{
-        reference_device, q_feature_device};
-    const auto reference_stage = use_frame_reference ?
-        PredictedStage::reference_frame : PredictedStage::reference_feature;
-    auto reference_outputs = run_device_stage(
-        engines, orchestration.stage(reference_stage), reference_inputs,
-        EngineOutputStorage::scratch);
-    if (!reference_outputs) return reference_outputs.error();
-    auto context_result = take_device_tensor(reference_outputs.value(), "context");
-    auto temporal_result = take_device_tensor(reference_outputs.value(), "temporal_context");
-    if (!context_result) return context_result.error();
-    if (!temporal_result) return temporal_result.error();
-    auto context = std::move(context_result.value());
-    auto temporal_context = std::move(temporal_result.value());
+    const auto& synthesis_stage = orchestration.stage(PredictedStage::synthesis);
+    if (use_frame_reference && !device_dpb.frame) {
+        // The previous picture was not drawn, because only this reset needs it.
+        auto& q_recon = quant_cache.q_recon[device_dpb.feature_qp];
+        if (!q_recon.has_value()) return backend_error("missing cached q_recon tensor");
+        device_dpb.feature->name = "feature";
+        auto drawn = run_part(
+            engines, synthesis_stage, std::array<const DeviceTensor*, 2>{&*device_dpb.feature, &*q_recon},
+            "frame_hat", EngineOutputStorage::owned);
+        if (!drawn) return drawn.error();
+        device_dpb.frame = std::move(drawn.value());
+    }
+    auto extraction = extract_reference(
+        device_dpb, engines, orchestration, quant_cache, qp, use_frame_reference, "context");
+    if (!extraction) return extraction.error();
+    if (!extraction.value().context) return backend_error("the reference extractor returned no context");
+    auto context = std::move(*extraction.value().context);
+    auto temporal_context = std::move(extraction.value().temporal_context);
 
     const auto padded_height = round_up(static_cast<std::int32_t>(frame.height()), 16);
     const auto padded_width = round_up(static_cast<std::int32_t>(frame.width()), 16);
@@ -1227,15 +1307,29 @@ Result<CodecEncodeResult> encode_predicted(
     auto* q_recon = &q_recon_opt.value();
     std::array<DeviceTensor*, 4> synthesis_inputs{
         &y_hat_device.value(), &context, q_decoder, q_recon};
+    // The next picture predicts from the feature, so the picture itself is drawn only for checking.
+    std::vector<std::string_view> synthesized{"feature"};
+    if (verify_reconstruction) synthesized.emplace_back("frame_hat");
     auto synthesis_outputs = run_device_stage(
-        engines, orchestration.stage(PredictedStage::synthesis), synthesis_inputs);
+        engines, synthesis_stage, synthesis_inputs, EngineOutputStorage::owned, synthesized);
     if (!synthesis_outputs) return synthesis_outputs.error();
-    auto frame_device_result = take_device_tensor(synthesis_outputs.value(), "frame_hat");
     auto feature_device_result = take_device_tensor(synthesis_outputs.value(), "feature");
-    if (!frame_device_result) return frame_device_result.error();
     if (!feature_device_result) return feature_device_result.error();
-    auto frame_device = std::move(frame_device_result.value());
     auto feature_device = std::move(feature_device_result.value());
+    auto frame_device = take_if_present(synthesis_outputs.value(), "frame_hat");
+    const auto& feature_stage = orchestration.stage(PredictedStage::reference_feature);
+    std::optional<DeviceTensor> next_features;
+    std::optional<DeviceTensor> next_context;
+    if (next_is_predicted && !PredictedOrchestration::resets_feature(state.frame_index + 1U) &&
+        runs_in_parts(feature_stage)) {
+        feature_device.name = "reference_feature";
+        auto prepared = run_device_stage(
+            engines, feature_stage, std::array<const DeviceTensor*, 1>{&feature_device},
+            EngineOutputStorage::owned, std::array<std::string_view, 2>{"features", "context"});
+        if (!prepared) return prepared.error();
+        next_features = take_if_present(prepared.value(), "features");
+        next_context = take_if_present(prepared.value(), "context");
+    }
     status = cudaEventSynchronize(entropy_ready.data);
     if (status != cudaSuccess) return cuda_error("cudaEventSynchronize entropy", status);
 
@@ -1262,13 +1356,17 @@ Result<CodecEncodeResult> encode_predicted(
     }
     Frame reconstructed_frame;
     if (verify_reconstruction) {
+        if (!frame_device) return backend_error("the synthesis stage returned no picture");
         auto reconstructed = ycbcr_device_to_yuv420p8(
-            frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
+            *frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
         if (!reconstructed) return reconstructed.error();
         reconstructed_frame = std::move(reconstructed.value());
     }
     device_dpb.frame = std::move(frame_device);
     device_dpb.feature = std::move(feature_device);
+    device_dpb.feature_qp = qp;
+    device_dpb.features = std::move(next_features);
+    device_dpb.context = std::move(next_context);
     device_dpb.semantics.commit(state, true);
     std::vector<std::byte> latent_state;
     return CodecEncodeResult{
@@ -1300,28 +1398,24 @@ Result<CodecDecodeResult> decode_predicted(
                      "P-frame feature storage is unavailable",
                      std::string(subsystem));
     }
-    auto* reference_device = info.use_frame_reference ? &*device_dpb.frame :
-                                                        &*device_dpb.feature;
-    const std::string reference_name = info.use_frame_reference ?
-        "reference_frame" : "reference_feature";
-    reference_device->name = reference_name;
-    auto& q_feature_opt = quant_cache.q_feature[info.qp];
-    if (!q_feature_opt.has_value()) return backend_error("missing cached q_feature tensor");
-    auto* q_feature_device = &q_feature_opt.value();
-    std::array<DeviceTensor*, 2> reference_inputs{
-        reference_device, q_feature_device};
-    const auto reference_stage = info.use_frame_reference ?
-        PredictedStage::reference_frame : PredictedStage::reference_feature;
-    auto reference_outputs = run_device_stage(
-        engines, orchestration.stage(reference_stage), reference_inputs,
-        EngineOutputStorage::scratch);
-    if (!reference_outputs) return reference_outputs.error();
-    auto context_result = take_device_tensor(reference_outputs.value(), "context");
-    auto temporal_result = take_device_tensor(reference_outputs.value(), "temporal_context");
-    if (!context_result) return context_result.error();
-    if (!temporal_result) return temporal_result.error();
-    auto context = std::move(context_result.value());
-    auto temporal_context = std::move(temporal_result.value());
+    auto extraction = extract_reference(
+        device_dpb, engines, orchestration, quant_cache, info.qp, info.use_frame_reference, "features");
+    if (!extraction) return extraction.error();
+    auto temporal_context = std::move(extraction.value().temporal_context);
+    auto context = std::move(extraction.value().context);
+    // Without a context yet, the GPU works on it in two parts while the CPU decodes the two symbol groups.
+    auto progress = std::move(extraction.value().features);
+    const auto continue_extraction = [&](std::string_view wanted) -> Result<void> {
+        if (context) return {};
+        if (!progress) return backend_error("the reference extractor returned no context");
+        auto next = run_part(
+            engines, orchestration.stage(info.use_frame_reference ? PredictedStage::reference_frame :
+                                                                    PredictedStage::reference_feature),
+            std::array<const DeviceTensor*, 1>{&*progress}, wanted, EngineOutputStorage::scratch);
+        if (!next) return next.error();
+        (wanted == "context" ? context : progress) = std::move(next.value());
+        return {};
+    };
 
     const auto padded_height = round_up(static_cast<std::int32_t>(info.height), 16);
     const auto padded_width = round_up(static_cast<std::int32_t>(info.width), 16);
@@ -1389,6 +1483,8 @@ Result<CodecDecodeResult> decode_predicted(
     auto recorded = record_cuda_event(
         decode_staging.indexes_ready[0].data, stream, "cudaEventRecord indexes0");
     if (!recorded) return recorded.error();
+    auto continued = continue_extraction("context_half");
+    if (!continued) return continued.error();
     auto synchronized = synchronize_event(
         decode_staging.indexes_ready[0].data, "cudaEventSynchronize indexes0");
     if (!synchronized) return synchronized.error();
@@ -1459,6 +1555,8 @@ Result<CodecDecodeResult> decode_predicted(
     recorded = record_cuda_event(
         decode_staging.indexes_ready[1].data, stream, "cudaEventRecord indexes1");
     if (!recorded) return recorded.error();
+    continued = continue_extraction("context");
+    if (!continued) return continued.error();
     synchronized = synchronize_event(
         decode_staging.indexes_ready[1].data, "cudaEventSynchronize indexes1");
     if (!synchronized) return synchronized.error();
@@ -1495,8 +1593,9 @@ Result<CodecDecodeResult> decode_predicted(
     if (!q_recon_opt.has_value()) return backend_error("missing cached q_recon tensor");
     auto* q_decoder = &q_decoder_opt.value();
     auto* q_recon = &q_recon_opt.value();
+    if (!context) return backend_error("the reference extractor returned no context");
     std::array<DeviceTensor*, 4> synthesis_inputs{
-        &y_hat_device.value(), &context, q_decoder, q_recon};
+        &y_hat_device.value(), &*context, q_decoder, q_recon};
     auto synthesis_outputs = run_device_stage(
         engines, orchestration.stage(PredictedStage::synthesis), synthesis_inputs);
     if (!synthesis_outputs) return synthesis_outputs.error();
@@ -1506,11 +1605,25 @@ Result<CodecDecodeResult> decode_predicted(
     if (!feature_device_result) return feature_device_result.error();
     auto frame_device = std::move(frame_device_result.value());
     auto feature_device = std::move(feature_device_result.value());
+    std::optional<DeviceTensor> next_features;
+    const auto prepare_next = [&]() -> Result<void> {
+        const auto& stage = orchestration.stage(PredictedStage::reference_feature);
+        if (!runs_in_parts(stage) || PredictedOrchestration::resets_feature(state.frame_index + 1U)) return {};
+        feature_device.name = "reference_feature";
+        auto features = run_part(
+            engines, stage, std::array<const DeviceTensor*, 1>{&feature_device}, "features",
+            EngineOutputStorage::owned);
+        if (!features) return features.error();
+        next_features = std::move(features.value());
+        return {};
+    };
     auto frame = ycbcr_device_to_yuv420p8(
-        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream);
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream, prepare_next);
     if (!frame) return frame.error();
     device_dpb.frame = std::move(frame_device);
     device_dpb.feature = std::move(feature_device);
+    device_dpb.feature_qp = info.qp;
+    device_dpb.features = std::move(next_features);
     device_dpb.semantics.commit(state, true);
     std::vector<std::byte> latent_state;
     return CodecDecodeResult{std::move(frame.value()), std::move(latent_state)};
@@ -1527,11 +1640,15 @@ constexpr std::array<std::string_view, 20> dcvcrt_bundle_files{
     "i_frame_manifest.json", "p_entropy.bin", "p_quant.bin", "p_frame_manifest.json",
 };
 
+// FP16 programs for some or all stages; where present they run instead of the plans.
+constexpr std::string_view dcvcrt_pack = "dcvcrt.fp16";
+
 Result<void> validate_dcvcrt_bundle(const TensorRTExecutionSession& session) {
     const auto& files = session.bundle_files();
     const auto fx_files = std::ranges::count_if(files, [](const auto& entry) {
         return entry.first.ends_with(".fx.plan") || entry.first.ends_with(".fx.plan.json") ||
-               entry.first == "p_encode.plan" || entry.first == "p_display.plan";
+               entry.first == "p_encode.plan" || entry.first == "p_display.plan" ||
+               entry.first == dcvcrt_pack;
     });
     if (files.size() - static_cast<std::size_t>(fx_files) != dcvcrt_bundle_files.size()) {
         return backend_error("engine.sha256 does not describe the exact runtime bundle");
@@ -1555,12 +1672,16 @@ Result<void> validate_dcvcrt_bundle(const TensorRTExecutionSession& session) {
     return {};
 }
 
-// Loads DCVC-RT's stages in bundle order with its warm-up shapes, then
-// finalizes the session.
-Result<void> load_dcvcrt_stages(TensorRTExecutionSession& session) {
-    auto valid = validate_dcvcrt_bundle(session);
-    if (!valid) return valid.error();
+// Loads DCVC-RT's plans in bundle order with its warm-up shapes, except those that `programs`
+// replace, then finalizes the session.
+Result<void> load_dcvcrt_stages(
+    TensorRTExecutionSession& session, std::span<const session_api::ExecutableStage> programs) {
     for (const auto& engine : engine_specs) {
+        if (std::ranges::any_of(programs, [&](const auto& stage) {
+                return stage->descriptor().stage_id == engine.filename;
+            })) {
+            continue;
+        }
         TensorRTStageSpec specification;
         specification.filename = std::string(engine.filename);
         specification.tensors.reserve(engine.tensors.size());
@@ -1647,8 +1768,16 @@ public:
                 if (!session_ready) return session_ready.error();
                 session_ = std::move(session);
             }
+            std::vector<session_api::ExecutableStage> programs;
             if (session_->loaded_stages().empty()) {
-                auto stages_loaded = load_dcvcrt_stages(*session_);
+                auto valid = validate_dcvcrt_bundle(*session_);
+                if (!valid) return valid.error();
+                if (session_->bundle_files().contains(std::string(dcvcrt_pack)) && session_->runs_fp16_packs()) {
+                    auto loaded = session_->load_fp16_pack(std::string(dcvcrt_pack));
+                    if (!loaded) return loaded.error();
+                    programs = std::move(loaded.value());
+                }
+                auto stages_loaded = load_dcvcrt_stages(*session_, programs);
                 if (!stages_loaded) return stages_loaded.error();
                 if (configuration.runtime.log_level <= LogLevel::info) {
                     std::clog << "[nvcr.dcvcrt] [info] TensorRT mode: "
@@ -1666,6 +1795,7 @@ public:
                     loaded_stages.push_back(std::move(loaded.value()));
                 }
             }
+            for (auto& stage : programs) loaded_stages.push_back(std::move(stage));
             for (auto& stage : session_->loaded_stages()) loaded_stages.push_back(std::move(stage));
 
             IntraOrchestration intra_orchestration;
@@ -1693,6 +1823,7 @@ public:
             intra_orchestration_ = std::move(intra_orchestration);
             predicted_orchestration_ = std::move(predicted_orchestration);
             intra_qp_ = configuration.codec.intra_qp;
+            gop_size_ = configuration.codec.gop_size;
             verify_encoder_reconstruction_ =
                 configuration.codec.verify_encoder_reconstruction;
             initialized_ = true;
@@ -1733,7 +1864,9 @@ public:
                     state_.image_indexes3, state_.decoded_frame, verify_encoder_reconstruction_,
                     stream) :
                 encode_predicted(
-                    frame, intra_qp_, state, encoder_dpb_, *session_,
+                    frame, intra_qp_, state,
+                    gop_size_ == 0U || (state.frame_index + 1U) % gop_size_ != 0U,
+                    encoder_dpb_, *session_,
                     predicted_orchestration_,
                     state_.video_quant_cache, state_.z_symbols,
                     state_.indexes0, state_.indexes1, state_.decoded_frame,
@@ -1827,6 +1960,7 @@ private:
     DeviceDpb encoder_dpb_;
     DeviceDpb decoder_dpb_;
     std::uint32_t intra_qp_{};
+    std::uint32_t gop_size_{};
     bool verify_encoder_reconstruction_{};
     bool initialized_{};
 };

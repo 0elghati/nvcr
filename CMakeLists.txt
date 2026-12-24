@@ -142,6 +142,7 @@ target_sources(
         src/mlvc/record.cpp
         src/mlvc/registration.cpp
         src/mlvc/session.cpp
+        src/provider/cuda/fp16_pack.cpp
         src/application/open.cpp
         src/capi/nvcr_c.cpp
         src/runtime/frame.cpp
@@ -196,6 +197,8 @@ if(NVCR_ENABLE_TENSORRT)
     target_sources(
         nvcr
         PRIVATE
+            src/provider/cuda/fp16_executor.cpp
+            src/provider/cuda/fp16_ops.cu
             src/provider/tensorrt/session.cpp
             src/dcvcrt/backend/tensorrt/cuda_ops.cu
             src/dcvcrt/backend/tensorrt/engine_specs.cpp
