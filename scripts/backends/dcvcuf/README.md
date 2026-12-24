@@ -1,7 +1,7 @@
 # DCVC-UF tools
 
 DCVC-UF (pinned `microsoft/DCVC` `cbdae87a5445114cdc7f48816da63ea80bdeac40`)
-runs in NVCR on two execution paths:
+runs in NVCR on three execution paths:
 
 - **Native fused CUDA** (`-DNVCR_ENABLE_DCVC_UF=ON`): upstream's own fused
   inference sources, compiled with LibTorch and CUTLASS. Byte-identical to
@@ -11,9 +11,12 @@ runs in NVCR on two execution paths:
   upstream (TensorRT FP16 kernels differ); see the
   [C11 evidence](../../../evidence/phase-c11-dcvcuf-tensorrt-20261102.md).
 
+- **CUDA kernels** (`-DNVCR_ENABLE_CUDA=ON`): `nvcr.fx.v1` only, without TensorRT, from
+  [one directory](../../../docs/spec/cuda-bundle.md) for all picture sizes.
+
 The CLI picks the path from `--engine-dir`: a directory with
-`engine_manifest.json` runs on TensorRT, otherwise the native bundle
-(`dcvcuf-cvpr2026-hts.pt`) is used.
+`engine_manifest.json` runs on TensorRT and one with `cuda_manifest.json` on the CUDA
+kernels; otherwise the native bundle (`dcvcuf-cvpr2026-hts.pt`) is used.
 
 ## Native bundle
 

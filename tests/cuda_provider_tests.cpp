@@ -1,0 +1,215 @@
+// The cuda provider: which directories select it, what it refuses, and with bundles of scripts/backends/cuda_bundle.py
+// as arguments, round trips of pictures of several sizes on the GPU.
+
+#include "common/sha256.hpp"
+
+#include <nvcr/dcvcuf/backend.hpp>
+#include <nvcr/nvcr.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+int failures = 0;
+
+void expect(bool condition, const std::string& message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        ++failures;
+    }
+}
+
+void write(const fs::path& path, std::string_view text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+std::string manifest(std::string_view model, std::string_view shapes, std::string_view file) {
+    return R"({"schema": "nvcr.cuda-bundle.v1", "numerics_profile": "nvcr.fx.v1", "model_profile_id": ")" +
+        std::string(model) + R"(", "shape_profile": ")" + std::string(shapes) + R"(", "files": {")" + std::string(file) +
+        R"(": ")" + nvcr::detail::sha256_text("tables") + R"("}})";
+}
+
+struct Codec final {
+    std::string id;
+    std::string model;
+};
+const std::vector<Codec> codecs{{"dcvc-rt", "dcvcrt-cvpr2025"}, {"dcvc-uf", "dcvcuf-cvpr2026-hts"}};
+
+nvcr::OpenOptions options(const std::string& codec, const fs::path& directory, std::uint32_t width, std::uint32_t height) {
+    nvcr::OpenOptions result;
+    result.codec_id = codec;
+    result.engine_dir = directory;
+    result.width = width;
+    result.height = height;
+    return result;
+}
+
+void check_selection(const fs::path& root) {
+    const auto& registry = nvcr::runtime::Registry::instance();
+    expect(registry.find_provider("cuda").has_value(), "cuda is registered");
+    for (const auto& codec : codecs) {
+        const auto bundle = root / codec.id;
+        write(bundle / "tables.bin", "tables");
+        write(bundle / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
+        // No engine profile covers this size.
+        auto found = nvcr::configuration_for(options(codec.id, bundle, 7680, 4320));
+        expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1" &&
+                   found.value().artifacts.intra_engine_path == bundle && found.value().artifacts.model_id == codec.model,
+               codec.id + ": a cuda manifest selects the provider and its numerics");
+
+        const auto both = root / (codec.id + "-both");
+        write(both / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
+        write(both / "engine_manifest.json", "{}");
+        found = nvcr::configuration_for(options(codec.id, both, 176, 144));
+        const bool plans = registry.find_provider("tensorrt").has_value();
+        expect(found && found.value().provider.id == (plans ? "tensorrt" : "cuda") &&
+                   found.value().codec.numerics_profile.empty() == plans,
+               codec.id + ": plans go to TensorRT where there is one");
+        auto wanted = options(codec.id, both, 176, 144);
+        wanted.provider_id = "cuda";
+        found = nvcr::configuration_for(wanted);
+        expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1",
+               codec.id + ": the provider can be asked for");
+    }
+
+    const auto direct = nvcr::dcvcuf::runtime_configuration(root / "dcvc-uf");
+    expect(direct && direct.value().provider.id == "cuda" && direct.value().codec.numerics_profile == "nvcr.fx.v1",
+           "DCVC-UF's own configuration names the numerics too");
+
+    ::unsetenv("NVCR_ENGINE_DIR");
+    ::setenv("NVCR_ENGINE_ROOT", (root / "installed").c_str(), 1);
+    auto missing = options("dcvc-rt", {}, 7680, 4320);
+    missing.provider_id = "cuda";
+    expect(!nvcr::configuration_for(missing), "without a bundle there is no configuration");
+    write(root / "installed/profiles/dcvcrt/any/cuda_manifest.json", manifest(codecs[0].model, "any", "tables.bin"));
+    const auto installed = nvcr::configuration_for(options("dcvc-rt", {}, 7680, 4320));
+    expect(installed && installed.value().provider.id == "cuda", "an installed bundle serves any size");
+}
+
+void check_refusals(const fs::path& root) {
+    const auto open = [&](std::string_view numerics) {
+        nvcr::RuntimeConfiguration configuration;
+        configuration.provider.id = "cuda";
+        configuration.artifacts.intra_engine_path = root / "refused";
+        configuration.codec.numerics_profile = numerics;
+        const auto session = nvcr::runtime::Registry::instance().find_provider("cuda")->session_factory(configuration);
+        return session ? nvcr::ErrorCode::internal_error : session.error().code();
+    };
+    using enum nvcr::ErrorCode;
+    const auto model = codecs[0].model;
+    write(root / "refused/tables.bin", "other");
+    write(root / "refused/cuda_manifest.json", manifest(model, "any", "tables.bin"));
+    expect(open("native") == incompatible_precision, "native numerics are refused");
+    expect(open("nvcr.fx.v1") == digest_mismatch, "a changed file is refused");
+    for (const auto& changed : {manifest("other", "any", "tables.bin"), manifest(model, "fixed", "tables.bin"),
+                                manifest(model, "any", "../tables.bin"), manifest(model, "any", "/tables.bin"),
+                                std::string("{}")}) {
+        write(root / "refused/cuda_manifest.json", changed);
+        expect(open("nvcr.fx.v1") == incompatible_version, "a wrong manifest is refused: " + changed);
+    }
+}
+
+nvcr::Frame picture(std::uint32_t width, std::uint32_t height, std::uint32_t index) {
+    auto frame = nvcr::Frame::create(width, height, nvcr::PixelFormat::yuv420p8, nvcr::Timestamp{index * 1000});
+    if (!frame) throw std::runtime_error(frame.error().describe());
+    auto* out = reinterpret_cast<std::uint8_t*>(frame.value().data().data());
+    for (std::uint32_t plane = 0; plane < 3; ++plane) {
+        const auto w = plane == 0 ? width : width / 2, h = plane == 0 ? height : height / 2;
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                *out++ = static_cast<std::uint8_t>(
+                    128 + 60 * std::sin((x + 2 * index) * 0.07 + plane) * std::cos(y * 0.05));
+            }
+        }
+    }
+    return std::move(frame.value());
+}
+
+template <class T>
+T value(nvcr::Result<T> result) {
+    if (!result) throw std::runtime_error(result.error().describe());
+    return std::move(result.value());
+}
+void value(const nvcr::Result<void>& result) {
+    if (!result) throw std::runtime_error(result.error().describe());
+}
+
+double luma_psnr(const nvcr::Frame& a, const nvcr::Frame& b) {
+    const auto count = static_cast<std::size_t>(a.width()) * a.height();
+    double error = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double d = std::to_integer<int>(a.data()[i]) - std::to_integer<int>(b.data()[i]);
+        error += d * d;
+    }
+    return 10 * std::log10(255.0 * 255.0 * static_cast<double>(count) / std::max(error, 1e-9));
+}
+
+// One bundle and one session per direction for all sizes: an I-frame, a whole DCVC-UF group and a short one.
+void check_round_trips(const fs::path& bundle, const std::string& codec) {
+    constexpr std::uint32_t frames = 12;
+    auto configuration = value(nvcr::configuration_for(options(codec, bundle, 0, 0)));
+    auto encoder = value(nvcr::Runtime::create(configuration));
+    auto decoder = value(nvcr::Runtime::create(configuration));
+    for (const auto& [width, height] : {std::pair{176U, 144U}, {642U, 358U}, {1920U, 1080U}, {64U, 96U}}) {
+        std::vector<nvcr::Frame> shown;
+        const auto drain = [&] {
+            for (auto unit = encoder.receive_access_unit(); unit; unit = encoder.receive_access_unit()) {
+                value(decoder.send_access_unit(unit.value()));
+                for (auto frame = decoder.receive_frame(); frame; frame = decoder.receive_frame()) {
+                    shown.push_back(std::move(frame.value()));
+                }
+            }
+        };
+        for (std::uint32_t index = 0; index < frames; ++index) {
+            value(encoder.send_frame(picture(width, height, index)));
+            drain();
+        }
+        value(encoder.flush_encoder());
+        drain();
+        const auto name = codec + " " + std::to_string(width) + "x" + std::to_string(height);
+        expect(shown.size() == frames, name + ": every picture comes back");
+        double worst = 100;
+        for (std::uint32_t index = 0; index < shown.size(); ++index) {
+            worst = std::min(worst, luma_psnr(shown[index], picture(width, height, index)));
+        }
+        expect(worst > 32, name + ": the pictures look like the input, " + std::to_string(worst) + " dB");
+        std::cout << name << ": at least " << worst << " dB\n";
+        value(encoder.reset());
+        value(decoder.reset());
+    }
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    nvcr::register_builtin_components();
+    const auto root = fs::temp_directory_path() / ("nvcr-cuda-provider-" + std::to_string(std::rand()) + "-" +
+                                                   std::to_string(reinterpret_cast<std::uintptr_t>(&failures)));
+    try {
+        if (argc == 1) {
+            check_selection(root);
+            check_refusals(root);
+        }
+        for (int index = 1; index < argc; ++index) {
+            const fs::path bundle = argv[index];
+            check_round_trips(bundle, fs::exists(bundle / "tables.bin") ? "dcvc-uf" : "dcvc-rt");
+        }
+    } catch (const std::exception& exception) {
+        expect(false, exception.what());
+    }
+    fs::remove_all(root);
+    if (failures == 0) std::cout << "cuda provider checks passed\n";
+    return failures == 0 ? 0 : 1;
+}

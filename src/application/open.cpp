@@ -1,5 +1,7 @@
 #include "nvcr/open.hpp"
 
+#include "../provider/bundle.hpp"
+
 #include "nvcr/dcvcrt/backend.hpp"
 #ifdef NVCR_HAS_DCVC_UF
 #include "nvcr/dcvcuf/backend.hpp"
@@ -43,11 +45,6 @@ std::string engine_profile_for_dimensions(std::uint32_t width, std::uint32_t hei
     return {};
 }
 
-bool engine_bundle_exists(const fs::path& path) {
-    std::error_code error;
-    return fs::is_regular_file(path / "engine_manifest.json", error);
-}
-
 fs::path engine_profile_dir(
     const fs::path& root, std::string_view backend, std::string_view profile) {
     constexpr std::string_view precision_suffix = "-fp16";
@@ -56,14 +53,14 @@ fs::path engine_profile_dir(
         optimization_point.resize(optimization_point.size() - precision_suffix.size());
     }
     const auto installed = root / "profiles" / backend / optimization_point;
-    if (engine_bundle_exists(installed)) return installed;
+    if (provider::has_manifest(installed, provider::tensorrt_manifest)) return installed;
 
     const auto legacy_installed =
         root / "profiles" / backend / (optimization_point + std::string(precision_suffix));
-    if (engine_bundle_exists(legacy_installed)) return legacy_installed;
+    if (provider::has_manifest(legacy_installed, provider::tensorrt_manifest)) return legacy_installed;
 
     const auto build_tree = root / (std::string(backend) + "-" + optimization_point);
-    if (engine_bundle_exists(build_tree)) return build_tree;
+    if (provider::has_manifest(build_tree, provider::tensorrt_manifest)) return build_tree;
 
     return installed;
 }
@@ -109,7 +106,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     if (codec_id == dcvcuf::codec_descriptor().id) {
         auto configuration = dcvcuf::runtime_configuration(options.engine_dir);
         if (configuration && !options.provider_id.empty()) {
-            configuration.value().provider.id = options.provider_id;
+            provider::select(configuration.value(), options.provider_id);
         }
         return configuration;
     }
@@ -126,24 +123,46 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     const std::string profile = options.engine_profile.empty()
         ? engine_profile_for_dimensions(options.width, options.height)
         : options.engine_profile;
+    const bool tensorrt = runtime::Registry::instance().find_provider("tensorrt").has_value();
+    const bool cuda = runtime::Registry::instance().find_provider("cuda").has_value();
+    std::string provider_id = options.provider_id;
+    // MLVC defaults to the validated ONNX Runtime CPU provider.
+    if (mlvc && provider_id.empty()) provider_id = "onnxruntime-cpu";
     if (engine_dir.empty()) {
-        if (profile.empty()) {
+        const auto installed = [&](std::string_view name) {
+            return engine_profile_dir(
+                default_engine_root(), options.backend == "default" ? "dcvcrt" : options.backend, name);
+        };
+        const auto plans = profile.empty() ? fs::path{} : installed(profile);
+        // Programs run at any size: with only them in this build, or only them installed, they are the default.
+        const auto programs = installed("any");
+        if (provider_id.empty() && cuda &&
+            (!tensorrt || (!provider::has_manifest(plans, provider::tensorrt_manifest) &&
+                           provider::has_manifest(programs, provider::cuda_manifest)))) {
+            provider_id = "cuda";
+        }
+        engine_dir = provider_id == "cuda" ? programs : plans;
+        if (engine_dir.empty()) {
             return open_error(
                 ErrorCode::invalid_argument,
                 "no automatic TensorRT engine profile covers " + std::to_string(options.width) +
                     "x" + std::to_string(options.height) +
                     " (the largest is 1920x1080); name an engine profile or an engine directory");
         }
-        engine_dir = engine_profile_dir(
-            default_engine_root(), options.backend == "default" ? "dcvcrt" : options.backend, profile);
     }
-    // MLVC defaults to the validated ONNX Runtime CPU provider. Only TensorRT
-    // bundles carry engine_manifest.json; other providers report their own
+    if (provider_id.empty()) provider_id = provider::bundle_provider(engine_dir);
+    if (provider_id.empty()) provider_id = cuda && !tensorrt ? "cuda" : "tensorrt";
+    // Bundles for these two have a manifest; other providers report their own
     // missing stage artifacts.
     RuntimeConfiguration configuration;
-    if (mlvc) configuration.provider.id = "onnxruntime-cpu";
-    if (!options.provider_id.empty()) configuration.provider.id = options.provider_id;
-    if (configuration.provider.id == "tensorrt" && !engine_bundle_exists(engine_dir)) {
+    provider::select(configuration, provider_id);
+    if (provider_id == "cuda" && !provider::has_manifest(engine_dir, provider::cuda_manifest)) {
+        return open_error(
+            ErrorCode::dependency_unavailable,
+            "no engine bundle for the cuda provider in " + engine_dir.string() + " (" +
+                std::string(provider::cuda_manifest) + "); scripts/backends/cuda_bundle.py makes one");
+    }
+    if (provider_id == "tensorrt" && !provider::has_manifest(engine_dir, provider::tensorrt_manifest)) {
         return open_error(
             ErrorCode::dependency_unavailable,
             "no installed TensorRT engine bundle for profile " + profile +

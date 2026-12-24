@@ -452,7 +452,7 @@ public:
         if (!native)
             return codec_error(
                 ErrorCode::missing_provider,
-                "DCVC-UF runs on the dcvcuf-upstream-cuda or tensorrt provider");
+                "native DCVC-UF runs on the dcvcuf-upstream-cuda or tensorrt provider");
         if (configuration.codec.gop_size != 1 &&
             configuration.codec.gop_size % 8 != 0) {
             return codec_error(

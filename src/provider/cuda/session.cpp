@@ -1,5 +1,6 @@
 #include "session.hpp"
 
+#include "../../common/sha256.hpp"
 #include "../../deterministic/parallel.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
@@ -17,6 +18,28 @@ thread_local std::shared_ptr<CudaStreamOwner> allocation_stream_owner;
 Error cuda_error(std::string_view operation, cudaError_t status) {
     return Error(ErrorCode::backend_error,
                  std::string(operation) + " failed: " + cudaGetErrorString(status), "cuda");
+}
+
+Result<void> verify_files(
+    const fs::path& root, const std::map<std::string, std::string>& digests, std::string_view subsystem) {
+    // Bundles have hundreds of megabytes.
+    const std::vector<std::pair<std::string, std::string>> files(digests.begin(), digests.end());
+    std::vector<Result<void>> checked(files.size());
+    deterministic::parallel_for(static_cast<std::int32_t>(files.size()), [&](std::int32_t item) {
+        const auto index = static_cast<std::size_t>(item);
+        const auto& [name, digest] = files[index];
+        const auto actual = detail::sha256_file(root / name, subsystem);
+        if (!actual || actual.value() != digest) {
+            checked[index] = Error(actual ? ErrorCode::digest_mismatch : ErrorCode::missing_artifact,
+                                   "engine bundle file " + name +
+                                       (actual ? " is damaged (SHA-256 mismatch)" : " is missing or unreadable"),
+                                   std::string(subsystem));
+        }
+    });
+    for (const auto& file : checked) {
+        if (!file) return file;
+    }
+    return {};
 }
 
 std::size_t tensor_element_bytes(session_api::TensorDataType type) {

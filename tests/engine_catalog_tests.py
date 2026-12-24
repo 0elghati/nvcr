@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -824,6 +825,41 @@ class FxArtifactTests(unittest.TestCase):
             (root / "full/normative/p_synthesis.fxprog.json").unlink()
             with self.assertRaisesRegex(artifacts.ValidationError, r"missing=\['p_synthesis.fxprog.json'\]"):
                 artifacts.validate_engine_bundle(root / "full")
+
+    def test_cuda_bundles_hold_programs_for_any_size_and_nothing_else(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_dcvcuf_bundle(root / "engine", add=("dcvcuf.fp16",))
+            tool = REPOSITORY_ROOT / "scripts/backends/cuda_bundle.py"
+
+            def build(*sources: Path) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(tool), "--backend", "dcvcuf", "--output", str(root / "cuda"),
+                     *map(str, sources)], capture_output=True, text=True, check=False)
+
+            missing = build(root / "engine/normative")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("dcvcuf.fp16", missing.stderr)
+            self.assertEqual(build(root / "engine").returncode, 0)
+            bundle = root / "cuda"
+            self.assertEqual(artifacts.validate_cuda_bundle(bundle)["shape_profile"], "any")
+            self.assertEqual(artifacts.inspect_bundle(bundle)["kind"], "cuda")
+            self.assertEqual({path.name for path in bundle.iterdir()},
+                             {"cuda_manifest.json", "dcvcuf.fp16", "tables.bin", "normative"})
+            manifest = json.loads((bundle / "cuda_manifest.json").read_text())
+            for change, error in (({"schema": "other"}, "must use"), ({"shape_profile": "fixed"}, "any size"),
+                                  ({"model_profile_id": "mlvc"}, "no model"),
+                                  ({"files": {**manifest["files"], "x": "0" * 64}}, r"extra=\['x'\]")):
+                (bundle / "cuda_manifest.json").write_text(json.dumps({**manifest, **change}))
+                with self.assertRaisesRegex(artifacts.ValidationError, error):
+                    artifacts.validate_cuda_bundle(bundle)
+            (bundle / "cuda_manifest.json").write_text(json.dumps(manifest))
+            (bundle / "normative/p_prior.fxw").write_text("other data")
+            with self.assertRaisesRegex(artifacts.ValidationError, "p_prior.fxw is not the data"):
+                artifacts.validate_cuda_bundle(bundle)
+            (bundle / "tables.bin").write_text("other data")
+            with self.assertRaisesRegex(artifacts.ValidationError, "SHA-256 mismatch: tables.bin"):
+                artifacts.validate_cuda_bundle(bundle)
 
     def test_dcvcrt_fx_bundles_stay_off_the_legacy_release(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

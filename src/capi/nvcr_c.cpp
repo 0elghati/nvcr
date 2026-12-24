@@ -156,7 +156,9 @@ nvcr_status nvcr_open(
         selected.provider.device_id = options->device_id;
         selected.codec.intra_qp = options->qp;
         if (options->gop_size != 0) selected.codec.gop_size = options->gop_size;
-        selected.codec.numerics_profile = text(options->numerics);
+        if (const auto numerics = text(options->numerics); !numerics.empty()) {
+            selected.codec.numerics_profile = numerics;
+        }
         selected.runtime.log_level = nvcr::LogLevel::warning;
         auto runtime = nvcr::Runtime::create(std::move(selected));
         if (!runtime) return runtime.error();

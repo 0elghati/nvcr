@@ -172,6 +172,41 @@ jobs:
             -timeout=5 \
             -max_total_time=10
 
+  build-cuda-only:
+    # The cuda provider without TensorRT. The TensorRT job compiles the same kernels for every GPU generation.
+    needs: changes
+    if: needs.changes.outputs.release_surface == 'true'
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA compile dependencies
+        run: ./scripts/ci/install_cuda_tensorrt.sh
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-cuda \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNVCR_ENABLE_TENSORRT=OFF \
+            -DNVCR_ENABLE_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES=80 \
+            -DNVCR_FETCH_DEPENDENCIES=ON \
+            -DNVCR_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build-cuda --parallel
+
+      - name: Test what needs no GPU
+        run: ctest --test-dir build-cuda --output-on-failure -E 'fp16_steps|fx_cuda'
+
+      - name: Check that it needs nothing of NVIDIA's but the driver
+        run: |
+          set -euo pipefail
+          needed="$(readelf -d build-cuda/cli/nvcr | grep NEEDED)"
+          echo "$needed"
+          grep -q 'libcuda\.so' <<<"$needed"
+          if grep -E 'libcudart|libnvinfer' <<<"$needed"; then exit 1; fi
+
   build-cuda-portable:
     # Self-hosted CUDA/TensorRT build plus generic x86_64 packaging smoke coverage.
     # This is a required PR gate for release-surface changes.

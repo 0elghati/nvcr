@@ -99,6 +99,35 @@ The CPU provider is a development and conformance path, not a production
 inference target. Encode and decode with the same provider: a stream from one
 provider decodes on another without an error but reconstructs the wrong frames.
 
+## CUDA build without TensorRT (experimental)
+
+The `cuda` provider runs DCVC-RT and DCVC-UF under `nvcr.fx.v1` on NVCR's own kernels.
+Building it needs the CUDA toolkit (12.x); running it needs only an NVIDIA driver and a GPU
+from Ampere (SM 8.0) on:
+
+```bash
+cmake -S . -B build-cuda \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DNVCR_ENABLE_CUDA=ON \
+  -DNVCR_CUDA_ARCH_SET=portable
+cmake --build build-cuda --parallel
+ctest --test-dir build-cuda --output-on-failure
+```
+
+`portable` covers all GPUs; without it, the build is for the GPU in this machine. Each
+codec needs one directory of model files for all picture sizes and GPUs. The
+[format](spec/cuda-bundle.md) says how to make it; there are no published ones yet.
+
+```bash
+build-cuda/cli/nvcr encode --engine-dir bundles/dcvcrt \
+  -s 1920x1080 -i input.yuv -o output.nvcr
+build-cuda/cli/nvcr encode --codec dcvc-uf --engine-dir bundles/dcvcuf \
+  -s 1920x1080 -i input.yuv -o output.nvcr
+```
+
+`-DNVCR_CUDA_BUNDLE_DIRS="bundles/dcvcrt;bundles/dcvcuf"` (absolute paths) adds a
+round-trip test at several sizes. Builds with TensorRT have the `cuda` provider too.
+
 ## TensorRT runtime build
 
 Additional prerequisites are:
