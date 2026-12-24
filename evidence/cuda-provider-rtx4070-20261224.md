@@ -35,9 +35,8 @@ Each case encodes with both builds and decodes with both. Everything is identica
 | DCVC-RT | 1918x1078, 1366x768, 642x358, 66x64 | 70 and 12 | 100 and 5 | 21 and 0 |
 | DCVC-UF | 1918x1078, 1366x768, 1080x1920, 642x358, 66x64 | 41 and 21 | 32 and 8 | 21 and 63 |
 
-DCVC-UF streams at 2560x1440 (17 pictures) are identical too. DCVC-RT at 1080x1920 gives
-identical streams, but neither build decodes them: DCVC-RT's payload is limited to
-1920x1080, which its exact encoder does not check. This is not new.
+DCVC-UF streams at 2560x1440 (17 pictures) are identical too. DCVC-RT is
+not in that row: it takes pictures up to 1920x1080, and neither build decodes a larger one.
 
 ## Speed
 
