@@ -134,7 +134,7 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
     const auto op = op_names.find(read.text(json, "op"));
     step.inputs = read.indexes(json, "inputs", tensors);
     step.output = static_cast<std::size_t>(read.integer(json, "output", 0, static_cast<std::int64_t>(tensors) - 1));
-    if (op == op_names.end() || step.inputs.empty()) {
+    if (!read.ok() || op == op_names.end() || step.inputs.empty()) {  // a bad index reads as 0, which may not exist
         read.fail("a step has no inputs or an unknown op");
         return step;
     }
