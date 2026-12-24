@@ -50,7 +50,10 @@ std::uint64_t read_u64(std::span<const std::byte> input, std::size_t offset) {
 
 // Upstream test_video.py schedule: frame types are decided once per step (one
 // intra frame or one eight-frame HT-S group), and HT-S feature memory resets
-// when the group ends at an index congruent to 1 modulo this interval.
+// when the group ends at an index congruent to 1 modulo this interval. Every
+// intra frame starts the schedule again. Upstream keeps counting: after its
+// second intra frame neither an intra frame nor a reset falls due again, and
+// quality collapses.
 constexpr std::uint64_t group_frames = 8;
 constexpr std::uint64_t reset_interval = 32;  // upstream --reset_interval default
 constexpr std::uint32_t max_qp = 63;  // rows of the q-scale tables
@@ -187,7 +190,7 @@ public:
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - started));
             outputs_.push_back(std::move(packet.value()));
-            ++step_index_;
+            step_index_ = 1;
         } else {
             pending_.push_back(frame);
             if (pending_.size() == group_frames) {
@@ -288,7 +291,7 @@ private:
     std::vector<Frame> pending_;
     std::deque<Packet> outputs_;
     std::uint64_t frame_index_{};
-    std::uint64_t step_index_{};  // upstream frame_idx at the current step start
+    std::uint64_t step_index_{};  // frames since the last intra frame, at the step start
     std::uint32_t width_{};
     std::uint32_t height_{};
     bool flushed_{};
@@ -454,7 +457,7 @@ public:
             configuration.codec.gop_size % 8 != 0) {
             return codec_error(
                 ErrorCode::invalid_argument,
-                "DCVC-UF HT-S requires --gop-size 1 or a multiple of 8");
+                "DCVC-UF HT-S requires a GOP size of 1 or a multiple of 8");
         }
         auto statistics = std::make_shared<Statistics>();
         codec::Sessions output;
