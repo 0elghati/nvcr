@@ -169,9 +169,10 @@ compatibility, while breaking changes require a major release. Applications
 should be rebuilt when upgrading; cross-release ABI compatibility is not
 guaranteed.
 
-Native Windows and macOS execution, CPU neural inference, INT8 release support, FFmpeg integration,
-standard multimedia containers, and additional codec/provider integrations are
-outside the current release.
+Native Windows and macOS execution, CPU neural inference, INT8 release support,
+and additional codec/provider integrations are outside the current release.
+An experimental [FFmpeg encoder and decoder](docs/ffmpeg.md) with Matroska files
+can be built from source.
 
 ## Documentation
 

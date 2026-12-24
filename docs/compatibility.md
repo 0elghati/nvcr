@@ -21,7 +21,7 @@ needed for each completed platform.
 | Hardware target | Device name, compute capability, architecture, memory, and target profile |
 | Stream format | `NVAU` version, IDs, sections, bounds, and parser rules |
 | Codec payload | Private DCVC-RT syntax and model/profile behavior inside `NVAU`; not upstream Python interchange |
-| Application/container | `Packet`, `.nvcr`, `NVCR`, and `NVCS` wrappers; not MP4, Matroska, or standard-container compatibility |
+| Application/container | `Packet`, `.nvcr`, `NVCR`, and `NVCS` wrappers; experimental [Matroska through FFmpeg](ffmpeg.md); not MP4 |
 
 ## Artifact classes
 

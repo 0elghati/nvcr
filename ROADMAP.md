@@ -85,7 +85,7 @@ is not a rewrite.
 | #262 | Replaceable providers and progressive acceleration | Open; #282 provider-seam audit can run in parallel |
 | #263 | Capability registry, OCI evaluation, verified cache | Open; waits for measured pack layouts from #261 |
 | #264 | Stateful conformance, NVAU v2, interoperability profiles | #287 core decision by user 2026-11-23: a supported path must be `exact` (state, entropy decisions and latents bit-identical; displayed pictures within one code value). `native` and bounded-quality paths stay experimental. The ADR, stream identification and conformance thresholds remain open |
-| #265 | FFmpeg integration and support promotion | Started 2026-12-23 by user direction. The C interface FFmpeg will call, `nvcr/nvcr_c.h`, is in place: a C program encodes and decodes DCVC-RT on an RTX 4070 with output byte-identical to the CLI's, native and `nvcr.fx.v1`. Next: the `libnvcr` encoder and decoder in an FFmpeg fork, with Matroska |
+| #265 | FFmpeg integration and support promotion | Started 2026-12-23 by user direction. The C interface FFmpeg will call, `nvcr/nvcr_c.h`, is in place: a C program encodes and decodes DCVC-RT on an RTX 4070 with output byte-identical to the CLI's, native and `nvcr.fx.v1`. The experimental `libnvcr` encoder and decoder for FFmpeg 8.1.2 store DCVC-RT in Matroska ([guide and mapping](docs/ffmpeg.md), [evidence](evidence/ffmpeg-matroska-rtx4070-20261223.md)): pictures equal the CLI's, and timestamps, seeking, flush, drain, reuse, and damaged input pass on an RTX 4070. They are a source patch, checked by hand rather than in CI. Next: a Docker image with this FFmpeg and prebuilt engines, then the cross-codec benchmark. MP4 and support promotion stay open |
 
 #261 exits when a complete installation contains the runtime, one portable
 provider, one complete portable codec pack, and diagnostics, and a clean
@@ -375,8 +375,8 @@ production provider.
 
 ## Media-framework and container integration
 
-FFmpeg bindings, standard-container mapping, indexing, and application-level
-audio/subtitle integration remain future work. `NVAU` is an elementary
+[FFmpeg with Matroska](docs/ffmpeg.md) is experimental and built from source. MP4
+and a registered Matroska codec ID remain future work. `NVAU` is an elementary
 access-unit contract; `NVCR`, `NVCS`, and `.nvcr` are development/application
 wrappers.
 

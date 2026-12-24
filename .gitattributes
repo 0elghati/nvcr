@@ -1,2 +1,3 @@
 *.json text eol=lf
 scripts/measurement_android_qnn.sh text eol=lf
+integrations/ffmpeg/* text eol=lf

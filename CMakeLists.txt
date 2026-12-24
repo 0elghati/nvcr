@@ -449,6 +449,15 @@ endif()
 if(TARGET nvcr_fx_plans)
     install(TARGETS nvcr_fx_plans RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
+# For C programs that use pkg-config, such as FFmpeg's configure. It names no
+# private dependencies, so it is only installed with a shared library.
+get_target_property(nvcr_library_type nvcr TYPE)
+if(nvcr_library_type STREQUAL "SHARED_LIBRARY")
+    configure_file(cmake/nvcr.pc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/nvcr.pc" @ONLY)
+    install(
+        FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/nvcr.pc"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/bin")
 configure_file(
     scripts/nvcr_artifacts.py

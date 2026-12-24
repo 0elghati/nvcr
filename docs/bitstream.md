@@ -202,7 +202,8 @@ bounded `NVCR` records:
 | Packet | variable | one `NVCR` packet |
 
 `NVCR`/`NVCS` are application/development formats, not an upstream DCVC-RT
-container, MP4, Matroska, or FFmpeg integration. Compatibility is limited to
+container. [FFmpeg with Matroska](ffmpeg.md) stores access units directly, without
+them. Compatibility is limited to
 the explicitly versioned formats and tested migration paths documented here.
 Temporary legacy raw `NVI1`/`NVP1` decode can be enabled per session for isolated
 development migration.

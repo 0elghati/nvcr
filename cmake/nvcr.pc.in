@@ -1,0 +1,9 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: nvcr
+Description: Neural video codec runtime (C interface: nvcr/nvcr_c.h)
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lnvcr
+Cflags: -I${includedir}

@@ -45,7 +45,7 @@ typedef struct nvcr_options {
     const char* provider;     /* NULL: the codec's default */
     const char* engine_dir;   /* NULL: NVCR_ENGINE_DIR, then the installed bundle for the size */
     const char* numerics;     /* NULL: native; a decoder takes it from nvcr_probe */
-    int32_t device_id;
+    int32_t device_id;        /* other than 0: use the context only on the thread that opened it */
     uint32_t width;           /* picture size; selects an installed bundle */
     uint32_t height;
     uint32_t qp;              /* 0 to 63, encoder only */
