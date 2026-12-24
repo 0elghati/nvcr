@@ -29,10 +29,11 @@ Result<void> verify_files(
         const auto index = static_cast<std::size_t>(item);
         const auto& [name, digest] = files[index];
         const auto actual = detail::sha256_file(root / name, subsystem);
-        if (!actual) {
-            checked[index] = actual.error();
-        } else if (actual.value() != digest) {
-            checked[index] = Error(ErrorCode::digest_mismatch, "engine bundle SHA-256 mismatch: " + name, std::string(subsystem));
+        if (!actual || actual.value() != digest) {
+            checked[index] = Error(actual ? ErrorCode::digest_mismatch : ErrorCode::missing_artifact,
+                                   "engine bundle file " + name +
+                                       (actual ? " is damaged (SHA-256 mismatch)" : " is missing or unreadable"),
+                                   std::string(subsystem));
         }
     });
     for (const auto& file : checked) {

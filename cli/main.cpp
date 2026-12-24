@@ -96,7 +96,7 @@ void usage(std::ostream& out) {
         << "      --width N             Raw input width (encode only)\n"
         << "      --height N            Raw input height (encode only)\n"
         << "      --backend NAME        Installed backend selector (default: NVCR_BACKEND or default)\n"
-        << "      --codec ID            Codec adapter id: dcvc-rt or mlvc (default: dcvc-rt)\n"
+        << "      --codec ID            Codec adapter id, see: nvcr codec list (default: dcvc-rt)\n"
         << "      --provider ID         Execution provider id (default: tensorrt or cuda, by the\n"
         << "                            engine directory's manifest; mlvc: onnxruntime-cpu)\n"
         << "      --engine-profile NAME Installed engine profile, for example 720p\n"

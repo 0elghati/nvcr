@@ -423,7 +423,9 @@ Result<std::map<std::string, std::string>> validate_bundle_hashes(
         }
     }
     if (checksums.empty()) return backend_error("engine.sha256 lists no files");
-    if (auto verified = cuda::verify_files(root, checksums, subsystem); !verified) return verified.error();
+    if (auto verified = cuda::verify_files(root, checksums, subsystem); !verified) {
+        return backend_error(std::string(verified.error().message()) + "; install the bundle again: nvcr-artifacts install");
+    }
     return checksums;
 }
 

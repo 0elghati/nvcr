@@ -125,9 +125,15 @@ explicitly selects all-intra development mode. Normal operation uses I/P
 coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 `--engine-dir` override their defaults.
 
-`--numerics nvcr.fx.v1` encodes a stream that decodes on every provider that has the
-profile ([cross-target decode](cross-target-decode.md)). The `cuda` provider always
-encodes this way and refuses `--numerics native`; decode reads the profile from the stream.
+`--numerics nvcr.fx.v1` makes a DCVC-RT or DCVC-UF stream that decodes on every
+provider with that profile. The engine must carry its programs; see
+[cross-target decode](cross-target-decode.md#using-it). The `cuda` provider always encodes this
+way and refuses `--numerics native`; decode reads the profile from the stream.
+
+`--codec dcvc-uf` selects the experimental DCVC-UF codec. Install its engine with
+`nvcr-artifacts install --backend dcvcuf --profile 1080p` and name it for encode and
+decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`; it is not selected by picture
+size.
 
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider

@@ -229,7 +229,10 @@ def detect_device_identity(device_id: int = 0) -> dict[str, Any]:
             details.append("CUDA runtime version")
         if tensorrt is None:
             details.append("TensorRT version")
-        raise DeviceDetectionError("could not detect " + "; ".join(details))
+        raise DeviceDetectionError(
+            "could not detect " + "; ".join(details) + ". NVCR needs an NVIDIA GPU and its driver, "
+            "CUDA, and TensorRT: https://github.com/0elghati/nvcr/blob/main/docs/installation.md"
+        )
     return {
         "operating_system": "linux",
         "architecture": normalize_architecture(),

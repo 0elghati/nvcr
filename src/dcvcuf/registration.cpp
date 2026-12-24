@@ -103,7 +103,8 @@ Result<RuntimeConfiguration> runtime_configuration(std::filesystem::path bundle)
     if (provider.empty() && !std::filesystem::is_regular_file(bundle)) {
         return Error(
             ErrorCode::missing_artifact,
-            std::string("DCVC-UF requires a weight bundle path or ") + kBundleEnvironment,
+            std::string("DCVC-UF needs an engine directory or ") + kBundleEnvironment +
+                "; install one: nvcr-artifacts install --backend dcvcuf --profile 1080p",
             "dcvcuf");
     }
     RuntimeConfiguration configuration;

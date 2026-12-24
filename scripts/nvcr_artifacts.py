@@ -1080,6 +1080,12 @@ def install_catalog_assets(
                 / profile
                 / entry["sha256"]
             )
+            if final.exists():
+                try:
+                    validate_engine_bundle(final)
+                except ValidationError as error:
+                    print(f"Replacing the damaged bundle {final}: {error}")
+                    shutil.rmtree(final)
             if not final.exists():
                 final.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(bundle_root), str(final))
@@ -1122,7 +1128,9 @@ def install_command(arguments: list[str]) -> int:
     if args.backend in ("default", "dcvc_rt", "dcvc-rt"):
         args.backend = "dcvcrt"
     if args.backend not in BACKEND_PROFILES:
-        raise ValidationError(f"unsupported backend: {args.backend}")
+        raise ValidationError(
+            f"unsupported backend: {args.backend}; expected one of {', '.join(BACKEND_PROFILES)}"
+        )
     args.asset_release = args.asset_release or BACKEND_ASSET_RELEASES[args.backend]
     if (
         args.repo.count("/") != 1
