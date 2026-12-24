@@ -337,7 +337,7 @@ std::optional<DeviceTensor> take_if_present(
 
 // Whether the stage can stop at a tensor inside its network and carry on from there.
 bool runs_in_parts(const session_api::ExecutableStage& stage) {
-    return std::dynamic_pointer_cast<const tensorrt::TensorRTFp16Stage>(stage) != nullptr;
+    return std::dynamic_pointer_cast<const cuda::Fp16Stage>(stage) != nullptr;
 }
 
 // Runs the part of such a stage from one of its tensors to another.
