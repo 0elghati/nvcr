@@ -201,6 +201,7 @@ if(NVCR_ENABLE_TENSORRT)
             src/provider/cuda/fp16_ops.cu
             src/provider/cuda/fx_executor.cpp
             src/provider/cuda/fx_ops.cu
+            src/provider/cuda/session.cpp
             src/provider/tensorrt/session.cpp
             src/dcvcrt/backend/tensorrt/cuda_ops.cu
             src/dcvcrt/backend/tensorrt/engine_specs.cpp
