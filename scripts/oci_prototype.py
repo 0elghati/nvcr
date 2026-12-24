@@ -50,7 +50,9 @@ def du(path: Path) -> int:
 
 
 def tree(root: Path) -> dict[str, str]:
-    return {file.relative_to(root).as_posix(): artifacts.sha256(file) for file in root.rglob("*") if file.is_file()}
+    files = [file for file in root.rglob("*") if file.is_file()]
+    with ThreadPoolExecutor(4) as pool:
+        return dict(zip((file.relative_to(root).as_posix() for file in files), pool.map(artifacts.sha256, files)))
 
 
 def layer_of(name: str) -> str:
@@ -241,8 +243,8 @@ class Bench:
     def digest(self, tag: str) -> str:
         return self.layout.refs[tag]["digest"]
 
-    def pull(self, tag: str, cache: Path, target: Path, wait: bool = True):
-        command = [self.oras, "pull", "--no-tty", "-o", target, f"{self.repository}@{self.digest(tag)}"]
+    def pull(self, tag: str, cache: Path, target: Path, *options: str, wait: bool = True):
+        command = [self.oras, "pull", "--no-tty", *options, "-o", target, f"{self.repository}@{self.digest(tag)}"]
         env = {**os.environ, "ORAS_CACHE": str(cache)}
         if wait:
             return run(*command, env=env)
@@ -257,19 +259,20 @@ class Bench:
             result[tag] = {"seconds": result[tag]["seconds"], "sent": result[tag]["sent"], "stored": du(self.storage) - before}
         return result
 
-    def refused(self, path: Path, action) -> bool:
-        """Whether the action fails while one byte of path is wrong."""
+    def refused(self, path: Path, action) -> str:
+        """The error of an action that must fail because one byte of path is wrong."""
         original = path.read_bytes()
         path.chmod(0o644)
         path.unlink()  # the blob may be a hard link
         path.write_bytes(original[:-9] + bytes([original[-9] ^ 1]) + original[-8:])
         try:
             action()
-            return False
-        except RuntimeError:
-            return True
+        except RuntimeError as error:
+            assert "digest" in str(error) or "content" in str(error), f"failed for another reason: {error}"
+            return str(error)[-160:]
         finally:
             path.write_bytes(original)
+        raise AssertionError(f"a changed {path} was accepted")
 
 
 def unpack(pulled: Path, target: Path) -> Path:
@@ -287,30 +290,38 @@ def measure(bench: Bench, archives: dict[str, Path], hashes: dict[str, dict[str,
     def fetch() -> bytes:
         with urllib.request.urlopen(urllib.request.Request(catalog, headers={"Accept": INDEX})) as response:
             return response.read()
-    http = [bench.measured(fetch) | {"exact": 0} for _ in range(20)]
     starts = [bench.measured(lambda: run(bench.oras, "manifest", "fetch", f"{bench.repository}:catalog")) for _ in range(5)]
+    received = bench.measured(fetch)["received"]
     listed = json.loads(fetch())["manifests"]
     assert all(KEY + "codec" in entry["annotations"] for entry in listed), "the catalogue lacks capabilities"
     result["inspect"] = {"catalog_bytes": len(fetch()), "entries": len(listed),
                          "oras_seconds": statistics.median(item["seconds"] for item in starts),
-                         "received": http[0]["received"]}
+                         "received": received}
 
-    pulls, caches, folders = {}, bench.work / "cache", {}
+    pulls, caches, folders, unpacked = {}, bench.work / "cache", {}, set()
+
+    def layers(tag: str) -> list[dict]:
+        return json.loads((bench.layout.path / "blobs/sha256" / bench.digest(tag)[7:]).read_text())["layers"]
 
     def step(label: str, tag: str, cache: str) -> None:
         folders[label] = tag, bench.work / "pulled" / str(len(folders))
         pulls[label] = bench.measured(lambda: bench.pull(tag, caches / cache, folders[label][1]))
 
-    def check(label: str) -> None:
-        """What was pulled must be the archive's files and a valid bundle."""
+    def install(label: str) -> Path:
         tag, pulled = folders[label]
         root = unpack(pulled, bench.work / "installed" / pulled.name)
-        if bench.name == "single" and tag in archives:
-            root = next(root.iterdir())
-        for manifest in root.glob("*/engine_manifest.json"):
-            artifacts.validate_engine_bundle(manifest.parent)
-        assert tree(root) == hashes[tag], f"{label}: installed files differ from the source"
-        shutil.rmtree(pulled), shutil.rmtree(bench.work / "installed" / pulled.name)
+        return next(root.iterdir()) if bench.name == "single" and tag in archives else root
+
+    def check(label: str, root: Path | None = None) -> None:
+        """What was pulled must be the packed layers, and unpack to the source's files."""
+        tag, pulled = folders[label]
+        assert {f"sha256:{digest}" for digest in tree(pulled).values()} == {layer["digest"] for layer in layers(tag)}, label
+        if tag not in unpacked:
+            unpacked.add(tag)
+            assert tree(root or install(label)) == hashes[tag], f"{label}: installed files differ from the source"
+            shutil.rmtree(bench.work / "installed" / pulled.name)
+        shutil.rmtree(pulled)
+
     step("model, empty cache", "model", "model")
     step("bundle, empty cache", first, "main")
     step("same bundle again", first, "main")
@@ -321,25 +332,31 @@ def measure(bench: Bench, archives: dict[str, Path], hashes: dict[str, dict[str,
         step("(old model)", "model-old", "update")
         step("model update", "model", "update")
     start = time.monotonic()
-    check("bundle, empty cache")
+    root = install("bundle, empty cache")
+    artifacts.validate_engine_bundle(next(root.glob("*/engine_manifest.json")).parent)
     pulls["bundle, empty cache"]["unpack_validate_seconds"] = round(time.monotonic() - start, 2)
+    check("bundle, empty cache", root)
     with ThreadPoolExecutor(3) as pool:
-        list(pool.map(check, [label for label in folders if label != "bundle, empty cache"]))
+        list(pool.map(check, list(folders)[:1] + list(folders)[2:]))
     result["pull"] = pulls
 
-    # Stop a pull after 60 % of its bytes, then repeat it.
+    # Stop a pull after 60 % of its bytes, then repeat it: with ORAS's default of parallel layers, and one by one.
     total = pulls["bundle, empty cache"]["received"]
-    bench.link.down = 0
-    process = bench.pull(first, caches / "resume", bench.work / "pulled/resume", wait=False)
-    while bench.link.down < 0.6 * total:
-        assert process.poll() is None, "the pull ended before it could be stopped"
-        time.sleep(0.02)
-    process.kill()
-    process.wait()
-    time.sleep(0.3)
-    stopped = bench.link.down
-    again = bench.measured(lambda: bench.pull(first, caches / "resume", bench.work / "pulled/resume"))
-    result["resume"] = {"stopped_at": stopped, "second_try": again["received"], "full": total}
+    result["resume"] = {"full": total}
+    for label, options in (("parallel", ()), ("one by one", ("--concurrency", "1"))):
+        cache, target = caches / f"resume-{label}", bench.work / "pulled" / f"resume-{label}"
+        bench.link.down = 0
+        process = bench.pull(first, cache, target, *options, wait=False)
+        while bench.link.down < 0.6 * total:
+            assert process.poll() is None, "the pull ended before it could be stopped"
+            time.sleep(0.02)
+        process.kill()
+        process.wait()
+        time.sleep(0.3)
+        stopped = bench.link.down
+        again = bench.measured(lambda: bench.pull(first, cache, target, *options))
+        result["resume"][label] = {"stopped_at": stopped, "second_try": again["received"]}
+        shutil.rmtree(cache), shutil.rmtree(target)
 
     if bench.name == "single":  # today's client and curl, with the same archive over the same link
         digest = artifacts.sha256(archives[first])
@@ -365,11 +382,11 @@ def measure(bench: Bench, archives: dict[str, Path], hashes: dict[str, dict[str,
                           f"{folder}@{bench.digest(first)}")
     imported = bench.measured(offline)
     assert imported["received"] == 0, "the offline import used the network"
+    assert {f"sha256:{digest}" for digest in tree(bench.work / "offline").values()} == {layer["digest"] for layer in layers(first)}
     result["folder"] = {"export_seconds": exported["seconds"], "received": exported["received"], "bytes": du(folder),
                         "import_seconds": imported["seconds"]}
 
-    manifest = json.loads((bench.layout.path / "blobs/sha256" / bench.digest(first)[7:]).read_text())
-    small = min(manifest["layers"], key=lambda item: item["size"])["digest"][7:]
+    small = min(layers(first), key=lambda item: item["size"])["digest"][7:]
     stored = lambda digest: bench.storage / "docker/registry/v2/blobs/sha256" / digest[:2] / digest / "data"
     empty = lambda: bench.pull(first, bench.work / f"cache-{time.monotonic_ns()}", bench.work / "refused")
     result["refused"] = {
@@ -385,7 +402,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--oras", type=Path, required=True)
     parser.add_argument("--registry", type=Path, required=True, help="CNCF Distribution registry 3")
-    parser.add_argument("--work", type=Path, required=True, help="new folder; needs about 10 times the size of an archive")
+    parser.add_argument("--work", type=Path, required=True, help="new folder; needs about 20 times the size of an archive")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--old-model", type=Path)
     parser.add_argument("--mbit", type=float, default=2000, help="speed of the simulated link")
@@ -421,6 +438,7 @@ def main() -> int:
         finally:
             bench.process.terminate()
             bench.process.wait()
+            shutil.rmtree(bench.work)
     print(json.dumps(report, indent=2))
     return 0
 
