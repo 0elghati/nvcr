@@ -182,9 +182,10 @@ them.
 
 ## DCVC-UF
 
-DCVC-UF has its own engines (about 850 MB for one size). For the RTX 4070 only
-`1080p` is published; the RTX 5060 Laptop has every size. Name the engine when
-you encode and decode:
+DCVC-UF has its own engines (about 850 MB for one size), published for the RTX 4070
+and RTX 5060 Laptop. Install the one for your picture size: files made at 176x144
+with an engine for `360p` or larger may not decode. Name the engine when you encode
+and decode:
 
 ```bash
 nvcr-artifacts install --backend dcvcuf --profile 1080p
