@@ -67,6 +67,8 @@ int main() {
     rejects("[64,288]", "[64,256]", "too few weights");
     rejects("\"kernel\":0", "\"kernel\":1", "an unknown kernel");
     rejects("\"output\":3", "\"output\":9", "a tensor that does not exist");
+    const auto tables = valid.find("\"tensors\"");
+    rejects(valid.substr(tables, valid.find("\"steps\"") - tables), R"("tensors":[],"inputs":[],"outputs":[],)", "steps without tensors");
     rejects("\"inputs\":[3,1],\"output\":4", "\"inputs\":[5,1],\"output\":4", "a step that reads ahead");
     rejects("\"output\":6", "\"output\":5", "two steps writing one tensor");
     rejects("\"inputs\":[3,1]", "\"inputs\":[1,3]", "a scale that is not an input");
