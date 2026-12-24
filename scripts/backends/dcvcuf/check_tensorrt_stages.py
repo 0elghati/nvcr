@@ -27,8 +27,11 @@ BAND_FACTOR = 2.0
 
 
 def sha256(path):
+    digest = hashlib.sha256()  # hashlib.file_digest needs Python 3.11; Ubuntu 22.04 and JetPack 6 have 3.10
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while block := stream.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def parse_args(argv=None):
