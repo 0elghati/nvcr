@@ -1,9 +1,10 @@
 # DCVC-UF engines for the RTX 4070 at five more sizes (2026-12-24)
 
-`engine-assets-dcvcuf` has DCVC-UF for the `rtx4070-ubuntu2404` target at `1080p` only. The
+`engine-assets-dcvcuf` had DCVC-UF for the `rtx4070-ubuntu2404` target at `1080p` only. The
 archives of 16 November for `qcif`, `cif`, `360p`, `540p` and `720p` pass the
-[admission gate](../docs/releasing.md#engine-catalog-admission-gate) with NVCR 1.9.3 and need
-no rebuild. **Status: ready, not published.**
+[admission gate](../docs/releasing.md#engine-catalog-admission-gate) with NVCR 1.9.3 and needed
+no rebuild. **Status: published on 2026-12-24**
+([workflow run](https://github.com/0elghati/nvcr/actions/runs/51662003865)).
 
 ## The archives
 
@@ -50,6 +51,14 @@ those of the November evidence.
 PSNR-Y, native / exact: 37.04 / 36.95 dB (qcif), 32.51 / 32.50 (cif), 32.05 / 32.05 (360p),
 32.75 / 32.77 (540p), 26.65 / 26.64 (720p).
 
+## After publishing
+
+- The catalog has 12 entries and the 7 earlier ones are unchanged. GitHub's own digest and size
+  equal the catalog's for all 12.
+- The released 1.9.3 installer finds and installs all five sizes through the live catalog, and
+  each encodes and decodes 17 pictures at its size. The download links answer with the right
+  size; the archive contents were taken from the local files with the same digests.
+
 ## Small pictures need a small engine
 
 With an engine for `360p` or larger, native DCVC-UF at 176x144 can write a file that does not
@@ -87,5 +96,5 @@ entries every other target still finds the same engines.
 
 ## Not checked
 
-- An install from GitHub, which needs the publication.
+- Downloading an 840 MB archive from GitHub in full.
 - Whether the RTX 5060 Laptop's larger engines have the same problem at QCIF.

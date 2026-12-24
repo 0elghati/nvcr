@@ -133,7 +133,8 @@ way and refuses `--numerics native`; decode reads the profile from the stream.
 `--codec dcvc-uf` selects the experimental DCVC-UF codec. Install its engine with
 `nvcr-artifacts install --backend dcvcuf --profile 1080p` and name it for encode and
 decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`; it is not selected by picture
-size.
+size. Use the engine for your size: native files made at 176x144 with an engine for `360p`
+or larger may not decode.
 
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider
