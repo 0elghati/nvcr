@@ -159,8 +159,8 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 
 | Format | Writer | Current reader |
 |---|---|---|
-| NVAU v1 | Default writer for random-access units, and for every DCVC-UF and MLVC unit | Accepted |
-| Compact predicted unit | Default writer for DCVC-RT predicted units | Accepted; rejected by 1.7.0 and earlier |
+| NVAU v1 | Default writer for random-access units, and for every MLVC unit | Accepted |
+| Compact predicted unit | Default writer for DCVC-RT and DCVC-UF predicted units | Accepted; DCVC-RT's are rejected by 1.7.0 and earlier, DCVC-UF's by 1.10 and earlier |
 | NVAU v2 | Explicit sectioned writer; experimental | Accepted |
 | Other NVAU versions | None | Rejected |
 | NVCR packet envelope | Version 1, through `PacketIO`; not written by the CLI | Version 1 only |

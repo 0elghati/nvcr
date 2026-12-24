@@ -12,13 +12,16 @@
 #include "nvcr/runtime/registry.hpp"
 #include "nvcr/statistics/statistics.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -48,6 +51,24 @@ std::uint64_t read_u64(std::span<const std::byte> input, std::size_t offset) {
     return value;
 }
 
+// Little-endian base 128, as in NVCS records. Changes of either sign stay short.
+void append_change(std::vector<std::byte>& output, std::uint64_t change) {
+    auto value = (change << 1U) ^ (0U - (change >> 63U));
+    for (; value >= 0x80U; value >>= 7U) output.push_back(static_cast<std::byte>(value | 0x80U));
+    output.push_back(static_cast<std::byte>(value));
+}
+
+std::optional<std::uint64_t> read_change(std::span<const std::byte> input, std::size_t& offset) {
+    std::uint64_t value = 0;
+    for (unsigned shift = 0; shift < 64U && offset < input.size(); shift += 7U) {
+        const auto byte = std::to_integer<std::uint64_t>(input[offset++]);
+        if (shift == 63U && byte > 1U) return std::nullopt;
+        value |= (byte & 0x7FU) << shift;
+        if (byte < 0x80U) return (value >> 1U) ^ (0U - (value & 1U));
+    }
+    return std::nullopt;
+}
+
 // Upstream test_video.py schedule: frame types are decided once per step (one
 // intra frame or one eight-frame HT-S group), and HT-S feature memory resets
 // when the group ends at an index congruent to 1 modulo this interval. Every
@@ -62,6 +83,10 @@ constexpr std::uint32_t max_qp = 63;  // rows of the q-scale tables
 constexpr std::uint8_t reset_feature_memory_flag = 0x01;
 // UF splits a frame's entropy stream over 1-8 coders (upstream MAX_EC_PARALLEL).
 constexpr std::uint8_t max_entropy_parallel = 8;
+// The head byte of a compact unit's payload has the number of frames and of coders, each less one, in three bits.
+constexpr std::uint8_t compact_coders_shift = 3;
+constexpr std::uint8_t compact_reset_flag = 0x40;
+constexpr std::uint8_t compact_uneven_flag = 0x80;
 
 struct CodecPayload final {
     std::uint8_t entropy_parallel{};
@@ -70,24 +95,71 @@ struct CodecPayload final {
     std::span<const std::byte> bitstream;
 };
 
-std::vector<std::byte> make_payload(
-    FrameType type, const Encoded& encoded,
-    std::span<const Timestamp> timestamps, bool reset_feature_memory = false) {
-    const auto& magic = type == FrameType::intra ? intra_magic : predicted_magic;
+std::vector<std::byte> make_intra_payload(const Encoded& encoded, Timestamp timestamp) {
     std::vector<std::byte> output;
-    output.reserve(8 + timestamps.size() * 8 + encoded.bitstream.size());
-    output.insert(output.end(), magic.begin(), magic.end());
-    output.push_back(static_cast<std::byte>(timestamps.size()));
-    output.push_back(static_cast<std::byte>(encoded.entropy_parallel));
-    output.push_back(static_cast<std::byte>(
-        reset_feature_memory ? reset_feature_memory_flag : 0U));
-    output.push_back(std::byte{0});
-    for (const auto timestamp : timestamps)
-        append_u64(output, static_cast<std::uint64_t>(timestamp.count()));
+    output.reserve(16 + encoded.bitstream.size());
+    output.insert(output.end(), intra_magic.begin(), intra_magic.end());
+    output.insert(output.end(), {std::byte{1}, static_cast<std::byte>(encoded.entropy_parallel),
+                                 std::byte{0}, std::byte{0}});
+    append_u64(output, static_cast<std::uint64_t>(timestamp.count()));
     output.insert(output.end(), encoded.bitstream.begin(), encoded.bitstream.end());
     return output;
 }
 
+// The packet has the first frame's time. The others follow at equal distances, which is one number, or else each
+// distance is the change of the one before.
+std::vector<std::byte> make_compact_payload(
+    const Encoded& encoded, std::span<const Timestamp> timestamps, bool reset_feature_memory) {
+    std::vector<std::uint64_t> distances;
+    for (std::size_t index = 1; index < timestamps.size(); ++index)
+        distances.push_back(static_cast<std::uint64_t>(timestamps[index].count()) -
+                            static_cast<std::uint64_t>(timestamps[index - 1U].count()));
+    const bool uneven =
+        std::adjacent_find(distances.begin(), distances.end(), std::not_equal_to<>()) != distances.end();
+    std::vector<std::byte> output;
+    output.reserve(16 + encoded.bitstream.size());
+    output.push_back(static_cast<std::byte>(
+        (timestamps.size() - 1U) |
+        static_cast<std::size_t>(encoded.entropy_parallel - 1U) << compact_coders_shift |
+        (reset_feature_memory ? compact_reset_flag : 0U) | (uneven ? compact_uneven_flag : 0U)));
+    std::uint64_t last = 0;
+    for (const auto distance : distances) {
+        append_change(output, distance - last);
+        last = distance;
+        if (!uneven) break;
+    }
+    output.insert(output.end(), encoded.bitstream.begin(), encoded.bitstream.end());
+    return output;
+}
+
+Result<CodecPayload> parse_compact_payload(std::span<const std::byte> payload, Timestamp first) {
+    const auto head = std::to_integer<std::uint8_t>(payload.front());
+    const std::size_t count = (head & 7U) + 1U;
+    const bool uneven = (head & compact_uneven_flag) != 0;
+    CodecPayload parsed;
+    parsed.entropy_parallel = static_cast<std::uint8_t>(((head >> compact_coders_shift) & 7U) + 1U);
+    parsed.reset_feature_memory = (head & compact_reset_flag) != 0;
+    parsed.timestamps.push_back(first);
+    auto time = static_cast<std::uint64_t>(first.count());
+    std::uint64_t distance = 0;
+    std::size_t offset = 1;
+    for (std::size_t index = 1; index < count; ++index) {
+        if (index == 1U || uneven) {
+            const auto change = read_change(payload, offset);
+            if (!change)
+                return codec_error(ErrorCode::malformed_bitstream, "invalid DCVC-UF frame times");
+            distance += *change;
+        }
+        time += distance;
+        parsed.timestamps.emplace_back(static_cast<Timestamp::rep>(time));
+    }
+    parsed.bitstream = payload.subspan(offset);
+    if (parsed.bitstream.empty())
+        return codec_error(ErrorCode::malformed_bitstream, "DCVC-UF payload has no entropy stream");
+    return parsed;
+}
+
+// The payload of a full unit. NVCR up to 1.10 wrote every group like this.
 Result<CodecPayload> parse_payload(
     FrameType type, std::span<const std::byte> payload) {
     const auto& magic = type == FrameType::intra ? intra_magic : predicted_magic;
@@ -121,32 +193,30 @@ Result<CodecPayload> parse_payload(
         parsed.timestamps.emplace_back(static_cast<Timestamp::rep>(
             read_u64(payload, 8U + index * 8U)));
     parsed.bitstream = payload.subspan(header);
-    if (parsed.bitstream.size() >
-        static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        return codec_error(
-            ErrorCode::resource_exhausted, "DCVC-UF entropy stream is too large");
-    }
     return parsed;
 }
 
 // Exact streams state their numerics on intra units; the HT-S groups of the
-// sequence inherit it.
+// sequence inherit it, and like DCVC-RT's predicted units state only what the
+// intra unit does not.
 Result<Packet> wrap_access_unit(
     const RuntimeConfiguration& configuration, const codec::StreamNumerics& numerics,
     std::uint64_t index, FrameType type, std::uint32_t width, std::uint32_t height,
     Timestamp timestamp, std::vector<std::byte> payload) {
+    const auto max_bytes = configuration.runtime.max_packet_bytes;
+    const bool intra = type == FrameType::intra;
     AccessUnit access_unit{
         configuration.stream.bitstream_model_id,
         width,
         height,
         configuration.codec.intra_qp,
         type,
-        type == FrameType::intra,
+        intra,
         std::move(payload)};
-    auto serialized = numerics.exact() && type == FrameType::intra
-        ? numerics.serialize_random_access(std::move(access_unit), configuration.codec.id, index,
-                                           configuration.runtime.max_packet_bytes)
-        : AccessUnitIO::serialize(access_unit, configuration.runtime.max_packet_bytes);
+    auto serialized = !intra ? AccessUnitIO::serialize_compact(access_unit, max_bytes)
+        : numerics.exact()
+        ? numerics.serialize_random_access(std::move(access_unit), configuration.codec.id, index, max_bytes)
+        : AccessUnitIO::serialize(access_unit, max_bytes);
     if (!serialized) return serialized.error();
     return Packet(std::move(serialized.value()), timestamp, type);
 }
@@ -179,11 +249,9 @@ public:
             auto encoded = provider_->encode_intra(
                 frame, configuration_.codec.intra_qp);
             if (!encoded) return encoded.error();
-            const std::array timestamps{frame.timestamp()};
             auto packet = wrap_access_unit(
                 configuration_, numerics_, frame_index_, FrameType::intra, frame.width(), frame.height(),
-                frame.timestamp(),
-                make_payload(FrameType::intra, encoded.value(), timestamps));
+                frame.timestamp(), make_intra_payload(encoded.value(), frame.timestamp()));
             if (!packet) return packet.error();
             statistics_->record_encode(
                 packet.value().size(),
@@ -271,8 +339,7 @@ private:
         auto packet = wrap_access_unit(
             configuration_, numerics_, frame_index_, FrameType::predicted, width_, height_,
             timestamps.front(),
-            make_payload(FrameType::predicted, encoded.value(), timestamps,
-                         reset_feature_memory));
+            make_compact_payload(encoded.value(), timestamps, reset_feature_memory));
         if (!packet) return packet.error();
         statistics_->record_encode(
             packet.value().size(),
@@ -315,8 +382,15 @@ public:
             return codec_error(
                 ErrorCode::resource_exhausted,
                 "DCVC-UF packet exceeds configured limit");
-        auto access_unit = AccessUnitIO::deserialize(
-            packet.data(), configuration_.runtime.max_packet_bytes);
+        const bool compact = AccessUnitIO::is_compact(packet.data());
+        if (compact && !sequence_)
+            return codec_error(
+                ErrorCode::malformed_bitstream,
+                "compact access unit without a preceding random-access unit");
+        const auto max_bytes = configuration_.runtime.max_packet_bytes;
+        auto access_unit = compact
+            ? AccessUnitIO::deserialize_compact(packet.data(), *sequence_, max_bytes)
+            : AccessUnitIO::deserialize(packet.data(), max_bytes);
         if (!access_unit) return access_unit.error();
         if (access_unit.value().model_id !=
                 configuration_.stream.bitstream_model_id ||
@@ -330,13 +404,18 @@ public:
         // The numerics requirement is resolved before any decode work.
         auto compatible = numerics_.check(access_unit.value());
         if (!compatible) return compatible.error();
-        auto payload = parse_payload(
-            access_unit.value().frame_type, access_unit.value().payload);
+        auto payload = compact
+            ? parse_compact_payload(access_unit.value().payload, packet.timestamp())
+            : parse_payload(access_unit.value().frame_type, access_unit.value().payload);
         if (!payload) return payload.error();
+        if (payload.value().bitstream.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            return codec_error(ErrorCode::resource_exhausted, "DCVC-UF entropy stream is too large");
 
         const auto started = std::chrono::steady_clock::now();
         if (access_unit.value().frame_type == FrameType::intra) {
             reference_valid_ = false;
+            const auto& unit = access_unit.value();
+            sequence_ = AccessUnit{unit.model_id, unit.width, unit.height, unit.qp, unit.frame_type, true, {}};
             auto reset = provider_->reset_decoder_state();
             if (!reset) return reset.error();
             auto decoded = provider_->decode_intra(
@@ -393,6 +472,7 @@ public:
         outputs_.clear();
         flushed_ = false;
         reference_valid_ = false;
+        sequence_.reset();
         numerics_.reset();
         return provider_->reset_decoder_state();
     }
@@ -403,6 +483,7 @@ private:
     std::shared_ptr<Statistics> statistics_;
     codec::StreamNumerics numerics_;
     std::deque<Frame> outputs_;
+    std::optional<AccessUnit> sequence_;  // what compact units inherit from the last intra unit
     bool flushed_{};
     bool reference_valid_{};
 };
