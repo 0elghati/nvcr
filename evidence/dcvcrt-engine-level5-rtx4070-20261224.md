@@ -72,6 +72,31 @@ First 16 digits of the SHA-256 of `engine.sha256`:
 | 1080p current, level 2 | `ae4e4296c2de6376` |
 | 1080p, level 5 | `44dd17369677a9af` |
 
+## Release candidates
+
+Four archives for the RTX 4070, packaged with `scripts/package_engine_bundle.sh` and
+not published. The native ones hold the 20 runtime files; the others add the
+`nvcr.fx.v1` plans and programs.
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| `engine-assets`, 720p | 160,671,337 | `d59aa49bc7bc5d767b4225cfd32c7943831fb175ba26ed66b9f0d3cc810e398a` |
+| `engine-assets`, 1080p | 161,754,935 | `dc513c38cd51d9d21f6482de74abbc312701a51351ed3d852d2a29ecd632d199` |
+| `engine-assets-dcvcrt-fx`, 720p | 572,994,864 | `cee1b54fca91000ad42ba6e5dcd638f7cf446fe5dd87180b2ca11359a29d4364` |
+| `engine-assets-dcvcrt-fx`, 1080p | 574,170,404 | `3e42e307c5609220fa867d985d0328889de264c8ba5366a5070f7607a6f7ec9c` |
+
+| Gate | Result |
+|---|---|
+| Load all 16 plans per size with `trtexec` | No warnings |
+| nvcr.fx.v1 stages against the CPU reference, bit for bit | 11 of 11 identical, each at the profile size and at 64x64 |
+| Encode and decode 17 frames, source against extracted archive, NVCR 1.7.0 and `72a8645e` | Identical |
+| Native bundles, installers 1.4.0, 1.5.0, 1.6.0, 1.7.0 | Accepted |
+| Upload validation against the catalogs of 2026-12-24 | Passes; replaces the two RTX 4070 entries in each, nothing else |
+
+A plain `build_tensorrt.sh` bundle is rejected by installers 1.5.0 and 1.6.0, because
+it carries `p_encode.plan` and `p_display.plan`. The upload workflow now refuses such
+a bundle for `engine-assets`.
+
 ## Not checked
 
 Other GPUs, including Jetson, although the profiles apply to all of them; the four

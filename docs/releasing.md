@@ -124,7 +124,10 @@ A bundle with nvcr.fx.v1 plans carries their programs in `normative/`.
 Installers up to 1.6.0 reject DCVC-RT bundles with these plans, so those go to
 `engine-assets-dcvcrt-fx` and install with
 `nvcr-artifacts install --asset-release engine-assets-dcvcrt-fx`. The upload
-workflow refuses them on any other release.
+workflow refuses them on any other release. That includes `p_encode.plan` and
+`p_display.plan`, which `build_tensorrt.sh` always writes but only nvcr.fx.v1
+uses: a bundle for `engine-assets` leaves them out, along with their entries in
+`p_frame_manifest.json`, which installers up to 1.5.0 reject.
 
 `nvcr-engine-catalog.json` uses schema `nvcr.engine-catalog.v1`. Every entry
 records archive hash and size, codec/model/target/engine profiles, architecture,

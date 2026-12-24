@@ -793,14 +793,16 @@ class FxArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             bundle = Path(temporary) / "dcvcrt"
             bundle.mkdir()
-            (bundle / "p_encode.plan").write_bytes(b"")
+            (bundle / "p_synthesis.plan").write_bytes(b"")
             for release in ("engine-assets", None):
                 catalog_helper.check_asset_release(bundle, release)  # native: anywhere
-            (bundle / "p_synthesis.fx.plan").write_bytes(b"")
-            for release in ("engine-assets", None):
-                with self.assertRaisesRegex(SystemExit, "go to engine-assets-dcvcrt-fx"):
-                    catalog_helper.check_asset_release(bundle, release)
-            catalog_helper.check_asset_release(bundle, "engine-assets-dcvcrt-fx")
+            for name in ("p_encode.plan", "p_synthesis.fx.plan"):
+                (bundle / name).write_bytes(b"")
+                for release in ("engine-assets", None):
+                    with self.assertRaisesRegex(SystemExit, "go to engine-assets-dcvcrt-fx"):
+                        catalog_helper.check_asset_release(bundle, release)
+                catalog_helper.check_asset_release(bundle, "engine-assets-dcvcrt-fx")
+                (bundle / name).unlink()
             # Every DCVC-UF installer knows nvcr.fx.v1.
             uf = bundle.rename(Path(temporary) / "dcvcuf")
             catalog_helper.check_asset_release(uf, "engine-assets-dcvcuf")
