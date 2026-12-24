@@ -143,6 +143,19 @@ public:
     [[nodiscard]] virtual Result<ExecutableStage> load_stage(
         ExecutableStageDescriptor descriptor) = 0;
 
+    // The same for some stages at once, which a provider can load side by side.
+    // Returns them in the same order, or the first error.
+    [[nodiscard]] virtual Result<std::vector<ExecutableStage>> load_stages(
+        std::vector<ExecutableStageDescriptor> descriptors) {
+        std::vector<ExecutableStage> stages;
+        for (auto& descriptor : descriptors) {
+            auto loaded = load_stage(std::move(descriptor));
+            if (!loaded) return loaded.error();
+            stages.push_back(std::move(loaded.value()));
+        }
+        return stages;
+    }
+
     // True only when this session executes the profile exactly and its
     // implementation passes the profile's conformance suite.
     [[nodiscard]] virtual bool supports_numerics_profile(std::string_view profile) const noexcept {

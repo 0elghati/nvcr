@@ -832,6 +832,8 @@ public:
 
     [[nodiscard]] Result<session_api::ExecutableStage> load_stage(
         session_api::ExecutableStageDescriptor descriptor) override;
+    [[nodiscard]] Result<std::vector<session_api::ExecutableStage>> load_stages(
+        std::vector<session_api::ExecutableStageDescriptor> descriptors) override;
 
     // nvcr.intconv.v1 and nvcr.fx.v1 on SM 8.0 and newer.
     [[nodiscard]] bool supports_numerics_profile(std::string_view profile) const noexcept override;
@@ -875,7 +877,8 @@ private:
     [[nodiscard]] Result<session_api::ExecutableStage> load_exact_stage(
         session_api::ExecutableStageDescriptor descriptor);
     [[nodiscard]] Result<session_api::ExecutableStage> load_fx_stage(
-        session_api::ExecutableStageDescriptor descriptor);
+        session_api::ExecutableStageDescriptor descriptor);  // once there is an executor
+    [[nodiscard]] Result<void> create_fx_executor();
     // Runs an exact stage or a program of an FP16 pack.
     [[nodiscard]] Result<session_api::Completion> submit_program(
         const session_api::IExecutableStage& stage,

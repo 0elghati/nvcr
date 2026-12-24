@@ -356,14 +356,16 @@ Result<Program> load_program(const std::filesystem::path& directory, std::string
         return invalid("data file reference invalid");
     }
     const auto data_path = directory / file->string_value;
-    auto data_digest = detail::sha256_file(data_path, subsystem);
-    if (!data_digest) return data_digest.error();
-    if (data_digest.value() != sha->string_value) {
+    std::ifstream stream(data_path, std::ios::binary | std::ios::ate);
+    std::string data(stream ? static_cast<std::size_t>(stream.tellg()) : 0U, '\0');
+    stream.seekg(0);
+    if (!stream.read(data.data(), static_cast<std::streamsize>(data.size()))) {
+        return Error(ErrorCode::io_error, "cannot read " + data_path.string(), std::string(subsystem));
+    }
+    if (detail::sha256_text(data) != sha->string_value) {
         return Error(ErrorCode::digest_mismatch, "fx program data digest mismatch: " + data_path.string(),
                      std::string(subsystem));
     }
-    std::ifstream stream(data_path, std::ios::binary);
-    const std::string data((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 
     Program program;
     program.name = std::string(stage);

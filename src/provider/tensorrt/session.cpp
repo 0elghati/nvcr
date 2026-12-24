@@ -2,6 +2,7 @@
 
 #include "../../common/json.hpp"
 #include "../../common/sha256.hpp"
+#include "../../deterministic/parallel.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <NvInferVersion.h>
@@ -433,12 +434,18 @@ Result<std::map<std::string, std::string>> validate_bundle_hashes(
         }
     }
     if (checksums.empty()) return backend_error("engine.sha256 lists no files");
-    for (const auto& [name, digest] : checksums) {
-        auto actual = detail::sha256_file(root / name, subsystem);
-        if (!actual) return actual.error();
-        if (actual.value() != digest) {
-            return backend_error("engine bundle SHA-256 mismatch: " + name);
-        }
+    // Bundles have hundreds of megabytes.
+    const std::vector<std::pair<std::string, std::string>> files(checksums.begin(), checksums.end());
+    std::vector<Result<void>> checked(files.size());
+    deterministic::parallel_for(static_cast<std::int32_t>(files.size()), [&](std::int32_t item) {
+        const auto index = static_cast<std::size_t>(item);
+        const auto& [name, digest] = files[index];
+        const auto actual = detail::sha256_file(root / name, subsystem);
+        if (!actual) checked[index] = actual.error();
+        else if (actual.value() != digest) checked[index] = backend_error("engine bundle SHA-256 mismatch: " + name);
+    });
+    for (const auto& file : checked) {
+        if (!file) return file.error();
     }
     return checksums;
 }
@@ -1640,15 +1647,45 @@ Result<session_api::ExecutableStage> TensorRTExecutionSession::load_fx_stage(
                          std::string(subsystem));
         }
     }
-    if (!fx_executor_) {
-        auto created = cuda::FxExecutor::create(stream_);
-        if (!created) return created.error();
-        fx_executor_ = std::move(created.value());
-    }
     auto loaded = fx_executor_->load(std::move(program.value()));
     if (!loaded) return loaded.error();
     return session_api::ExecutableStage(
         std::make_shared<const TensorRTFxStage>(std::move(descriptor), owner_id_, loaded.value()));
+}
+
+Result<std::vector<session_api::ExecutableStage>> TensorRTExecutionSession::load_stages(
+    std::vector<session_api::ExecutableStageDescriptor> descriptors) {
+    const bool exact = std::all_of(descriptors.begin(), descriptors.end(), [](const auto& descriptor) {
+        return descriptor.numerics_profile == numerics::fx_v1;
+    });
+    if (!exact || !supports_numerics_profile(numerics::fx_v1)) return IProviderSession::load_stages(std::move(descriptors));
+    if (auto created = create_fx_executor(); !created) return created.error();
+    // Exact programs are read, checked and rearranged by the CPU, which takes longer than anything else at the start.
+    std::vector<session_api::ExecutableStage> stages(descriptors.size());
+    std::vector<Result<void>> loaded(descriptors.size());
+    deterministic::parallel_for(static_cast<std::int32_t>(descriptors.size()), [&](std::int32_t item) {
+        const auto index = static_cast<std::size_t>(item);
+        try {
+            auto stage = load_fx_stage(std::move(descriptors[index]));
+            if (stage) stages[index] = std::move(stage.value());
+            else loaded[index] = stage.error();
+        } catch (const std::exception& exception) {  // must not leave its thread
+            loaded[index] = Error(ErrorCode::resource_exhausted, std::string("cannot load an exact stage: ") + exception.what(),
+                                  std::string(subsystem));
+        }
+    });
+    for (const auto& stage : loaded) {
+        if (!stage) return stage.error();
+    }
+    return stages;
+}
+
+Result<void> TensorRTExecutionSession::create_fx_executor() {
+    if (fx_executor_) return {};
+    auto created = cuda::FxExecutor::create(stream_);
+    if (!created) return created.error();
+    fx_executor_ = std::move(created.value());
+    return {};
 }
 
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_exact_stage(
@@ -1829,7 +1866,12 @@ Result<session_api::ExecutableStage> TensorRTExecutionSession::find_program(
 
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_stage(
     session_api::ExecutableStageDescriptor descriptor) {
-    if (descriptor.numerics_profile == numerics::fx_v1) return load_fx_stage(std::move(descriptor));
+    if (descriptor.numerics_profile == numerics::fx_v1) {
+        if (supports_numerics_profile(numerics::fx_v1)) {
+            if (auto created = create_fx_executor(); !created) return created.error();
+        }
+        return load_fx_stage(std::move(descriptor));
+    }
     auto normative = deterministic::is_normative(descriptor);
     if (!normative) return normative.error();
     if (normative.value()) return load_exact_stage(std::move(descriptor));

@@ -45,7 +45,7 @@ public:
     ~FxExecutor();
 
     // Proves from the weights that the kernels compute every node exactly, uploads them, and returns the program's
-    // number. A program they cannot compute exactly is refused.
+    // number. A program they cannot compute exactly is refused. Several threads can load programs at the same time.
     [[nodiscard]] Result<std::size_t> load(deterministic::fx::Program program);
 
     // Enqueues the nodes that `outputs` need, starting from `inputs`. Any tensor of the program can be either, so a
