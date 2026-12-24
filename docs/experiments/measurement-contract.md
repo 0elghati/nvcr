@@ -63,7 +63,7 @@ first ten measured frames. Both paths synchronize the CUDA device before and
 after each frame. This explicit policy permits comparison but inhibits overlap;
 it must accompany reported throughput. The timer includes the ending barrier.
 
-NVCR 1.1.0 to 1.8.0 did not follow that last rule: their timer stopped before the
+NVCR 1.1.0 to 1.9.0 did not follow that last rule: their timer stopped before the
 ending barrier. Encoding a predicted picture leaves the reference update running
 on the GPU, so those versions report its codec interval 30 to 40 % too low
 (DCVC-RT, 1080p, GOP 100, QP 21, RTX 4070: 14.4 ms instead of 22.4). Decode and
