@@ -1,10 +1,41 @@
 # Artifact registry strategy
 
-Status: deferred design revisit; no backend migration or roadmap reprioritization
-is approved by this document.
+Status: OCI was tested on one machine on 2026-12-24. Recommendation: stay with
+GitHub Releases. No migration is approved by this document, and a hosted
+registry has not been tried.
 
 This note separates two decisions that are currently coupled: where bundles are
 stored and how NVCR discovers, validates, selects, publishes, and retires them.
+
+## Result of the OCI test
+
+[Evidence](../evidence/oci-prototype-20261224.md), for
+[issue 284](https://github.com/0elghati/nvcr/issues/284):
+
+- OCI works with a standard client: fixed digests, capabilities readable before the
+  download, refusal of changed content, and offline folders.
+- Its large gain is shared content between TensorRT bundles: a second picture
+  size of DCVC-RT costs 304 MB instead of 696.
+- The model directories for the `cuda` provider need none of that. There is one per
+  codec, 261 and 313 MB, for all sizes and every GPU from Ampere on. Only updates
+  gain from layers, and two files on a release give the same.
+- ORAS 1.5 starts a stopped layer again. Downloads from Releases can continue.
+- OCI would not cure the ignored catalogue download or parallel uploads that drop
+  each other's entries. Both are faults of the workflow.
+
+Next steps on Releases:
+
+1. Publish model directories in a release of their own, with the digest in each file
+   name and without replacing files. The existing releases keep their names, because
+   clients reject others.
+2. Let the catalogue list several files per model, so that programs and FP16 pack
+   update separately.
+3. In the upload workflow, stop when the catalogue cannot be downloaded, and allow
+   one upload per release at a time.
+4. Add the capability fields of the test's annotations to the next catalogue version.
+
+Look at OCI again if bundles per GPU and size stay the main product, or if private
+registries, mirrors or container volumes become a requirement.
 
 ## Current state
 
@@ -63,7 +94,8 @@ target-specific bundles most closely match OCI artifacts.
 
 ### Smallest useful OCI prototype
 
-Use OCI without redesigning bundle contents:
+Done, on localhost only: see [the result](#result-of-the-oci-test). The plan was to
+use OCI without redesigning bundle contents:
 
 - publish one existing deterministic bundle archive as one OCI artifact layer;
 - give the artifact and config NVCR-specific media types;
@@ -73,9 +105,8 @@ Use OCI without redesigning bundle contents:
 
 GitHub Container Registry is the first host to evaluate because it preserves the
 current GitHub access model, but the format and client must remain registry
-neutral. Splitting every TensorRT plan into a separate OCI layer is deferred
-until measurements show that layer-level reuse materially reduces transfer or
-storage cost.
+neutral. The test also measured shared content as separate layers: worthwhile for
+TensorRT bundles, not for model directories.
 
 ## Workstream 2: registry and lifecycle mechanism
 
@@ -130,6 +161,8 @@ only unreferenced artifacts after a retention period.
 
 ## Migration path
 
+Only if the decision changes in favour of OCI:
+
 1. Dual-publish one target/profile to GitHub Releases and OCI, then verify
    archive bytes, bundle manifest, pull-back validation, and runtime smoke.
 2. Add an explicit experimental OCI source; do not change the default or remove
@@ -157,9 +190,8 @@ only unreferenced artifacts after a retention period.
 
 ## Open decisions
 
-- OCI host and signing trust model;
-- ORAS-based publishing versus a native client;
-- one archive layer versus measured multi-layer reuse;
+- whether to try a hosted registry at all, given the result above;
+- signing trust model, on either host;
 - index sharding threshold and mirror policy; and
 - exact-plan versus canonical dynamic-plan preference after controlled tests.
 
