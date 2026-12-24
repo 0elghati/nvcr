@@ -163,6 +163,11 @@ compatibility, while breaking changes require a major release. Applications
 should be rebuilt when upgrading; cross-release ABI compatibility is not
 guaranteed.
 
+A live sender can steer a running encoder: `nvcr_set_bit_rate` whenever the link changes,
+`nvcr_request_keyframe` when a receiver joins or reports a lost packet, which it sees as
+`NVCR_ERROR_INVALID_DATA`. Both take effect with the next packet. The C++ `Runtime` has the
+same three functions, with `set_qp`.
+
 The C interface changes incompatibly only together with `NVCR_C_API_VERSION`. Its
 functions are additive between releases, but binaries should still be rebuilt when
 upgrading.

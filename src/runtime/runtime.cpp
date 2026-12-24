@@ -1,5 +1,7 @@
 #include "nvcr/runtime/runtime.hpp"
 
+#include "rate_control.hpp"
+
 #include "nvcr/codec/runtime.hpp"
 #include "nvcr/logging/logger.hpp"
 #include "nvcr/memory/memory_pool.hpp"
@@ -10,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <utility>
 
 namespace nvcr {
@@ -34,8 +37,17 @@ struct Runtime::Impl final {
     std::unique_ptr<IEncoderSession> encoder;
     std::unique_ptr<IDecoderSession> decoder;
     std::deque<Packet> earlier;  // units from before a requested keyframe
+    std::optional<runtime::RateControl> rate_control;
     mutable std::mutex mutex;
     RuntimeState state{RuntimeState::initializing};
+
+    Result<Packet> receive_unit() {
+        auto packet = encoder->receive_access_unit();
+        if (packet && rate_control) {
+            rate_control->coded(packet.value().size(), packet.value().frame_type() == FrameType::intra);
+        }
+        return packet;
+    }
 };
 
 Runtime::Runtime(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -155,6 +167,12 @@ Result<void> Runtime::send_frame(const Frame& frame) {
         return Error(ErrorCode::invalid_argument, "cannot encode an empty frame", "runtime");
     }
     try {
+        if (impl_->rate_control) {
+            const auto qp = impl_->rate_control->qp(
+                frame.timestamp(), static_cast<double>(frame.width()) * frame.height(),
+                impl_->encoder->starts_sequence());
+            if (auto set = impl_->encoder->set_qp(qp); !set) return set;
+        }
         return impl_->encoder->send_frame(frame);
     } catch (const std::exception& e) {
         return Error(ErrorCode::backend_error, e.what(), "runtime");
@@ -173,7 +191,7 @@ Result<Packet> Runtime::receive_access_unit() {
         impl_->earlier.pop_front();
         return packet;
     }
-    return impl_->encoder->receive_access_unit();
+    return impl_->receive_unit();
 }
 
 Result<void> Runtime::request_keyframe() {
@@ -183,7 +201,7 @@ Result<void> Runtime::request_keyframe() {
     if (auto flushed = flush_encoder(); !flushed) return flushed;
     std::scoped_lock lock(impl_->mutex);
     for (;;) {
-        auto packet = impl_->encoder->receive_access_unit();
+        auto packet = impl_->receive_unit();
         if (!packet) {
             if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
             return impl_->encoder->reset();
@@ -200,7 +218,22 @@ Result<void> Runtime::set_qp(std::uint32_t qp) {
         return Error(ErrorCode::invalid_argument, "the QP must be in [0, 63]", "runtime");
     }
     std::scoped_lock lock(impl_->mutex);
+    impl_->rate_control.reset();
     return impl_->encoder->set_qp(qp);
+}
+
+Result<void> Runtime::set_bit_rate(std::uint64_t bits_per_second) {
+    if (!impl_) {
+        return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
+    }
+    if (bits_per_second == 0U) {
+        return Error(ErrorCode::invalid_argument, "the bit rate must be positive", "runtime");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    const auto rate = static_cast<double>(bits_per_second);
+    if (impl_->rate_control) impl_->rate_control->set_rate(rate);
+    else impl_->rate_control.emplace(rate);
+    return {};
 }
 
 // ---------------------------------------------------------------------------

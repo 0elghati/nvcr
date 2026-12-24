@@ -236,6 +236,11 @@ nvcr_status nvcr_request_keyframe(nvcr_context* context) {
     return guarded(context->error, [&] { return context->runtime.request_keyframe(); });
 }
 
+nvcr_status nvcr_set_bit_rate(nvcr_context* context, uint64_t bits_per_second) {
+    if (context == nullptr) return NVCR_ERROR_INVALID_ARGUMENT;
+    return guarded(context->error, [&] { return context->runtime.set_bit_rate(bits_per_second); });
+}
+
 nvcr_status nvcr_set_qp(nvcr_context* context, uint32_t qp) {
     if (context == nullptr) return NVCR_ERROR_INVALID_ARGUMENT;
     return guarded(context->error, [&] { return context->runtime.set_qp(qp); });

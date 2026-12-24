@@ -57,6 +57,10 @@ public:
         static_cast<void>(qp);
         return Error(ErrorCode::not_implemented, "this codec cannot change its QP", "codec");
     }
+
+    // Whether the next frame starts a sequence with an intra unit, if the codec
+    // can tell.
+    [[nodiscard]] virtual bool starts_sequence() const { return false; }
 };
 
 class IDecoderSession {

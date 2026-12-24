@@ -153,6 +153,7 @@ target_sources(
         src/capi/nvcr_c.cpp
         src/runtime/frame.cpp
         src/runtime/packet.cpp
+        src/runtime/rate_control.cpp
         src/runtime/registry.cpp
         src/runtime/runtime.cpp
         src/statistics/statistics.cpp

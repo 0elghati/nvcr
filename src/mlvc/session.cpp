@@ -405,6 +405,9 @@ public:
         shared_.configuration.codec.intra_qp = qp;
         return {};
     }
+    [[nodiscard]] bool starts_sequence() const override {
+        return !scheduler_ || scheduler_->plan().frame_class == FrameClass::intra;
+    }
 
 private:
     [[nodiscard]] Result<void> select_canvas(const Frame& frame) {

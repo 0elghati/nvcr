@@ -213,6 +213,10 @@ public:
     }
 
     [[nodiscard]] Result<void> set_qp(std::uint32_t qp) { return backend_->set_qp(qp); }
+    [[nodiscard]] bool starts_sequence() const {
+        const auto next = encoder_state_.next_frame_type();
+        return next && next.value() == FrameType::intra;
+    }
 
     void reset_encoder() noexcept {
         encoder_state_.reset();
@@ -290,6 +294,7 @@ public:
     }
 
     [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override { return core_->set_qp(qp); }
+    [[nodiscard]] bool starts_sequence() const override { return core_->starts_sequence(); }
 
 private:
     std::shared_ptr<SessionCore> core_;

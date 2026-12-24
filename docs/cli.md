@@ -134,7 +134,8 @@ nvcr encode \
 ```
 
 For encode, `--frames N` limits the number of input frames submitted.
-`--frames 0` processes complete frames to end of input. `--gop-size 1`
+`--bitrate 2M` keeps to a bit rate instead of a QP: it chooses the QP of every access unit
+from what the units before cost. `--frames 0` processes complete frames to end of input. `--gop-size 1`
 explicitly selects all-intra development mode. Normal operation uses I/P
 coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 `--engine-dir` override their defaults.
