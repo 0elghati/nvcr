@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <list>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -79,11 +80,16 @@ struct Loaded final {
     [[nodiscard]] std::size_t find(std::string_view tensor) const {
         return static_cast<std::size_t>(std::find(tensor_names.begin(), tensor_names.end(), tensor) - tensor_names.begin());
     }
+    // Room for some data, zeros so far. Returns its offset.
+    std::size_t add(std::size_t bytes) {
+        const auto offset = round_up(host.size(), std::size_t{256});
+        host.resize(offset + bytes);
+        return offset;
+    }
     // Keeps a copy and returns its offset.
     template <class T>
     std::size_t keep(const std::vector<T>& values) {
-        const auto offset = round_up(host.size(), std::size_t{256});
-        host.resize(offset + values.size() * sizeof(T));
+        const auto offset = add(values.size() * sizeof(T));
         std::memcpy(host.data() + offset, values.data(), values.size() * sizeof(T));
         return offset;
     }
@@ -108,32 +114,29 @@ RowBounds bounds(const exact::Gemm& op, std::size_t row) {
 
 // The order in which product_kernel reads weights: tiles of rows; parts of the inputs; the low, then the high signed
 // digits; 8 rows by 16 inputs back to back. A warp's 8 F rows are arranged so that each thread finishes 2 F neighbours.
-void arrange(const exact::Gemm& op, const fx::Product& layer, std::vector<std::int8_t>& weights,
-             std::vector<fx::ProductRow>& rows) {
-    const auto inputs = static_cast<std::size_t>(op.in_channels);
+void arrange(const exact::Gemm& op, const fx::Product& layer, std::byte* weights, std::vector<fx::ProductRow>& rows) {
+    constexpr int line_inputs = 16;
     const int tile_rows = 32 * layer.fragments;
     const int own = 2 * layer.fragments;
-    rows.assign(static_cast<std::size_t>(layer.row_tiles * tile_rows), {});
-    weights.assign(rows.size() * static_cast<std::size_t>(layer.inputs) * 2U, 0);
     for (int row = 0; row < op.out_channels; ++row) {
         const int tile = row / tile_rows;
         const int in_warp = row % (4 * own);
         const int j = in_warp % own;
         const int line = row % tile_rows - in_warp + 8 * (j / 2) + 2 * (in_warp / own) + j % 2;
         const auto r = static_cast<std::size_t>(row);
+        const auto* from = op.weights.data() + r * static_cast<std::size_t>(op.in_channels);
         std::int64_t sum = 0;
-        for (std::size_t k = 0; k < inputs; ++k) {
-            const std::int32_t weight = op.weights[r * inputs + k];
-            sum += weight;
-            const std::int32_t low = ((weight + 128) & 255) - 128;
-            const int input = static_cast<int>(k);
+        for (int input = 0; input < op.in_channels; input += line_inputs, from += line_inputs) {
             const int part = input / layer.part * layer.part;
             const int width = std::min(layer.part, layer.inputs - part);
-            const auto at = static_cast<std::size_t>(tile * layer.inputs + part) * static_cast<std::size_t>(2 * tile_rows) +
-                static_cast<std::size_t>((line / 8 * (width / 16) + (input - part) / 16) * fx::line_bytes + line % 8 * 16 +
-                                         (input - part) % 16);
-            weights[at] = static_cast<std::int8_t>(low);
-            weights[at + static_cast<std::size_t>(tile_rows * width)] = static_cast<std::int8_t>((weight - low) >> 8);
+            auto* low = weights + static_cast<std::size_t>(tile * layer.inputs + part) * static_cast<std::size_t>(2 * tile_rows) +
+                (line / 8 * (width / line_inputs) + (input - part) / line_inputs) * fx::line_bytes + line % 8 * line_inputs;
+            auto* high = low + tile_rows * width;
+            for (int k = 0; k < std::min(line_inputs, op.in_channels - input); ++k) {
+                sum += from[k];
+                low[k] = static_cast<std::byte>(from[k] & 255);  // as a signed digit, which the high one makes up for
+                high[k] = static_cast<std::byte>((from[k] + 128) >> 8 & 255);
+            }
         }
         const int shift = op.shift[r];
         const std::int64_t constant = op.bias[r] + (std::int64_t{1} << (shift - 1)) - digit_offset * sum;
@@ -180,10 +183,10 @@ Result<void> load_gemm(Node& node, const std::vector<exact::DeltaTable>& tables,
     layer.check_sums = sum > exact::stored_max;
     reach[node.is.output] = std::min(sum, exact::stored_max);
 
-    std::vector<std::int8_t> weights;
-    std::vector<fx::ProductRow> rows;
-    arrange(op, layer, weights, rows);
-    offsets = {program.keep(weights), program.keep(rows)};
+    std::vector<fx::ProductRow> rows(static_cast<std::size_t>(layer.row_tiles * 32 * layer.fragments));
+    const auto weights = program.add(rows.size() * static_cast<std::size_t>(layer.inputs) * 2U);
+    arrange(op, layer, program.host.data() + weights, rows);
+    offsets = {weights, program.keep(rows)};
     op.weights = {};
     op.bias = {};
     op.shift = {};
@@ -694,6 +697,8 @@ struct FxExecutor::Impl final {
     std::byte* workspace{nullptr};
     std::size_t workspace_bytes{0};
     std::list<Loaded> programs;
+    int device{0};
+    std::mutex uploading;
 
     ~Impl() {
         if (run_on.failed != nullptr) static_cast<void>(cudaStreamSynchronize(run_on.stream));
@@ -704,7 +709,6 @@ struct FxExecutor::Impl final {
 
     Result<void> open(cudaStream_t stream) {
         run_on.stream = stream;
-        int device = 0;
         if (auto status = check(cudaGetDevice(&device), "cudaGetDevice"); !status) return status;
         if (auto status = check(cudaDeviceGetAttribute(&run_on.cores, cudaDevAttrMultiProcessorCount, device),
                                 "cudaDeviceGetAttribute"); !status) {
@@ -726,6 +730,9 @@ struct FxExecutor::Impl final {
         program.name = std::move(source.name);
         program.tensor_names = std::move(source.tensor_names);
         program.channels.assign(source.tensor_channels.begin(), source.tensor_channels.end());
+        std::size_t weights = 0;
+        for (const auto& node : source.nodes) weights += node.gemm.weights.size() * sizeof(std::int16_t);
+        program.host.reserve(weights + weights / 8U);  // tiles and the rest need a little more
         std::vector<std::size_t> curves;
         for (const auto& table : source.delta_tables) curves.push_back(program.keep(table.dc));
         std::vector<std::int64_t> reach(program.channels.size(), exact::stored_max);
@@ -783,6 +790,8 @@ struct FxExecutor::Impl final {
             reach[node.is.output] = std::min(out, exact::stored_max);
         }
 
+        const std::lock_guard one_at_a_time(uploading);
+        if (auto status = check(cudaSetDevice(device), "cudaSetDevice"); !status) return status.error();
         void* memory = nullptr;
         if (auto status = check(cudaMalloc(&memory, program.host.size()), "cannot allocate the weights"); !status) {
             return status.error();

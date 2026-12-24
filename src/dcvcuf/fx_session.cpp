@@ -102,11 +102,11 @@ public:
             auto normative = normative_stages(configuration);
             if (!normative) return normative.error();
             if (!normative.value()) return fail("the fx session needs the nvcr.fx.v1 profile");
-            for (auto descriptor : normative.value()->descriptors) {
-                const auto id = descriptor.stage_id;
-                auto loaded = session_->load_stage(std::move(descriptor));
-                if (!loaded) return loaded.error();
-                stages_[id] = std::move(loaded.value());
+            auto exact = session_->load_stages(normative.value()->descriptors);
+            if (!exact) return exact.error();
+            for (auto& stage : exact.value()) {
+                const auto id = stage->descriptor().stage_id;
+                stages_[id] = std::move(stage);
             }
             const auto& root = configuration.artifacts.intra_engine_path;
             using Dims = std::vector<api::DimensionBounds>;

@@ -1,5 +1,6 @@
 #include "sha256.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -10,6 +11,18 @@
 #include <span>
 #include <sstream>
 #include <utility>
+#include <vector>
+
+// Tests also build the portable code alone.
+#if defined(__x86_64__) && !defined(NVCR_PORTABLE_SHA256)
+#define NVCR_X86_SHA256 1
+#else
+#define NVCR_X86_SHA256 0
+#endif
+#if NVCR_X86_SHA256
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 
 namespace nvcr::detail {
 namespace {
@@ -28,32 +41,120 @@ constexpr std::array<std::uint32_t, 64> round_constants{
     0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
 };
 
+using State = std::array<std::uint32_t, 8>;
+
+// Both take `blocks` blocks of 64 bytes into the state.
+void transform_portable(State& state, const std::byte* data, std::size_t blocks) {
+    for (; blocks > 0; --blocks, data += 64) {
+        std::array<std::uint32_t, 64> words{};
+        for (std::size_t index = 0; index < 16U; ++index) {
+            for (std::size_t byte = 0; byte < 4U; ++byte) {
+                words[index] = words[index] << 8U | std::to_integer<std::uint32_t>(data[index * 4U + byte]);
+            }
+        }
+        for (std::size_t index = 16U; index < words.size(); ++index) {
+            const auto s0 = std::rotr(words[index - 15U], 7) ^
+                std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
+            const auto s1 = std::rotr(words[index - 2U], 17) ^
+                std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
+            words[index] = words[index - 16U] + s0 + words[index - 7U] + s1;
+        }
+        auto [a, b, c, d, e, f, g, h] = state;
+        for (std::size_t index = 0; index < words.size(); ++index) {
+            const auto s1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+            const auto choose = (e & f) ^ (~e & g);
+            const auto temporary1 = h + s1 + choose + round_constants[index] + words[index];
+            const auto s0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+            const auto majority = (a & b) ^ (a & c) ^ (b & c);
+            h = g;
+            g = f;
+            f = e;
+            e = d + temporary1;
+            d = c;
+            c = b;
+            b = a;
+            a = temporary1 + s0 + majority;
+        }
+        const State added{a, b, c, d, e, f, g, h};
+        for (std::size_t word = 0; word < state.size(); ++word) state[word] += added[word];
+    }
+}
+
+#if NVCR_X86_SHA256
+// With the CPU's SHA instructions, several times as fast.
+__attribute__((target("sha,sse4.1"))) void transform_x86(State& state, const std::byte* data, std::size_t blocks) {
+    const auto load = [](const void* from) { return _mm_loadu_si128(static_cast<const __m128i*>(from)); };
+    const auto big_endian = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
+    const auto badc = _mm_shuffle_epi32(load(&state[0]), 0xb1);
+    const auto hgfe = _mm_shuffle_epi32(load(&state[4]), 0x1b);
+    auto abef = _mm_alignr_epi8(badc, hgfe, 8);
+    auto cdgh = _mm_blend_epi16(hgfe, badc, 0xf0);
+    for (; blocks > 0; --blocks, data += 64) {
+        const auto abef_before = abef;
+        const auto cdgh_before = cdgh;
+        __m128i words[4];  // the last 16
+        for (std::size_t four = 0; four < 16U; ++four) {
+            auto& next = words[four % 4U];
+            if (four < 4U) {
+                next = _mm_shuffle_epi8(load(data + 16U * four), big_endian);
+            } else {
+                const auto& last = words[(four + 3U) % 4U];
+                next = _mm_add_epi32(_mm_sha256msg1_epu32(next, words[(four + 1U) % 4U]),
+                                     _mm_alignr_epi8(last, words[(four + 2U) % 4U], 4));
+                next = _mm_sha256msg2_epu32(next, last);
+            }
+            const auto added = _mm_add_epi32(next, load(&round_constants[4U * four]));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, added);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(added, 0x0e));
+        }
+        abef = _mm_add_epi32(abef, abef_before);
+        cdgh = _mm_add_epi32(cdgh, cdgh_before);
+    }
+    const auto feba = _mm_shuffle_epi32(abef, 0x1b);
+    const auto dchg = _mm_shuffle_epi32(cdgh, 0xb1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(&state[0]), _mm_blend_epi16(feba, dchg, 0xf0));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(&state[4]), _mm_alignr_epi8(dchg, feba, 8));
+}
+
+bool has_sha_instructions() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) != 0 && (b >> 29U & 1U) != 0U && __builtin_cpu_supports("sse4.1");
+}
+#endif
+
+void transform(State& state, const std::byte* data, std::size_t blocks) {
+#if NVCR_X86_SHA256
+    static const bool fast = has_sha_instructions();
+    if (fast) return transform_x86(state, data, blocks);
+#endif
+    transform_portable(state, data, blocks);
+}
+
 class Sha256 final {
 public:
     void update(std::span<const std::byte> input) {
         total_bytes_ += input.size();
-        for (const auto byte : input) {
-            buffer_[buffer_size_++] = std::to_integer<std::uint8_t>(byte);
-            if (buffer_size_ == buffer_.size()) {
-                transform(buffer_);
-                buffer_size_ = 0;
-            }
+        if (buffer_size_ > 0) {
+            const auto taken = std::min(input.size(), buffer_.size() - buffer_size_);
+            std::copy_n(input.begin(), taken, buffer_.begin() + static_cast<std::ptrdiff_t>(buffer_size_));
+            buffer_size_ += taken;
+            input = input.subspan(taken);
+            if (buffer_size_ < buffer_.size()) return;
+            transform(state_, buffer_.data(), 1);
         }
+        transform(state_, input.data(), input.size() / buffer_.size());
+        buffer_size_ = input.size() % buffer_.size();
+        std::copy_n(input.end() - static_cast<std::ptrdiff_t>(buffer_size_), buffer_size_, buffer_.begin());
     }
 
     [[nodiscard]] std::array<std::uint8_t, 32> finish() {
         const auto bit_length = static_cast<std::uint64_t>(total_bytes_) * 8U;
-        buffer_[buffer_size_++] = 0x80U;
-        if (buffer_size_ > 56U) {
-            while (buffer_size_ < buffer_.size()) buffer_[buffer_size_++] = 0U;
-            transform(buffer_);
-            buffer_size_ = 0;
-        }
-        while (buffer_size_ < 56U) buffer_[buffer_size_++] = 0U;
+        std::array<std::byte, 72> end{std::byte{0x80}};  // zeros up to a full block, and the length
+        const auto zeros = (119U - buffer_size_) % 64U;
         for (std::size_t index = 0; index < 8U; ++index) {
-            buffer_[63U - index] = static_cast<std::uint8_t>(bit_length >> (index * 8U));
+            end[zeros + 8U - index] = static_cast<std::byte>(bit_length >> (index * 8U));
         }
-        transform(buffer_);
+        update(std::span(end.data(), zeros + 9U));
 
         std::array<std::uint8_t, 32> digest{};
         for (std::size_t word = 0; word < state_.size(); ++word) {
@@ -66,62 +167,11 @@ public:
     }
 
 private:
-    void transform(const std::array<std::uint8_t, 64>& block) {
-        std::array<std::uint32_t, 64> words{};
-        for (std::size_t index = 0; index < 16U; ++index) {
-            const auto offset = index * 4U;
-            words[index] = (static_cast<std::uint32_t>(block[offset]) << 24U) |
-                (static_cast<std::uint32_t>(block[offset + 1U]) << 16U) |
-                (static_cast<std::uint32_t>(block[offset + 2U]) << 8U) |
-                static_cast<std::uint32_t>(block[offset + 3U]);
-        }
-        for (std::size_t index = 16U; index < words.size(); ++index) {
-            const auto s0 = std::rotr(words[index - 15U], 7) ^
-                std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
-            const auto s1 = std::rotr(words[index - 2U], 17) ^
-                std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
-            words[index] = words[index - 16U] + s0 + words[index - 7U] + s1;
-        }
-
-        auto a = state_[0];
-        auto b = state_[1];
-        auto c = state_[2];
-        auto d = state_[3];
-        auto e = state_[4];
-        auto f = state_[5];
-        auto g = state_[6];
-        auto h = state_[7];
-        for (std::size_t index = 0; index < words.size(); ++index) {
-            const auto s1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
-            const auto choose = (e & f) ^ (~e & g);
-            const auto temporary1 = h + s1 + choose + round_constants[index] + words[index];
-            const auto s0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
-            const auto majority = (a & b) ^ (a & c) ^ (b & c);
-            const auto temporary2 = s0 + majority;
-            h = g;
-            g = f;
-            f = e;
-            e = d + temporary1;
-            d = c;
-            c = b;
-            b = a;
-            a = temporary1 + temporary2;
-        }
-        state_[0] += a;
-        state_[1] += b;
-        state_[2] += c;
-        state_[3] += d;
-        state_[4] += e;
-        state_[5] += f;
-        state_[6] += g;
-        state_[7] += h;
-    }
-
-    std::array<std::uint32_t, 8> state_{
+    State state_{
         0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
         0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U,
     };
-    std::array<std::uint8_t, 64> buffer_{};
+    std::array<std::byte, 64> buffer_{};
     std::size_t buffer_size_{};
     std::size_t total_bytes_{};
 };
@@ -146,7 +196,7 @@ Result<std::string> sha256_files(
     std::span<const std::filesystem::path> paths,
     std::string_view subsystem) {
     Sha256 sha256;
-    std::array<std::byte, 1024U * 1024U> buffer{};
+    std::vector<std::byte> buffer(1024U * 1024U);
     for (const auto& path : paths) {
         std::ifstream input(path, std::ios::binary);
         if (!input) {

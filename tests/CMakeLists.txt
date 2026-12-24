@@ -212,6 +212,17 @@ target_link_libraries(nvcr_fx_reference_tests PRIVATE NVCR::nvcr)
 nvcr_set_project_warnings(nvcr_fx_reference_tests)
 add_test(NAME nvcr_fx_reference COMMAND nvcr_fx_reference_tests)
 
+add_executable(nvcr_sha256_tests sha256_tests.cpp)
+# The same without the CPU's SHA instructions.
+add_executable(nvcr_sha256_portable_tests sha256_tests.cpp "${PROJECT_SOURCE_DIR}/src/common/sha256.cpp")
+target_compile_definitions(nvcr_sha256_portable_tests PRIVATE NVCR_PORTABLE_SHA256)
+foreach(test nvcr_sha256 nvcr_sha256_portable)
+    target_include_directories(${test}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(${test}_tests PRIVATE NVCR::nvcr)
+    nvcr_set_project_warnings(${test}_tests)
+    add_test(NAME ${test} COMMAND ${test}_tests)
+endforeach()
+
 add_executable(nvcr_fx_program_tests fx_program_tests.cpp)
 target_include_directories(nvcr_fx_program_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(nvcr_fx_program_tests PRIVATE NVCR::nvcr)
