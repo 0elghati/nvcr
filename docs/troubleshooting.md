@@ -165,8 +165,8 @@ nvcr-artifacts inspect /path/to/bundle --json
 ```
 
 **Fix.** Decode on the encoding target, or re-encode on the decoding target.
-To make a stream portable, encode it with `--numerics nvcr.intconv.v1`; it
-then decodes bit-identically on every provider in the
+To make a stream portable, encode it with `--numerics nvcr.fx.v1`; every
+provider then makes the same entropy decisions, in the
 [capability matrix](compatibility.md#dcvc-rt-capability-matrix) that
 implements the profile.
 
@@ -176,10 +176,10 @@ configuration.
 
 ## An exact-numerics stream is refused
 
-**Symptom.** Decode of a stream encoded with `--numerics nvcr.intconv.v1` stops
+**Symptom.** Encode with `--numerics nvcr.fx.v1`, or decode of such a stream, stops
 before the first frame with `incompatible precision: ... requires
-nvcr.intconv.v1, which ... does not implement`, `missing artifact:
-normative program ... is unavailable`, or `incompatible target: stream's
+nvcr.fx.v1, which ... does not implement`, `missing artifact: the engine
+bundle has no nvcr.fx.v1 program ...`, or `incompatible target: stream's
 numerics profile or normative programs differ from this decoder's`.
 
 **What it means.** The stream names exact numerics and the digest of the
@@ -188,12 +188,17 @@ its provider does not implement the profile (ONNX Runtime CUDA and QNN do
 not), its bundle has no `normative/` directory, or its programs differ.
 Nothing is decoded, so no wrong frames are written.
 
-**Check.** The bundle must contain `normative/<stage>.detprog.json` for every
-DCVC-RT normative stage, exported from the same model release as the
-encoder's bundle.
+**Check.** The bundle must contain `normative/<stage>.fxprog.json` for every
+normative stage, exported from the same model release as the encoder's bundle.
+The normal DCVC-RT engines (`engine-assets`) have none.
 
 **Fix.** Decode with TensorRT (SM 8.0 or newer) or ONNX Runtime CPU, using a
-bundle built from the same model release. Rebuild a bundle's programs with
+bundle from the same model release. For DCVC-RT, install one with
+`nvcr-artifacts install --profile PROFILE --asset-release engine-assets-dcvcrt-fx`;
+to build one, see [exact stages](dcvcrt-artifacts.md#add-the-exact-stages).
+
+The older profile `nvcr.intconv.v1` fails the same way. No published engine
+carries its programs (`normative/<stage>.detprog.json`); add them to a local bundle with
 `scripts/backends/dcvcrt/export_normative_programs.sh MODEL_DIR BUNDLE/normative`.
 
 ## TensorRT or CUDA version mismatch

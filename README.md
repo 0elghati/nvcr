@@ -4,19 +4,23 @@ NVCR is a native C++ runtime for running neural video codecs as usable
 applications. It gives a learned compression method the parts it needs in
 practice: encode and decode sessions, GPU execution, compatible inference
 engines, a versioned bitstream, a command-line tool, packages, and containers.
-DCVC-RT streams decode on the provider and target that encoded them; streams
-encoded with exact numerics (`--numerics nvcr.intconv.v1`) decode bit-identically
-on every provider that implements the profile. See
-[cross-target decode](docs/cross-target-decode.md) and the
-[capability matrix](docs/compatibility.md#dcvc-rt-capability-matrix).
 
-[DCVC-RT](https://github.com/microsoft/DCVC) is NVCR's first codec integration.
-[MLVC](https://github.com/microsoft/MLVC) is an experimental second codec that
-runs Microsoft's published ONNX bundles through ONNX Runtime; see the
-[MLVC integration](docs/mlvc-integration.md).
-It provides the learned compression method and models. NVCR provides the
-runtime around it, so the same architecture can later host other codecs and
-execution providers.
+| Codec | `--codec` | Status |
+|---|---|---|
+| [DCVC-RT](https://github.com/microsoft/DCVC) | `dcvc-rt` (default) | Supported, through TensorRT on NVIDIA GPUs |
+| [DCVC-UF](https://github.com/microsoft/DCVC) (HT-S model) | `dcvc-uf` | Experimental, through TensorRT |
+| [MLVC](https://github.com/microsoft/MLVC) | `mlvc` | Experimental; see the [MLVC integration](docs/mlvc-integration.md) |
+
+The codecs provide the compression methods and models; NVCR provides the runtime
+around them.
+
+A stream normally decodes only on the GPU model and engine that made it. A
+DCVC-RT or DCVC-UF stream encoded with `--numerics nvcr.fx.v1` uses exact integer
+arithmetic wherever the decoder must agree with the encoder, so it decodes on
+every provider that implements this profile. So far that is shown between
+TensorRT on an RTX 4070 and ONNX Runtime on a CPU; see the
+[capability matrix](docs/compatibility.md#dcvc-rt-capability-matrix) and
+[cross-target decode](docs/cross-target-decode.md).
 
 ## What NVCR provides
 
@@ -28,11 +32,28 @@ execution providers.
 - `NVAU`, NVCR's versioned access-unit format for carrying compressed video.
 - Native packages, Docker images, a CLI, and tested Linux and Jetson workflows.
 
-## Run NVCR on Linux
+## What you need
 
-The default path is a native Linux installation on Ubuntu 24.04 x86_64 with an
-NVIDIA GPU supported by the public engine catalog, CUDA 12.8, and TensorRT 10.9.
-You will also need Python 3, `curl`, `tar`, `sha256sum`, and network access.
+- Ubuntu 24.04 on x86_64, with Python 3 and `curl`.
+- An NVIDIA GPU with a published engine and its driver. Engines are made for the
+  RTX 4070, RTX 5060 Laptop and RTX 3050 Laptop. Other GPUs of compute capability
+  8.9 or 12.0 (most of the RTX 40 and 50 series) share an engine that has not been
+  tested on each model.
+- CUDA 12.8 and TensorRT 10.9. From NVIDIA's repository, NVCR needs two packages
+  (a 2 GB download):
+
+```bash
+curl -fsSLo /tmp/cuda-keyring.deb \
+  https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+sudo apt-get install -y /tmp/cuda-keyring.deb
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  cuda-cudart-12-8 libnvinfer10=10.9.0.34-1+cuda12.8
+```
+
+For Jetson, Windows and Docker, see the [table below](#other-environments).
+
+## Run NVCR on Linux
 
 Resolve the current stable release once and install the QCIF engine for the
 detected GPU:
@@ -84,6 +105,49 @@ The run lists `dcvc-rt` and `tensorrt`, encodes and decodes four frames, and
 writes a 152064-byte reconstruction. NVCR is a lossy codec, so the
 reconstruction is not expected to be byte-identical to the input.
 
+NVCR uses the network only to install. Encoding and decoding work offline and
+never download, export or build a model. Install one engine for each picture size
+you use: `qcif`, `cif`, `360p`, `540p`, `720p` or `1080p`.
+
+## Exact streams
+
+`nvcr.fx.v1` needs an engine that carries the exact programs. They are published
+for the RTX 4070 and RTX 5060 Laptop. In the same shell as above:
+
+```bash
+nvcr-artifacts install --profile qcif --asset-release engine-assets-dcvcrt-fx
+nvcr encode \
+  -i "$NVCR_WORK_DIR/input.yuv" \
+  -o "$NVCR_WORK_DIR/exact.nvcr" \
+  -s 176x144 -r 30 --frames 4 --gop-size 2 --qp 32 --numerics nvcr.fx.v1
+nvcr decode \
+  -i "$NVCR_WORK_DIR/exact.nvcr" \
+  -o "$NVCR_WORK_DIR/exact.yuv" \
+  --quality-metrics "$NVCR_WORK_DIR/input.yuv"
+```
+
+The stream names its profile, so decoding needs no option.
+
+This engine takes the place of the normal one for its size, and files that you
+encoded earlier without `--numerics` are then refused. The old engine stays under
+`~/.local/share/nvcr/engines/bundles`; pass its folder with `--engine-dir` to decode
+them.
+
+## DCVC-UF
+
+DCVC-UF has its own engines (about 850 MB for one size). For the RTX 4070 only
+`1080p` is published; the RTX 5060 Laptop has every size. Name the engine when
+you encode and decode:
+
+```bash
+nvcr-artifacts install --backend dcvcuf --profile 1080p
+export NVCR_DCVCUF_BUNDLE="$HOME/.local/share/nvcr/engines/profiles/dcvcuf/1080p"
+nvcr encode --codec dcvc-uf -i input-1080p.yuv -o output-uf.nvcr -s 1920x1080 -r 30
+nvcr decode --codec dcvc-uf -i output-uf.nvcr -o reconstructed-1080p.yuv
+```
+
+Add `--numerics nvcr.fx.v1` when encoding for an exact stream.
+
 ## Results
 
 The matched evaluation compares NVCR/TensorRT FP16 with Python/PyTorch FP16
@@ -125,6 +189,8 @@ These deployment records are separate from the matched Python comparison.
 The [result inventory](results/README.md) links the matched records and
 historical reports.
 
+## Other environments
+
 | Environment | Procedure |
 |---|---|
 | Linux x86_64 with Docker | [Docker encode/decode procedure](docs/first-run.md#linux-x86_64-with-an-nvidia-gpu-and-docker) |
@@ -148,21 +214,21 @@ flowchart LR
     Catalog[Engine catalog] --> Resolver[Artifact resolver]
     Resolver --> Provider
     Runtime --> NVAU[NVAU access units]
-    DCVCRT[DCVC-RT<br/>current codec] -.-> Codec
-    TensorRT[TensorRT<br/>current provider] -.-> Provider
+    DCVCRT[DCVC-RT, DCVC-UF, MLVC] -.-> Codec
+    TensorRT[TensorRT, ONNX Runtime] -.-> Provider
 ```
 
-DCVC-RT is the first codec integration; TensorRT is the current execution
-provider. NVCR keeps these boundaries separate so later codecs and providers
-can use the same runtime. See [Architecture](docs/architecture.md) for the
-data flow and extension points.
+Codecs and execution providers are separate, so each can be added without
+changing the other. See [Architecture](docs/architecture.md) for the data flow and
+extension points.
 
 ## Current scope
 
-NVCR currently supports DCVC-RT with TensorRT FP16 on NVIDIA Linux: native
-x86_64 packages and containers, native AArch64 packages for Jetson Orin, and
-Windows-hosted execution through Docker Desktop/WSL 2. CPU builds cover runtime
-and format contracts, but do not run neural inference.
+The supported path is DCVC-RT with TensorRT FP16 on NVIDIA Linux: native x86_64
+packages and containers, native AArch64 packages for Jetson Orin, and
+Windows-hosted execution through Docker Desktop/WSL 2. DCVC-UF and MLVC are
+experimental. CPU builds cover runtime and format contracts, but do not run
+neural inference.
 
 NVCR follows semantic versioning: patch and minor releases preserve public API
 compatibility, while breaking changes require a major release. Applications

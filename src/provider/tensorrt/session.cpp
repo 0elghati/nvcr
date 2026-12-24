@@ -441,8 +441,11 @@ Result<std::map<std::string, std::string>> validate_bundle_hashes(
         const auto index = static_cast<std::size_t>(item);
         const auto& [name, digest] = files[index];
         const auto actual = detail::sha256_file(root / name, subsystem);
-        if (!actual) checked[index] = actual.error();
-        else if (actual.value() != digest) checked[index] = backend_error("engine bundle SHA-256 mismatch: " + name);
+        if (!actual || actual.value() != digest) {
+            checked[index] = backend_error("engine bundle file " + name +
+                (actual ? " is damaged (SHA-256 mismatch)" : " is missing or unreadable") +
+                "; install the bundle again: nvcr-artifacts install");
+        }
     });
     for (const auto& file : checked) {
         if (!file) return file.error();

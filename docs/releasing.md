@@ -34,6 +34,24 @@ Each application archive must:
   datasets, and generated streams;
 - retain all required licenses and notices.
 
+## First run
+
+Before publishing, check the exact archive as a new user would use it. On an x86_64
+host with Docker, a supported GPU, CUDA 12.8 and TensorRT 10.9:
+
+```bash
+python3 scripts/first_run_acceptance.py \
+  --package dist/nvcr-vX.Y.Z-linux-x86_64-nvidia.tar.gz --output first-run.json
+```
+
+It installs the archive in a clean Ubuntu 24.04 container by running the README
+quick start, cuts the network, and encodes and decodes again. It fails on network
+access, on files outside the installation, on any model export or engine build, and
+when a damaged or missing part is not refused with a clear message. The result
+file records the versions and identities used. `--section "Exact streams"` after
+`--section "Run NVCR on Linux"` runs that README section too. Run it from the
+release tag: it serves the installer of the checkout.
+
 ## Rate and quality
 
 Before publishing a release that changes a codec, its engines, its stream format

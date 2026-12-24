@@ -1,0 +1,426 @@
+{
+  "schema": "nvcr.first-run-acceptance.v1",
+  "started_at": "2026-12-24T18:55:24+00:00",
+  "package": {
+    "file": "nvcr-v1.9.3-linux-x86_64-nvidia.tar.gz",
+    "sha256": "9096c632fe69a316f87be9eefde5c038d684b9cf3f0512f5dba58be8905f547c"
+  },
+  "quick_start": {
+    "sections": [
+      "Run NVCR on Linux"
+    ],
+    "sha256": "8bc9a2e53a428d7adb091f7fd5db918b763db58bb58eee183ff73d11eed6be2c"
+  },
+  "engine": {
+    "catalogs": {
+      "engine-assets": {
+        "sha256": "8c74baada03926ebcd3e8504db87aa8a748ca0b42222145682afc19331a67115",
+        "source": "https://github.com/0elghati/nvcr/releases/download/engine-assets/nvcr-engine-catalog.json"
+      }
+    },
+    "archives": [
+      {
+        "filename": "nvcr-engines-rtx4070-ubuntu2404-dcvcrt-cvpr2025-qcif.tar.gz",
+        "sha256": "ad3215592c2079b8719c7ac1deb19c99e5bd039d94d24a331eb364c300efed61",
+        "size_bytes": 160145262
+      }
+    ],
+    "inspect": {
+      "compute_capability": "8.9",
+      "device_name": "NVIDIA GeForce RTX 4070",
+      "engine_profile_id": "qcif",
+      "engine_profile_sha256": "6398fdbf8a2a48945518085f0deb9e5ead5cdfd4f3124d2dc42123a396af9089",
+      "file_count": 20,
+      "kind": "engine",
+      "model_profile_id": "dcvcrt-cvpr2025",
+      "model_profile_sha256": "3aaa4e2f3d309090e2947e065ce9d6be8456b01d14fde8a05f87f0daed348246",
+      "path": "/home/user/.local/share/nvcr/engines/bundles/dcvcrt/rtx4070-ubuntu2404/qcif/ad3215592c2079b8719c7ac1deb19c99e5bd039d94d24a331eb364c300efed61",
+      "precision": "fp16",
+      "schema": "nvcr.engine-bundle.v2",
+      "target_profile_sha256": "277e2a154011a1b070b40807ab78a09c7e6296838449a259b8e6b94f20af9db0",
+      "tensorrt": "10.9.0"
+    }
+  },
+  "environment": {
+    "image": "sha256:5fc133c19c3249c04ecb6a1a5f3cea6d3b486ddfcb0f8ee266cecbd715c0d4ec",
+    "system_libraries": [
+      "libcudart.so.12.8.90",
+      "libnvinfer.so.10.9.0",
+      "libnvinfer_builder_resource.so.10.9.0",
+      "libnvinfer_builder_resource_win.so.10.9.0",
+      "libnvinfer_dispatch.so.10.9.0",
+      "libnvinfer_lean.so.10.9.0",
+      "libnvinfer_plugin.so.10.9.0",
+      "libnvinfer_vc_plugin.so.10.9.0"
+    ],
+    "device": {
+      "architecture": "x86_64",
+      "compute_capability_major": 8,
+      "compute_capability_minor": 9,
+      "cuda_runtime_version": 12080,
+      "device_id": 0,
+      "device_name": "NVIDIA GeForce RTX 4070",
+      "multiprocessor_count": 46,
+      "operating_system": "linux",
+      "tensorrt_version_major": 10,
+      "tensorrt_version_minor": 9,
+      "tensorrt_version_patch": 0
+    }
+  },
+  "network": {
+    "online_requests": [
+      "https://api.github.com/repos/0elghati/nvcr/releases/latest",
+      "https://raw.githubusercontent.com/0elghati/nvcr/v1.9.3/scripts/install.sh",
+      "https://api.github.com/repos/0elghati/nvcr/releases/tags/v1.9.3",
+      "https://github.com/0elghati/nvcr/releases/download/v1.9.3/nvcr-v1.9.3-linux-x86_64-nvidia.tar.gz",
+      "https://github.com/0elghati/nvcr/releases/download/v1.9.3/nvcr-v1.9.3-linux-x86_64-nvidia.tar.gz.sha256",
+      "https://api.github.com/repos/0elghati/nvcr/releases/tags/engine-assets",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets/nvcr-engine-catalog.json",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets/nvcr-engines-rtx4070-ubuntu2404-dcvcrt-cvpr2025-qcif.tar.gz"
+    ],
+    "offline_interfaces": [
+      "lo"
+    ]
+  },
+  "refusals": [
+    {
+      "name": "no GPU, CUDA or TensorRT",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.53,
+      "message": "nvcr-artifacts: could not detect GPU device_name, compute_capability_major, compute_capability_minor, multiprocessor_count; CUDA runtime version; TensorRT version. NVCR needs an NVIDIA GPU and its driver, CUDA, and TensorRT: https://github.com/0elghati/nvcr/blob/main/docs/installation.md"
+    },
+    {
+      "name": "damaged package",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.19,
+      "message": "nvcr-install: nvcr-vdamaged-linux-x86_64-nvidia.tar.gz is damaged or incomplete; nothing was installed. Run the installer again"
+    },
+    {
+      "name": "damaged engine archive",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.64,
+      "message": "nvcr-artifacts: downloaded SHA-256 mismatch: nvcr-engines-rtx4070-ubuntu2404-dcvcrt-cvpr2025-qcif.tar.gz"
+    },
+    {
+      "name": "GPU without a published engine",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.36,
+      "message": "nvcr-artifacts: no compatible published dcvcrt engine was found for x86_64 NVIDIA GeForce RTX 4070 SM 8.9 (46 multiprocessors), CUDA runtime 12080, TensorRT 10.9.0; published targets: ['x86_64 NVIDIA GeForce RTX 5060 Laptop GPU TensorRT 10.9.0 CUDA runtime 12080']; NVCR does not build engines automatically\u2014follow docs/dcvcrt-artifacts.md to build a target-local engine manually"
+    },
+    {
+      "name": "unknown profile",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.24,
+      "message": "nvcr-artifacts: unsupported dcvcrt engine profile: 4k; expected one of qcif, cif, 360p, 540p, 720p, 1080p; detected x86_64 NVIDIA GeForce RTX 4070 SM 8.9 (46 multiprocessors), CUDA runtime 12080, TensorRT 10.9.0; available=['1080p', '360p', '540p', '720p', 'cif', 'qcif']"
+    },
+    {
+      "name": "picture size without a bundle",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.1,
+      "message": "nvcr: open: dependency unavailable: no installed TensorRT engine bundle for profile cif; run: nvcr-artifacts install --profile cif"
+    },
+    {
+      "name": "picture size beyond every profile",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.1,
+      "message": "nvcr: open: invalid argument: no automatic TensorRT engine profile covers 3840x2160 (the largest is 1920x1080); name an engine profile or an engine directory"
+    },
+    {
+      "name": "missing bundle",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.1,
+      "message": "nvcr: open: dependency unavailable: no installed TensorRT engine bundle for profile qcif; run: nvcr-artifacts install --profile qcif"
+    },
+    {
+      "name": "damaged bundle file",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.35,
+      "message": "nvcr: tensorrt: backend error: engine bundle file p_prior.plan is damaged (SHA-256 mismatch); install the bundle again: nvcr-artifacts install"
+    },
+    {
+      "name": "incomplete bundle",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.41,
+      "message": "nvcr: tensorrt: backend error: engine bundle file p_prior.plan is missing or unreadable; install the bundle again: nvcr-artifacts install"
+    },
+    {
+      "name": "bundle for another GPU",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.44,
+      "message": "nvcr: tensorrt: backend error: TensorRT engine bundle was built for NVIDIA GeForce RTX 5060 Laptop GPU (SM 12.0, 26 multiprocessors) but selected device 0 is NVIDIA GeForce RTX 4070 (SM 8.9, 46 multiprocessors); hardware compatibility class is exact; rebuild the engine directory on the selected device"
+    },
+    {
+      "name": "no usable GPU",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.12,
+      "message": "nvcr: tensorrt: backend error: cudaSetDevice failed: no CUDA-capable device is detected"
+    },
+    {
+      "name": "exact numerics without their programs",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.38,
+      "message": "nvcr: codec.fx: missing artifact: the engine bundle has no nvcr.fx.v1 program i_prior in /home/user/cases/native/normative; install a bundle for exact numerics (docs/cross-target-decode.md)"
+    },
+    {
+      "name": "DCVC-UF without an engine",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.11,
+      "message": "nvcr: dcvcuf: missing artifact: DCVC-UF needs an engine directory or NVCR_DCVCUF_BUNDLE; install one: nvcr-artifacts install --backend dcvcuf --profile 1080p"
+    },
+    {
+      "name": "damaged stream",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.1,
+      "message": "nvcr: cli.sequence: malformed bitstream: truncated record"
+    },
+    {
+      "name": "install without a network",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.13,
+      "message": "nvcr-artifacts: cannot download https://api.github.com/repos/0elghati/nvcr/releases/tags/engine-assets: <urlopen error [Errno -3] Temporary failure in name resolution>"
+    }
+  ],
+  "traces": {
+    "codecs": {
+      "calls": 15,
+      "violations": []
+    },
+    "providers": {
+      "calls": 15,
+      "violations": []
+    },
+    "version": {
+      "calls": 15,
+      "violations": []
+    },
+    "artifacts-version": {
+      "calls": 573,
+      "violations": []
+    },
+    "provider": {
+      "calls": 15,
+      "violations": []
+    },
+    "compatibility": {
+      "calls": 15,
+      "violations": []
+    },
+    "inspect": {
+      "calls": 642,
+      "violations": []
+    },
+    "validate": {
+      "calls": 702,
+      "violations": []
+    },
+    "device": {
+      "calls": 692,
+      "violations": []
+    },
+    "encode-input": {
+      "calls": 214,
+      "violations": []
+    },
+    "encode-detailed": {
+      "calls": 220,
+      "violations": []
+    },
+    "decode-detailed": {
+      "calls": 219,
+      "violations": []
+    },
+    "decode-input": {
+      "calls": 218,
+      "violations": []
+    }
+  },
+  "psnr_yuv_db": {
+    "input": 53.012808,
+    "detailed": 36.605097
+  },
+  "output_sha256": {
+    "detailed-offline.nvcr": "2de021dfd8805dc95dc600937f6bc14c8b2fec10cdd72990b4cd1d5d3a093714",
+    "input-offline.nvcr": "b7b4bc3ab66a824e0518236d126f53cef00c570c38c2f7e1ff46931cfdf09994",
+    "output.nvcr": "b7b4bc3ab66a824e0518236d126f53cef00c570c38c2f7e1ff46931cfdf09994",
+    "detailed-offline.yuv": "f7a0e3acc9965dd45c82ec29072cddeb03468672506bda3944c2706f9431c35e",
+    "detailed.yuv": "a9574dc849db0a4c4d2c952cc0b42ccf6a84ddc594e1391ec592e5c189aca360",
+    "input-offline.yuv": "9a11922eedaaac7f6807865a74b6782ac46a99cefa678f1048f6b4ed6beafb4e",
+    "input.yuv": "6bc339e9d63e25080ad249f75a484036e2614a38df3ad2f460b708f02de09cb8",
+    "reconstructed.yuv": "9a11922eedaaac7f6807865a74b6782ac46a99cefa678f1048f6b4ed6beafb4e"
+  },
+  "stream": {
+    "container": "NVCS 2",
+    "bytes": 1701,
+    "access_unit": "NVAU 1",
+    "width": 176,
+    "height": 144,
+    "qp": 32,
+    "model": "dcvcrt",
+    "numerics": "native"
+  },
+  "runtime": {
+    "nvcr": "nvcr 1.9.3",
+    "codec": "dcvc-rt",
+    "provider": {
+      "Provider": "tensorrt",
+      "name": "NVIDIA TensorRT",
+      "version": "10.9.0",
+      "fp16": "yes",
+      "int8": "yes",
+      "dynamic shapes": "yes",
+      "cuda graphs": "yes",
+      "target device": "cuda"
+    }
+  },
+  "checked_from": {
+    "revision": "1261f38b46929a89b10b6ab3710808e8535ab00d",
+    "dirty": false
+  },
+  "steps": [
+    {
+      "name": "quick-start",
+      "passed": true,
+      "seconds": 3.44
+    },
+    {
+      "name": "installed-files",
+      "passed": true,
+      "seconds": 0.06
+    },
+    {
+      "name": "driver cache after quick start",
+      "passed": true,
+      "seconds": 0.06
+    },
+    {
+      "name": "repair",
+      "passed": true,
+      "seconds": 2.37
+    },
+    {
+      "name": "package-manifest",
+      "passed": true,
+      "seconds": 0.08
+    },
+    {
+      "name": "libraries",
+      "passed": true,
+      "seconds": 0.23
+    },
+    {
+      "name": "detailed-input",
+      "passed": true,
+      "seconds": 0.07
+    },
+    {
+      "name": "providers",
+      "passed": true,
+      "seconds": 0.1
+    },
+    {
+      "name": "version",
+      "passed": true,
+      "seconds": 0.1
+    },
+    {
+      "name": "codecs",
+      "passed": true,
+      "seconds": 0.1
+    },
+    {
+      "name": "artifacts-version",
+      "passed": true,
+      "seconds": 0.16
+    },
+    {
+      "name": "compatibility",
+      "passed": true,
+      "seconds": 0.1
+    },
+    {
+      "name": "provider",
+      "passed": true,
+      "seconds": 0.11
+    },
+    {
+      "name": "inspect",
+      "passed": true,
+      "seconds": 0.17
+    },
+    {
+      "name": "validate",
+      "passed": true,
+      "seconds": 0.29
+    },
+    {
+      "name": "device",
+      "passed": true,
+      "seconds": 0.23
+    },
+    {
+      "name": "encode-input",
+      "passed": true,
+      "seconds": 0.71
+    },
+    {
+      "name": "encode-detailed",
+      "passed": true,
+      "seconds": 0.74
+    },
+    {
+      "name": "decode-detailed",
+      "passed": true,
+      "seconds": 0.69
+    },
+    {
+      "name": "decode-input",
+      "passed": true,
+      "seconds": 0.72
+    },
+    {
+      "name": "driver cache after offline use",
+      "passed": true,
+      "seconds": 0.05
+    },
+    {
+      "name": "output-files",
+      "passed": true,
+      "seconds": 0.06
+    }
+  ],
+  "seconds": 14.9,
+  "failures": [],
+  "passed": true
+}

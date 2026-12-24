@@ -7,7 +7,7 @@ backend="${NVCR_BACKEND:-dcvcrt}"
 prefix="${NVCR_PREFIX:-$HOME/.local/nvcr}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 engine_root="${NVCR_ENGINE_ROOT:-$data_home/nvcr/engines}"
-asset_release="${NVCR_ENGINE_ASSET_RELEASE:-engine-assets}"
+asset_release="${NVCR_ENGINE_ASSET_RELEASE:-}"
 device_id=0
 run_tests=0
 install_engines=1
@@ -28,7 +28,7 @@ Options:
   --backend NAME          Backend to install (default: $backend)
   --profile NAME [...]    Install one or more profiles; may be repeated
   --device-id N           CUDA device used for engine matching (default: 0)
-  --asset-release TAG     Rolling engine release tag (default: $asset_release)
+  --asset-release TAG     Rolling engine release tag (default: the backend's own)
   --prefix DIR            NVCR binary install prefix (default: $prefix)
   --engine-root DIR       Engine install root (default: $engine_root)
   --no-engines            Install only the NVCR binary package
@@ -177,7 +177,10 @@ download_asset "$package_asset.sha256"
 (
     cd "$download_dir"
     sha256sum -c "$package_asset.sha256"
-)
+) || {
+    echo "nvcr-install: $package_asset is damaged or incomplete; nothing was installed. Run the installer again" >&2
+    exit 1
+}
 mkdir -p "$prefix"
 tar -xzf "$download_dir/$package_asset" -C "$prefix" --strip-components=1
 
@@ -186,11 +189,13 @@ if ((install_engines)); then
     artifact_args=(
         install
         --repo "$repo"
-        --asset-release "$asset_release"
         --backend "$backend"
         --device-id "$device_id"
         --engine-root "$engine_root"
     )
+    if [[ -n "$asset_release" ]]; then
+        artifact_args+=(--asset-release "$asset_release")
+    fi
     for profile in "${profiles[@]}"; do
         artifact_args+=(--profile "$profile")
     done
@@ -217,6 +222,10 @@ if ((install_engines)); then
 Engine root:
   $engine_root
 
-NVCR selects the installed resolution profile automatically during encode and decode.
 EOF_ENGINES
+    if [[ "$backend" == dcvcrt ]]; then
+        echo "NVCR selects the installed resolution profile automatically during encode and decode."
+    else
+        echo "Pass the engine to encode and decode: --engine-dir $engine_root/profiles/$backend/PROFILE"
+    fi
 fi

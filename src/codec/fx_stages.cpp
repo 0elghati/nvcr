@@ -55,7 +55,13 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
     std::vector<NormativeStageIdentity> identities;
     for (const auto& [component, inputs, outputs] : stages) {
         auto digest = deterministic::fx::program_digest(directory, component);
-        if (!digest) return digest.error();
+        if (!digest) {
+            return Error(ErrorCode::missing_artifact,
+                         "the engine bundle has no " + std::string(numerics::fx_v1) + " program " +
+                             std::string(component) + " in " + directory.string() +
+                             "; install a bundle for exact numerics (docs/cross-target-decode.md)",
+                         "codec.fx");
+        }
         auto bytes = detail::sha256_bytes(digest.value());
         if (!bytes) return Error(ErrorCode::internal_error, "program digest is not SHA-256", "codec.fx");
         identities.push_back(NormativeStageIdentity{std::string(component), *bytes});

@@ -132,7 +132,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
                 ErrorCode::invalid_argument,
                 "no automatic TensorRT engine profile covers " + std::to_string(options.width) +
                     "x" + std::to_string(options.height) +
-                    "; name an engine profile or an engine directory");
+                    " (the largest is 1920x1080); name an engine profile or an engine directory");
         }
         engine_dir = engine_profile_dir(
             default_engine_root(), options.backend == "default" ? "dcvcrt" : options.backend, profile);

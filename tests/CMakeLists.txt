@@ -25,6 +25,9 @@ if(Python3_Interpreter_FOUND)
         NAME nvcr_native_installer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/install_script_tests.py")
     add_test(
+        NAME nvcr_first_run_acceptance_rules
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/first_run_acceptance_tests.py")
+    add_test(
         NAME nvcr_onboarding_tools
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/onboarding_tools_tests.py")
     add_test(
