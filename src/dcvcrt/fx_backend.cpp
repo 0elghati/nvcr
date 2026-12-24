@@ -200,6 +200,8 @@ public:
     }
 
     Result<CodecEncodeResult> encode(const Frame& frame, FrameType type, const SequenceStateView& state) override {
+        auto supported = check_frame_dimensions(frame.width(), frame.height());
+        if (!supported) return supported.error();
         try {
             return type == FrameType::intra ? encode_intra(frame, state) : encode_predicted(frame, state);
         } catch (const std::exception& exception) {

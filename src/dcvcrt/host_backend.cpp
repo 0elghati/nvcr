@@ -29,9 +29,6 @@ using SequenceStateView = codec::SequenceStateView;
 
 constexpr std::string_view subsystem = "dcvcrt.host";
 constexpr std::int64_t image_quant_channels = 368;
-constexpr std::uint32_t minimum_frame_dimension = 64U;
-constexpr std::uint32_t maximum_frame_width = 1920U;
-constexpr std::uint32_t maximum_frame_height = 1080U;
 
 Error backend_error(std::string message) {
     return Error(ErrorCode::backend_error, std::move(message), std::string(subsystem));
@@ -39,12 +36,6 @@ Error backend_error(std::string message) {
 
 Error op_error(std::string_view operation) {
     return backend_error(std::string(operation) + " rejected its tensor shapes");
-}
-
-bool supported_frame_dimensions(std::uint32_t width, std::uint32_t height) {
-    return width >= minimum_frame_dimension && height >= minimum_frame_dimension &&
-        width <= maximum_frame_width && height <= maximum_frame_height &&
-        (width & 1U) == 0U && (height & 1U) == 0U;
 }
 
 std::int32_t round_up(std::int32_t value, std::int32_t multiple) {
@@ -217,11 +208,8 @@ Result<CodecEncodeResult> encode_intra(
                      "native I-frame encoding requires RGB24 or YUV420P8",
                      std::string(subsystem));
     }
-    if (!supported_frame_dimensions(frame.width(), frame.height())) {
-        return Error(ErrorCode::invalid_argument,
-                     "native I-frame dimensions must be within 64x64 and 1920x1080",
-                     std::string(subsystem));
-    }
+    auto supported = check_frame_dimensions(frame.width(), frame.height());
+    if (!supported) return supported.error();
 
     auto input = input_frame_tensor(session, frame);
     if (!input) return input.error();
@@ -541,11 +529,8 @@ Result<CodecEncodeResult> encode_predicted(
                      "native P-frame encoding requires RGB24 or YUV420P8",
                      std::string(subsystem));
     }
-    if (!supported_frame_dimensions(frame.width(), frame.height())) {
-        return Error(ErrorCode::invalid_argument,
-                     "native P-frame dimensions must be even and within 64x64 and 1920x1080",
-                     std::string(subsystem));
-    }
+    auto supported = check_frame_dimensions(frame.width(), frame.height());
+    if (!supported) return supported.error();
     if (!dpb.frame) {
         return Error(ErrorCode::invalid_state, "encoder DPB is unavailable",
                      std::string(subsystem));

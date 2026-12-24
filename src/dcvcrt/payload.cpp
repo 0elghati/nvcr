@@ -14,12 +14,6 @@ constexpr std::uint32_t minimum_frame_dimension = 64U;
 constexpr std::uint32_t maximum_frame_width = 1920U;
 constexpr std::uint32_t maximum_frame_height = 1080U;
 
-bool supported_payload_dimensions(std::uint32_t width, std::uint32_t height) {
-    return width >= minimum_frame_dimension && height >= minimum_frame_dimension &&
-        width <= maximum_frame_width && height <= maximum_frame_height &&
-        (width & 1U) == 0U && (height & 1U) == 0U;
-}
-
 void append_u32(std::vector<std::byte>& output, std::uint32_t value) {
     for (std::uint32_t shift = 0; shift < 32; shift += 8) {
         output.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
@@ -41,6 +35,18 @@ Result<std::uint32_t> read_u32(
 }
 
 }  // namespace
+
+Result<void> check_frame_dimensions(std::uint32_t width, std::uint32_t height) {
+    if (width >= minimum_frame_dimension && height >= minimum_frame_dimension &&
+        width <= maximum_frame_width && height <= maximum_frame_height &&
+        (width & 1U) == 0U && (height & 1U) == 0U) {
+        return {};
+    }
+    return Error(ErrorCode::invalid_argument,
+                 "DCVC-RT frame dimensions must be even and within 64x64 and 1920x1080, not " +
+                     std::to_string(width) + "x" + std::to_string(height),
+                 subsystem);
+}
 
 std::vector<std::byte> make_intra_payload(
     std::uint32_t width, std::uint32_t height, std::uint32_t qp,
@@ -72,7 +78,7 @@ Result<IntraPayload> parse_intra_payload(std::span<const std::byte> payload) {
     if (!height) return height.error();
     if (!qp) return qp.error();
     if (!flags) return flags.error();
-    if (!supported_payload_dimensions(width.value(), height.value()) ||
+    if (!check_frame_dimensions(width.value(), height.value()) ||
         qp.value() >= image_qp_count || flags.value() > 3) {
         return Error(ErrorCode::malformed_bitstream, "invalid NVCR I-frame fields", subsystem);
     }
@@ -113,7 +119,7 @@ Result<PredictedPayload> parse_predicted_payload(std::span<const std::byte> payl
     if (!height) return height.error();
     if (!qp) return qp.error();
     if (!flags) return flags.error();
-    if (!supported_payload_dimensions(width.value(), height.value()) ||
+    if (!check_frame_dimensions(width.value(), height.value()) ||
         qp.value() >= video_qp_count || flags.value() > 7) {
         return Error(ErrorCode::malformed_bitstream, "invalid NVCR P-frame fields", subsystem);
     }

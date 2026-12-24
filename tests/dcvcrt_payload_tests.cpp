@@ -1,3 +1,4 @@
+#include "fx_backend.hpp"
 #include "payload.hpp"
 #include "session.hpp"
 
@@ -106,10 +107,73 @@ int session_framing_test() {
     return 0;
 }
 
+// Counts what a backend asks of its provider and gives it nothing.
+class EmptySession final : public nvcr::provider::experimental::IProviderSession {
+public:
+    std::string_view owner_id() const noexcept override { return "test"; }
+    nvcr::Result<nvcr::provider::experimental::BufferHandle> allocate(
+        std::size_t, nvcr::provider::experimental::MemoryDomain) override {
+        ++requests;
+        return refused();
+    }
+    nvcr::Result<nvcr::provider::experimental::ExecutableStage> load_stage(
+        nvcr::provider::experimental::ExecutableStageDescriptor) override { return refused(); }
+    nvcr::Result<nvcr::provider::experimental::Completion> submit(
+        const nvcr::provider::experimental::ExecutableStage&,
+        std::span<const nvcr::provider::experimental::TensorView>,
+        std::span<const nvcr::provider::experimental::ExecutionDependency>) override {
+        ++requests;
+        return refused();
+    }
+    nvcr::Result<void> reset() override { return {}; }
+
+    int requests{0};
+
+private:
+    static nvcr::Error refused() {
+        return nvcr::Error(nvcr::ErrorCode::resource_exhausted, "empty session", "test");
+    }
+};
+
+// The exact encoder codes a size if and only if the decoder's parser takes it.
+int dimension_limit_test() {
+    struct Case { std::uint32_t width, height; bool supported; };
+    const std::vector<std::byte> rans(8, std::byte{0x5A});
+    for (const auto& [width, height, supported] : {
+             Case{1920, 1080, true}, Case{64, 64, true}, Case{608, 1080, true},
+             Case{1080, 1920, false}, Case{2560, 1440, false}, Case{1922, 1080, false},
+             Case{1920, 1082, false}, Case{62, 64, false}, Case{64, 62, false}}) {
+        if (static_cast<bool>(nvcr::dcvcrt::parse_intra_payload(
+                nvcr::dcvcrt::make_intra_payload(width, height, 32, false, rans))) != supported ||
+            static_cast<bool>(nvcr::dcvcrt::parse_predicted_payload(
+                nvcr::dcvcrt::make_predicted_payload(width, height, 40, false, false, rans))) != supported) {
+            return fail("payload parser has another size limit");
+        }
+        auto frame = nvcr::Frame::create(width, height, nvcr::PixelFormat::yuv420p8);
+        auto session = std::make_shared<EmptySession>();
+        auto backend = nvcr::dcvcrt::make_fx_backend(session);
+        if (!frame || !backend) return fail("exact backend was not created");
+        auto intra = backend.value()->encode(frame.value(), nvcr::FrameType::intra, {});
+        if (intra) return fail("a frame was encoded without a provider");
+        // A supported size gets as far as the provider; any other stops before it.
+        if ((session->requests > 0) != supported ||
+            (intra.error().code() == nvcr::ErrorCode::invalid_argument) == supported) {
+            return fail("exact encoder and payload parser disagree on an I-frame size");
+        }
+        if (supported) continue;
+        auto predicted = backend.value()->encode(frame.value(), nvcr::FrameType::predicted, {});
+        if (predicted || predicted.error().code() != nvcr::ErrorCode::invalid_argument || session->requests > 0) {
+            return fail("exact encoder took a P-frame size the payload parser refuses");
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     if (session_framing_test() != 0) return 1;
+    if (dimension_limit_test() != 0) return 1;
 
     const std::vector<std::byte> rans{
         std::byte{0x10}, std::byte{0x20}, std::byte{0x30}, std::byte{0x40}};

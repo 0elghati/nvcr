@@ -252,6 +252,8 @@ byte count.
 
 **What it means.** The CLI accepts headerless planar 8-bit YUV420. Width and
 height must be even. Raw bytes equal `width × height × 3 / 2 × frames`.
+DCVC-RT takes pictures from 64x64 to 1920x1080 under every numerics profile, so
+portrait 1080x1920 is refused.
 
 **Check.** From a source checkout, generate and verify the reference dimensions:
 

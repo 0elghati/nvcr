@@ -33,6 +33,10 @@ struct PredictedPayload final {
     std::span<const std::byte> rans;
 };
 
+// The one limit on picture sizes. Payloads that state another size do not parse,
+// so every encoder checks a frame before it codes it.
+[[nodiscard]] Result<void> check_frame_dimensions(std::uint32_t width, std::uint32_t height);
+
 [[nodiscard]] std::vector<std::byte> make_intra_payload(
     std::uint32_t width, std::uint32_t height, std::uint32_t qp,
     bool two_coders, std::span<const std::byte> rans, bool skips_latents = false);
