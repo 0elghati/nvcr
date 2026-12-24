@@ -1,0 +1,487 @@
+{
+  "schema": "nvcr.first-run-acceptance.v1",
+  "started_at": "2026-12-24T20:47:24+00:00",
+  "package": {
+    "file": "nvcr-v1.9.3-linux-x86_64-cuda.tar.gz",
+    "sha256": "15b930542adce52b5279ab1f918cdbd0da7aad0bd165c258686d431ca8d80b09"
+  },
+  "quick_start": {
+    "sections": [
+      "Run NVCR with only the NVIDIA driver"
+    ],
+    "sha256": "6583841188f0a9627b3ebfae5a65d861e777d22057faf7068b12ef39b7ee0dc1"
+  },
+  "engine": {
+    "catalogs": {
+      "engine-assets-cuda": {
+        "sha256": "4363bafd99310b67c57a464343019bdea95e37d68e793e5aaf52d35dc8781aa6",
+        "source": "not published"
+      }
+    },
+    "archives": [
+      {
+        "backend": "dcvcrt",
+        "model_profile_id": "dcvcrt-cvpr2025",
+        "filename": "nvcr-cuda-dcvcrt-cvpr2025-e9462374f6ca.tar.gz",
+        "size_bytes": 260535826,
+        "sha256": "7927323ba321b64367b32b549e6385d9cf515332289487ee55ccad40abe9394a"
+      },
+      {
+        "backend": "dcvcuf",
+        "model_profile_id": "dcvcuf-cvpr2026-hts",
+        "filename": "nvcr-cuda-dcvcuf-cvpr2026-hts-0ff6477ece67.tar.gz",
+        "size_bytes": 313146664,
+        "sha256": "22c68dede239a0e6ec15c221e3e3c88aceca17d1921f545bf4eeded5cbd52c36"
+      }
+    ]
+  },
+  "environment": {
+    "image": "sha256:eae26ee94e2a2bb590bb43290840c1048bb723f6161fdd6db03d5e85b37fe4a4",
+    "system_libraries": []
+  },
+  "kernels_compiled_by_the_driver": {
+    "quick start": 14,
+    "offline use": 14
+  },
+  "network": {
+    "online_requests": [
+      "https://api.github.com/repos/0elghati/nvcr/releases/latest",
+      "https://raw.githubusercontent.com/0elghati/nvcr/v1.9.3/scripts/install.sh",
+      "https://api.github.com/repos/0elghati/nvcr/releases/tags/v1.9.3",
+      "https://github.com/0elghati/nvcr/releases/download/v1.9.3/nvcr-v1.9.3-linux-x86_64-cuda.tar.gz",
+      "https://github.com/0elghati/nvcr/releases/download/v1.9.3/nvcr-v1.9.3-linux-x86_64-cuda.tar.gz.sha256",
+      "https://api.github.com/repos/0elghati/nvcr/releases/tags/engine-assets-cuda",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets-cuda/nvcr-engine-catalog.json",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets-cuda/nvcr-cuda-dcvcrt-cvpr2025-e9462374f6ca.tar.gz",
+      "https://api.github.com/repos/0elghati/nvcr/releases/tags/engine-assets-cuda",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets-cuda/nvcr-engine-catalog.json",
+      "https://github.com/0elghati/nvcr/releases/download/engine-assets-cuda/nvcr-cuda-dcvcuf-cvpr2026-hts-0ff6477ece67.tar.gz"
+    ],
+    "offline_interfaces": [
+      "lo"
+    ]
+  },
+  "refusals": [
+    {
+      "name": "no GPU",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.58,
+      "message": "nvcr-artifacts: could not detect GPU device_name, compute_capability_major, compute_capability_minor, multiprocessor_count. NVCR needs an NVIDIA GPU and its driver: https://github.com/0elghati/nvcr/blob/main/docs/installation.md"
+    },
+    {
+      "name": "damaged package",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.24,
+      "message": "nvcr-install: nvcr-vdamaged-linux-x86_64-cuda.tar.gz is damaged or incomplete; nothing was installed. Run the installer again"
+    },
+    {
+      "name": "damaged model archive",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.69,
+      "message": "nvcr-artifacts: downloaded SHA-256 mismatch: nvcr-cuda-dcvcrt-cvpr2025-e9462374f6ca.tar.gz"
+    },
+    {
+      "name": "resolution profile",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.16,
+      "message": "nvcr-artifacts: the cuda provider's model files serve every resolution; install them without --profile"
+    },
+    {
+      "name": "missing DCVC-RT files",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.07,
+      "message": "nvcr: open: dependency unavailable: no engine bundle for the cuda provider in /home/user/cases/empty/profiles/dcvcrt/any (cuda_manifest.json); install it: nvcr-artifacts install --provider cuda"
+    },
+    {
+      "name": "missing DCVC-UF files",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.08,
+      "message": "nvcr: dcvcuf: missing artifact: DCVC-UF needs an engine directory or NVCR_DCVCUF_BUNDLE; install one: nvcr-artifacts install --backend dcvcuf --provider cuda"
+    },
+    {
+      "name": "damaged file",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.4,
+      "message": "nvcr: cuda: digest mismatch: engine bundle file dcvcrt.fp16 is damaged (SHA-256 mismatch)"
+    },
+    {
+      "name": "incomplete files",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.19,
+      "message": "nvcr: cuda: missing artifact: engine bundle file normative/p_prior.fxprog.json is missing or unreadable"
+    },
+    {
+      "name": "no usable GPU",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.2,
+      "message": "nvcr: cuda: backend error: cudaSetDevice failed: no CUDA-capable device is detected"
+    },
+    {
+      "name": "native numerics",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.07,
+      "message": "nvcr: cuda: incompatible precision: the cuda provider runs nvcr.fx.v1 only, not native"
+    },
+    {
+      "name": "damaged stream",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.06,
+      "message": "nvcr: cli.sequence: malformed bitstream: truncated record"
+    },
+    {
+      "name": "install without a network",
+      "passed": true,
+      "problems": [],
+      "exit_status": 1,
+      "seconds": 0.19,
+      "message": "nvcr-artifacts: cannot download https://api.github.com/repos/0elghati/nvcr/releases/tags/engine-assets-cuda: <urlopen error [Errno -3] Temporary failure in name resolution>"
+    }
+  ],
+  "traces": {
+    "version": {
+      "calls": 11,
+      "violations": []
+    },
+    "codecs": {
+      "calls": 11,
+      "violations": []
+    },
+    "providers": {
+      "calls": 11,
+      "violations": []
+    },
+    "artifacts-version": {
+      "calls": 573,
+      "violations": []
+    },
+    "provider": {
+      "calls": 11,
+      "violations": []
+    },
+    "compatibility-dcvc-rt": {
+      "calls": 11,
+      "violations": []
+    },
+    "compatibility-dcvc-uf": {
+      "calls": 11,
+      "violations": []
+    },
+    "validate-dcvc-rt": {
+      "calls": 767,
+      "violations": []
+    },
+    "validate-dcvc-uf": {
+      "calls": 759,
+      "violations": []
+    },
+    "encode-input-dcvc-uf": {
+      "calls": 417,
+      "violations": []
+    },
+    "encode-input-dcvc-rt": {
+      "calls": 386,
+      "violations": []
+    },
+    "encode-odd-dcvc-rt": {
+      "calls": 418,
+      "violations": []
+    },
+    "encode-small-dcvc-rt": {
+      "calls": 418,
+      "violations": []
+    },
+    "encode-small-dcvc-uf": {
+      "calls": 295,
+      "violations": []
+    },
+    "encode-odd-dcvc-uf": {
+      "calls": 287,
+      "violations": []
+    },
+    "decode-input-dcvc-uf": {
+      "calls": 298,
+      "violations": []
+    },
+    "decode-input-dcvc-rt": {
+      "calls": 307,
+      "violations": []
+    },
+    "decode-odd-dcvc-rt": {
+      "calls": 307,
+      "violations": []
+    },
+    "decode-small-dcvc-rt": {
+      "calls": 304,
+      "violations": []
+    },
+    "decode-small-dcvc-uf": {
+      "calls": 296,
+      "violations": []
+    },
+    "decode-odd-dcvc-uf": {
+      "calls": 297,
+      "violations": []
+    }
+  },
+  "output_sha256": {
+    "dcvc-rt.nvcr": "968544c306a88e8bcb5876a0a083bd93499f7f5313edc2941cf6271dad20e2a6",
+    "dcvc-uf.nvcr": "16e570fd96414b3233bd4b00959275c7ea4e923aa4a3fe9d36a8f7b1d68421a3",
+    "input-dcvc-rt.nvcr": "968544c306a88e8bcb5876a0a083bd93499f7f5313edc2941cf6271dad20e2a6",
+    "input-dcvc-uf.nvcr": "16e570fd96414b3233bd4b00959275c7ea4e923aa4a3fe9d36a8f7b1d68421a3",
+    "odd-dcvc-rt.nvcr": "5b3e9f9959cbf5da68948bfb457798d5aa1015fa6468a33e399a0318d5d659d9",
+    "odd-dcvc-uf.nvcr": "3931b4568d754056ceffbfca93c6813be514bbac070619a32578f7308b429168",
+    "small-dcvc-rt.nvcr": "be6c92e9d6116b314f1b6c7a0ad7b15d29eee0ab641a8f605c5cc4c1686753d7",
+    "small-dcvc-uf.nvcr": "573ea1e2a4de00c454d3b7d00205c681fdeeba66a005f167dc239432a78203f7",
+    "dcvc-rt.yuv": "a8cc9687d3e650dc420e6416e075b92c54636984f580cbc11053557fef42ceb5",
+    "dcvc-uf.yuv": "183f4dbb0a98e76d4ba0c4cf02cd4d5d039871105d44c095a0e184265d78af10",
+    "input-dcvc-rt.yuv": "a8cc9687d3e650dc420e6416e075b92c54636984f580cbc11053557fef42ceb5",
+    "input-dcvc-uf.yuv": "183f4dbb0a98e76d4ba0c4cf02cd4d5d039871105d44c095a0e184265d78af10",
+    "input.yuv": "8b93d7c108e3bf3c9e95256bbd36d76673bd415bab42c4075d454e8b54edf3cf",
+    "odd-dcvc-rt.yuv": "b5dc87c7597a50346328ce34dd119b1c2bd333935f5b047aa89b10c35f52690c",
+    "odd-dcvc-uf.yuv": "71338e3fdcf4f862f52db6248a3db67e0542f0ceb11604342711b21769829fad",
+    "odd.yuv": "c513d35d666cbd1953d5520f7dab4ee9c217da508cb131d16f546ca4ac1a9ebe",
+    "small-dcvc-rt.yuv": "3f9bf782a452cae25cee0e5b5b1478df664757f094a5300fa064b8a2cc54b80f",
+    "small-dcvc-uf.yuv": "3f209801b3f9c35ed9f4ef4179c5fbf88aa9b0d83edabfbd01337b187a4f7596",
+    "small.yuv": "d1a96f454c09e1fb8752869b8075453ba0cbbae4c63f631cb6db35bd853ec0d2"
+  },
+  "psnr_yuv_db": {
+    "input-dcvc-rt": 53.609402,
+    "small-dcvc-rt": 36.694848,
+    "odd-dcvc-rt": 35.398222,
+    "input-dcvc-uf": Infinity,
+    "small-dcvc-uf": 35.425283,
+    "odd-dcvc-uf": 33.768566
+  },
+  "streams": {
+    "input-dcvc-rt": {
+      "container": "NVCS 2",
+      "bytes": 602,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    },
+    "small-dcvc-rt": {
+      "container": "NVCS 2",
+      "bytes": 1654,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    },
+    "odd-dcvc-rt": {
+      "container": "NVCS 2",
+      "bytes": 15178,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    },
+    "input-dcvc-uf": {
+      "container": "NVCS 2",
+      "bytes": 832,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    },
+    "small-dcvc-uf": {
+      "container": "NVCS 2",
+      "bytes": 1687,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    },
+    "odd-dcvc-uf": {
+      "container": "NVCS 2",
+      "bytes": 13378,
+      "access_unit": "NVAU 2",
+      "numerics": "nvcr.fx.v1"
+    }
+  },
+  "runtime": {
+    "nvcr": "nvcr 1.9.3",
+    "codecs": [
+      "dcvc-rt",
+      "dcvc-uf"
+    ],
+    "provider": "cuda"
+  },
+  "checked_from": {
+    "revision": "efcc677e9205669fec9b38d65db80388f2b2ce4a",
+    "dirty": false
+  },
+  "steps": [
+    {
+      "name": "quick-start",
+      "passed": true,
+      "seconds": 15.26
+    },
+    {
+      "name": "installed-files",
+      "passed": true,
+      "seconds": 0.07
+    },
+    {
+      "name": "driver cache after quick start",
+      "passed": true,
+      "seconds": 0.06
+    },
+    {
+      "name": "repair",
+      "passed": true,
+      "seconds": 4.7
+    },
+    {
+      "name": "package-manifest",
+      "passed": true,
+      "seconds": 0.11
+    },
+    {
+      "name": "libraries",
+      "passed": true,
+      "seconds": 0.06
+    },
+    {
+      "name": "small-input",
+      "passed": true,
+      "seconds": 0.1
+    },
+    {
+      "name": "odd-input",
+      "passed": true,
+      "seconds": 0.42
+    },
+    {
+      "name": "codecs",
+      "passed": true,
+      "seconds": 0.11
+    },
+    {
+      "name": "providers",
+      "passed": true,
+      "seconds": 0.11
+    },
+    {
+      "name": "version",
+      "passed": true,
+      "seconds": 0.11
+    },
+    {
+      "name": "artifacts-version",
+      "passed": true,
+      "seconds": 0.22
+    },
+    {
+      "name": "provider",
+      "passed": true,
+      "seconds": 0.07
+    },
+    {
+      "name": "compatibility-dcvc-rt",
+      "passed": true,
+      "seconds": 0.07
+    },
+    {
+      "name": "compatibility-dcvc-uf",
+      "passed": true,
+      "seconds": 0.07
+    },
+    {
+      "name": "validate-dcvc-rt",
+      "passed": true,
+      "seconds": 0.39
+    },
+    {
+      "name": "validate-dcvc-uf",
+      "passed": true,
+      "seconds": 0.4
+    },
+    {
+      "name": "encode-input-dcvc-uf",
+      "passed": true,
+      "seconds": 3.69
+    },
+    {
+      "name": "encode-input-dcvc-rt",
+      "passed": true,
+      "seconds": 4.15
+    },
+    {
+      "name": "encode-odd-dcvc-rt",
+      "passed": true,
+      "seconds": 4.19
+    },
+    {
+      "name": "encode-small-dcvc-rt",
+      "passed": true,
+      "seconds": 4.4
+    },
+    {
+      "name": "encode-small-dcvc-uf",
+      "passed": true,
+      "seconds": 1.6
+    },
+    {
+      "name": "encode-odd-dcvc-uf",
+      "passed": true,
+      "seconds": 1.8
+    },
+    {
+      "name": "decode-input-dcvc-uf",
+      "passed": true,
+      "seconds": 1.75
+    },
+    {
+      "name": "decode-input-dcvc-rt",
+      "passed": true,
+      "seconds": 2.01
+    },
+    {
+      "name": "decode-odd-dcvc-rt",
+      "passed": true,
+      "seconds": 2.04
+    },
+    {
+      "name": "decode-small-dcvc-rt",
+      "passed": true,
+      "seconds": 2.07
+    },
+    {
+      "name": "decode-small-dcvc-uf",
+      "passed": true,
+      "seconds": 2.08
+    },
+    {
+      "name": "decode-odd-dcvc-uf",
+      "passed": true,
+      "seconds": 1.97
+    },
+    {
+      "name": "driver cache after offline use",
+      "passed": true,
+      "seconds": 0.06
+    },
+    {
+      "name": "output-files",
+      "passed": true,
+      "seconds": 0.07
+    }
+  ],
+  "seconds": 37.9,
+  "failures": [],
+  "passed": true
+}
