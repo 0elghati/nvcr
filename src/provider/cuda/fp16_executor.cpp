@@ -470,8 +470,8 @@ struct Fp16Executor::Impl final {
             case Fp16Step::Op::bytes:
                 status = check(program.types[input] == Fp16Type::int32
                                    ? ops::bytes(integers(input), program.channels[input], step.shift,
-                                                {step.first, step.factor, step.centered, step.nearest}, dense(step.output), stream)
-                                   : ops::bytes(view(input), {step.first, step.factor, step.centered, step.nearest},
+                                                {step.first, step.factor, step.centered}, dense(step.output), stream)
+                                   : ops::bytes(view(input), {step.first, step.factor, step.centered},
                                                 dense(step.output), stream), "bytes");
                 break;
             case Fp16Step::Op::pad:

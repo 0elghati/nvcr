@@ -282,11 +282,11 @@ void edges(int height, int width, bool interleaved) {
                whole = tensor("whole", 64, int32), symbols = tensor("symbols", 32, int32), rows = tensor("rows", 32, int16),
                shown = tensor("shown", 1, uint8), colors = tensor("colors", 2, uint8);
     const auto frames = tensor("frames", 6, half), shown_2 = tensor("shown_2", 2, uint8), colors_2 = tensor("colors_2", 4, uint8),
-               exact = tensor("exact", 1, uint8), nearest = tensor("nearest", 2, uint8), lower = tensor("lower", 2, uint8),
+               exact = tensor("exact", 1, uint8), nearest = tensor("nearest", 2, uint8), plain = tensor("plain", 2, uint8),
                evenly = tensor("evenly", 32, int32), singly = tensor("singly", 32, int32), before = tensor("before", 64, int32),
                after = tensor("after", 64, int32);
     program.outputs = {frame, y, wide, whole, symbols, rows, shown, colors,
-                       frames, shown_2, colors_2, exact, nearest, lower, evenly, singly, before, after};
+                       frames, shown_2, colors_2, exact, nearest, plain, evenly, singly, before, after};
     const std::array<int, 4> groups{1, 0, 0, 1};
     const auto step = [&](Fp16Step::Op op, std::vector<std::size_t> inputs, std::size_t output, int factor, int first, int by) {
         Fp16Step next;
@@ -306,18 +306,16 @@ void edges(int height, int width, bool interleaved) {
     step(Fp16Step::Op::choose, {y, steps, means}, symbols, 1, 0, shift);
     step(Fp16Step::Op::rows, {symbols, indexes}, rows, 1, 0, 0);
     step(Fp16Step::Op::bytes, {frame}, shown, 1, 0, 0);
-    program.steps.back().nearest = true;
     step(Fp16Step::Op::bytes, {frame}, colors, 2, 1, 0);
     constexpr int skipped = 5;
     const std::array<std::array<int, 4>, 2> quarters{{{0, 1, 2, 3}, {3, 2, 1, 0}}};
     step(Fp16Step::Op::picture, {lumas, chromas}, frames, 1, 0, 0);
     program.steps.back().centered = true;
-    for (const auto& [in, out, factor, centered, near] : std::vector<std::tuple<std::size_t, std::size_t, int, bool, bool>>{
-             {frames, shown_2, 1, true, true}, {frames, colors_2, 2, true, true},
-             {drawn, exact, 1, true, true}, {drawn, nearest, 2, true, true}, {drawn, lower, 2, false, false}}) {
+    for (const auto& [in, out, factor, centered] : std::vector<std::tuple<std::size_t, std::size_t, int, bool>>{
+             {frames, shown_2, 1, true}, {frames, colors_2, 2, true},
+             {drawn, exact, 1, true}, {drawn, nearest, 2, true}, {drawn, plain, 2, false}}) {
         step(Fp16Step::Op::bytes, {in}, out, factor, factor - 1, in == drawn ? shift : 0);
         program.steps.back().centered = centered;
-        program.steps.back().nearest = near;
     }
     step(Fp16Step::Op::choose, {y, even, means, indexes}, evenly, 1, 0, shift);
     program.steps.back().skipped = skipped;
@@ -364,7 +362,7 @@ void edges(int height, int width, bool interleaved) {
                                            static_cast<float>(mean) * unit);
         return static_cast<int>(std::clamp(value, -128.0F, 127.0F));
     };
-    std::vector<int> e_evenly, e_singly, e_exact, e_nearest, e_lower;
+    std::vector<int> e_evenly, e_singly, e_exact, e_nearest, e_plain;
     for (int c = 0; c < 32; ++c) {
         for (int n = 0; n < plane; ++n) {
             const int from = groups[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 32 + c;
@@ -396,7 +394,7 @@ void edges(int height, int width, bool interleaved) {
                     above += drawn_at(c, n, 0);
                 }
                 e_nearest.push_back((around * 255 + (2 << shift)) >> (shift + 2));
-                e_lower.push_back((above * 255) >> (shift + 2));
+                e_plain.push_back((above * 255 + (2 << shift)) >> (shift + 2));
             }
         }
     }
@@ -417,7 +415,7 @@ void edges(int height, int width, bool interleaved) {
         for (int r = 0; r < height; r += 2) {
             for (int k = 0; k < width; k += 2) {
                 const float sum = e_frame.at(c, r, k) + e_frame.at(c, r, k + 1) + e_frame.at(c, r + 1, k) + e_frame.at(c, r + 1, k + 1);
-                e_colors.push_back(static_cast<int>(sum * 0.25F * 255.0F));
+                e_colors.push_back(static_cast<int>(sum * 0.25F * 255.0F + 0.5F));
             }
         }
     }
@@ -442,7 +440,7 @@ void edges(int height, int width, bool interleaved) {
         {"whole", 64, big, room(64, big, 4), interleaved}, {"symbols", 32, full, room(32, full, 4), interleaved},
         {"rows", 32, full, room(32, full, 2), false}, {"shown", 1, full, room(1, full, 1), false}, {"colors", 2, small, room(2, small, 1), false},
         {"frames", 6, full, room(6, full, 2), false}, {"shown_2", 2, full, room(2, full, 1), false}, {"colors_2", 4, small, room(4, small, 1), false},
-        {"exact", 1, full, room(1, full, 1), false}, {"nearest", 2, small, room(2, small, 1), false}, {"lower", 2, small, room(2, small, 1), false},
+        {"exact", 1, full, room(1, full, 1), false}, {"nearest", 2, small, room(2, small, 1), false}, {"plain", 2, small, room(2, small, 1), false},
         {"evenly", 32, full, room(32, full, 4), interleaved}, {"singly", 32, full, room(32, full, 4), interleaved},
         {"before", 64, full, room(64, full, 4), interleaved}, {"after", 64, full, room(64, full, 4), interleaved}};
     auto status = created.value()->run(created.value()->programs()[0], inputs, outputs);
@@ -461,7 +459,7 @@ void edges(int height, int width, bool interleaved) {
     same(outputs[10].data, v_chromas, 4, std::uint8_t{}, false, "bytes of two chromas");
     same(outputs[11].data, e_exact, 1, std::uint8_t{}, false, "exact bytes of the luma");
     same(outputs[12].data, e_nearest, 2, std::uint8_t{}, false, "exact bytes of the chroma");
-    same(outputs[13].data, e_lower, 2, std::uint8_t{}, false, "exact bytes of the chroma, rounded down");
+    same(outputs[13].data, e_plain, 2, std::uint8_t{}, false, "exact bytes of the chroma from 0 to 1");
     same(outputs[14].data, e_evenly, 32, int{}, interleaved, "choose with a step per position");
     same(outputs[15].data, e_singly, 32, int{}, interleaved, "choose with one step");
     same(outputs[16].data, e_updates[0], 64, int{}, interleaved, "update");

@@ -262,7 +262,7 @@ def main() -> int:
     class Display(nn.Module):
         """The P-frame picture under nvcr.fx.v1, as shown: the reconstruction network on the exact feature (int32 at
         2^-14), as 8-bit 4:2:0 planes at the padded size (luma floor(255 v + 1/2) of v clamped to [0, 1], chroma
-        floor(255 mean of 2x2) clamped to [0, 255]). Nothing reads it back, so it may run in FP16."""
+        floor(255 mean of 2x2 + 1/2) clamped to [0, 255]). Nothing reads it back, so it may run in FP16."""
 
         def __init__(self, source: DMC):
             super().__init__()
@@ -271,7 +271,7 @@ def main() -> int:
         def forward(self, feature: torch.Tensor, q_recon: torch.Tensor):
             frame = self.reconstruction((feature.float() * 2.0 ** -14).to(q_recon.dtype), q_recon).float()
             luma = torch.floor(frame[:, :1].clamp(0, 1) * 255 + 0.5)
-            chroma = torch.floor(functional.avg_pool2d(frame[:, 1:], 2) * 255).clamp(0, 255)
+            chroma = torch.floor(functional.avg_pool2d(frame[:, 1:], 2) * 255 + 0.5).clamp(0, 255)
             return luma.to(torch.uint8), chroma.to(torch.uint8)
 
     padded_height = (args.height + 63) // 64 * 64

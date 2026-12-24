@@ -216,14 +216,14 @@ __global__ void deinterleave(const fx::Values in, float unit, Lanes* out, int ch
 struct Shown {
     const __half* in;
     int width, stride, first, each, factor;  // each: channels per picture
-    float low, bias;
+    float low;
     __device__ float value(const __half* at) const { return fminf(fmaxf(__half2float(*at) - low, 0.0F), 1.0F); }
     __device__ std::uint8_t operator()(int c, int y, int x) const {
         const __half* plane = in + static_cast<long long>(c / each * 3 + first + c % each) * stride;
-        if (factor == 1) return static_cast<std::uint8_t>(value(plane + y * width + x) * 255.0F + bias);
+        if (factor == 1) return static_cast<std::uint8_t>(value(plane + y * width + x) * 255.0F + 0.5F);
         const __half* cell = plane + (y * width + x) * 2;
         const float sum = value(cell) + value(cell + 1) + value(cell + width) + value(cell + width + 1);
-        return static_cast<std::uint8_t>(sum * 0.25F * 255.0F + bias);
+        return static_cast<std::uint8_t>(sum * 0.25F * 255.0F + 0.5F);
     }
 };
 struct ShownExactly {
@@ -237,7 +237,7 @@ struct ShownExactly {
     __device__ std::uint8_t operator()(int c, int y, int x) const {
         const int from = c / each * 3 + how.first + c % each;
         const int n = (y * width + x) * how.factor;
-        const int half = how.nearest ? 1 << (shift - 1) : 0;
+        const int half = 1 << (shift - 1);
         if (how.factor == 1) return static_cast<std::uint8_t>((value(from, n) * 255 + half) >> shift);
         const int sum = value(from, n) + value(from, n + 1) + value(from, n + width) + value(from, n + width + 1);
         return static_cast<std::uint8_t>((sum * 255 + 4 * half) >> (shift + 2));
@@ -377,7 +377,7 @@ cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream) {
 
 cudaError_t bytes(View in, const Bytes& how, View out, cudaStream_t stream) {
     return write(Shown{half(in), in.width, in.stride, how.first, out.channels / (in.channels / 3), how.factor,
-                       how.centered ? -0.5F : 0.0F, how.nearest ? 0.5F : 0.0F},
+                       how.centered ? -0.5F : 0.0F},
                  static_cast<std::uint8_t*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
 }
 

@@ -54,7 +54,6 @@ struct Fp16Step final {
     int factor{1};                  // shuffle, unshuffle, bytes; pad: what the size becomes a multiple of
     int first{0};                   // bytes: the first channel of each picture
     bool centered{false};           // picture, bytes: the pictures lie in [-1/2, 1/2] instead of [0, 1]
-    bool nearest{false};            // bytes: rounded to the nearest number instead of down
     int shift{0};                   // real, round, bytes, choose, update: the integers count 2^-shift
     std::array<int, 4> groups{};    // choose, update: the channel group for each parity of row and column
     int skipped{0};                 // choose, update: the index of values that are not coded

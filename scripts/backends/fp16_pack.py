@@ -180,11 +180,11 @@ class Program:
         """8-bit 4:2:0 planes of pictures as three channels each, from 0 to 1 or, centered, from -1/2 to 1/2."""
         return self.step("picture", [luma, chroma], 3 * self.channels(luma), centered=int(centered))
 
-    def bytes(self, x, first, channels, factor, centered=False, nearest=False, shift=None) -> int:
-        """Channels of each picture in 8 bits, or the means of their 2x2 cells, rounded down or to the nearest. Pictures
-        of integers, which count 2^-shift, are converted exactly."""
+    def bytes(self, x, first, channels, factor, centered=False, shift=None) -> int:
+        """Channels of each picture in 8 bits, or the means of their 2x2 cells, rounded to the nearest. Pictures of
+        integers, which count 2^-shift, are converted exactly. Up to NVCR 1.9.3 `nearest` had to ask for the rounding."""
         return self.step("bytes", [x], channels, "uint8", first=first, factor=factor, centered=int(centered),
-                         nearest=int(nearest), **({} if shift is None else {"shift": shift}))
+                         nearest=1, **({} if shift is None else {"shift": shift}))
 
     def real(self, x, shift) -> int:
         """Integers that count 2^-shift."""

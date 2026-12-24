@@ -134,7 +134,7 @@ def i_symbols(p, net, step):
 
 def i_display(p, net):
     frame = p.input("frame", 3, "int32")
-    p.output(p.bytes(frame, 0, 1, 1, nearest=True, shift=FA), "luma")
+    p.output(p.bytes(frame, 0, 1, 1, shift=FA), "luma")
     p.output(p.bytes(frame, 1, 2, 2, shift=FA), "chroma")
 
 
@@ -158,7 +158,7 @@ def p_symbols(p, net, step):
 
 def p_display(p, net):
     frame = draw(p, net, p.real(p.input("feature", 256, "int32"), FA), p.input("q_recon", 320))
-    p.output(p.bytes(frame, 0, 1, 1, nearest=True), "luma")
+    p.output(p.bytes(frame, 0, 1, 1), "luma")
     p.output(p.bytes(frame, 1, 2, 2), "chroma")
 
 
