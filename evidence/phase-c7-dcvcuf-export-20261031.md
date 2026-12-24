@@ -358,7 +358,9 @@ saved reconstruction:
 
 Upstream's intra-period-32 schedule never places another I frame or reset after
 frame 33. On BasketballDrive this degrades to 6.79 dB PSNR-Y over frames
-400-499 in both runtimes; it is upstream behavior, not an NVCR defect. Upstream's
+400-499 in both runtimes; it is upstream behavior, not an NVCR defect. (Since
+2026-12-24 NVCR restarts the schedule at every I frame instead:
+[evidence](dcvcuf-keyframe-schedule-rtx4070-20261224.md).) Upstream's
 own test configuration uses intra period -1, which NVCR reproduces with any GOP
 larger than the sequence. The CLI's PSNR is computed from pooled MSE; upstream
 averages per-frame PSNR, and the two agree when averaged the same way.
