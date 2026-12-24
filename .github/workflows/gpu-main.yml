@@ -41,7 +41,7 @@ jobs:
 
   self-hosted-disabled-summary:
     if: ${{ vars.NVCR_ENABLE_SELF_HOSTED_REFERENCE_GATES != 'true' }}
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - name: Explain disabled optional workflow
         run: |

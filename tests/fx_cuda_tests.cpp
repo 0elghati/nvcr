@@ -312,6 +312,18 @@ void products(Gpu& gpu, std::mt19937& rng) {
     }
 }
 
+// Values as large as the profile allows and input shifts up to the largest one, for the digits that a stage's inputs, a
+// product and a filter make.
+void input_shifts(Gpu& gpu, std::mt19937& rng) {
+    for (const int shift : {0, 14, 15, 16, 23, 30}) {
+        Builder b(rng);
+        const auto y = b.gemm({b.input(48, 7, 9, std::int64_t{1} << 30)}, 64, 1, false);
+        b.program.outputs = {b.gemm({b.depthwise(b.gemm({y}, 64, 1, false))}, 64, 1, false), y};
+        for (auto& node : b.program.nodes) node.gemm.input_shift = shift;
+        compare(gpu, b.program, b.inputs, "input shift " + std::to_string(shift));
+    }
+}
+
 // Sums that could leave 32 bits are refused when the program is loaded, never computed wrongly.
 void refusals(Gpu& gpu, std::mt19937& rng) {
     Builder b(rng);
@@ -542,6 +554,7 @@ int main(int argc, char** argv) {
     } else {
         std::mt19937 rng(20261224);
         products(gpu, rng);
+        input_shifts(gpu, rng);
         refusals(gpu, rng);
         limits(gpu, rng);
         bytes(gpu);

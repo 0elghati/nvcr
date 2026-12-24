@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   upload-engine-assets:
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     env:
       NVCR_ENGINE_ASSET_RELEASE: ${{ inputs.asset_release }}
       NVCR_ENGINE_RELEASE_ASSETS: ${{ inputs.engine_assets }}
