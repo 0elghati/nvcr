@@ -26,7 +26,8 @@ Not tested: a hosted registry. See [what is missing](#not-tested).
   [CNCF Distribution](https://github.com/distribution/distribution/releases/tag/v3.1.5) 3.1.5,
   both checked against their published SHA-256.
 - A proxy between client and registry counts bytes and limits downloads to 2 Gbit/s.
-- [`scripts/oci_prototype.py`](../scripts/oci_prototype.py) does everything. Each codec ran at least twice.
+- [`scripts/oci_prototype.py`](../scripts/oci_prototype.py) does everything. DCVC-RT ran three times, DCVC-UF
+  twice, 2 to 3 minutes each on the busy machine.
 
 | Material | Files | As one `.tar.gz` |
 |---|---:|---:|
@@ -85,15 +86,15 @@ DCVC-RT 4.76 GB, of which 46 % is repeated; DCVC-UF 6.23 GB, 28 % repeated.
 | Bundle, model already there | 697 | 436 | 918 | 605 |
 | Model after a new FP16 pack | 261 | 123 | – | – |
 
-Seconds at 2 Gbit/s, the faster of two runs:
+Seconds at 2 Gbit/s, the fastest of three runs for DCVC-RT and of two for DCVC-UF:
 
 | | DCVC-RT, today's client | Single | Layered | DCVC-UF, today's client | Single | Layered |
 |---|---:|---:|---:|---:|---:|---:|
-| Bundle, empty cache | 3.7 | 3.4 | 2.8 | 4.7 | 4.5 | 4.1 |
+| Bundle, empty cache | 3.5 | 3.4 | 2.8 | 4.7 | 4.5 | 4.1 |
 | Second picture size | as above | 3.4 | 1.5 | as above | 4.4 | 2.8 |
 | Same bundle again | as above | 0.5 | 0.3 | as above | 0.7 | 0.5 |
-| Model after a new FP16 pack | – | 1.5 | 0.6 | – | – | – |
-| Unpack and validate the bundle | 5.9 | 6.6 | 2.1 | 8.5 | 5.5 | 3.9 |
+| Model after a new FP16 pack | – | 1.3 | 0.6 | – | – | – |
+| Unpack and validate the bundle | 5.9 | 4.2 | 2.1 | 8.5 | 5.5 | 3.9 |
 
 Today's client downloads the whole archive each time. Layers unpack faster because up to four are
 unpacked at once.
