@@ -441,6 +441,10 @@ if(nvcr_library_type STREQUAL "SHARED_LIBRARY")
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/bin")
+set(NVCR_ARTIFACT_PROVIDER tensorrt)
+if(NVCR_ENABLE_CUDA AND NOT NVCR_ENABLE_TENSORRT)
+    set(NVCR_ARTIFACT_PROVIDER cuda)
+endif()
 configure_file(
     scripts/nvcr_artifacts.py
     "${CMAKE_CURRENT_BINARY_DIR}/generated/bin/nvcr-artifacts"

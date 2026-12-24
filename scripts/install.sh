@@ -4,6 +4,7 @@ set -euo pipefail
 repo="${NVCR_REPO:-0elghati/nvcr}"
 tag="${NVCR_TAG:-latest}"
 backend="${NVCR_BACKEND:-dcvcrt}"
+provider=tensorrt
 prefix="${NVCR_PREFIX:-$HOME/.local/nvcr}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 engine_root="${NVCR_ENGINE_ROOT:-$data_home/nvcr/engines}"
@@ -26,6 +27,10 @@ Options:
   --tag TAG               Binary release tag, or "latest" for the newest
                           release with a package for this platform (default)
   --backend NAME          Backend to install (default: $backend)
+  --provider NAME         "tensorrt" (default): the package for CUDA and TensorRT, with
+                          engines for this GPU. "cuda": the package that needs only the
+                          NVIDIA driver, with one set of model files for every
+                          resolution; exact streams (nvcr.fx.v1) only, x86_64 only
   --profile NAME [...]    Install one or more profiles; may be repeated
   --device-id N           CUDA device used for engine matching (default: 0)
   --asset-release TAG     Rolling engine release tag (default: the backend's own)
@@ -45,6 +50,7 @@ while (($#)); do
     --repo) repo="$2"; shift 2 ;;
     --tag) tag="$2"; shift 2 ;;
     --backend) backend="$2"; shift 2 ;;
+    --provider) provider="$2"; shift 2 ;;
     --profile)
         shift
         if (($# == 0)) || [[ "$1" == -* ]]; then
@@ -90,11 +96,20 @@ if [[ ! "$device_id" =~ ^[0-9]+$ ]]; then
     echo "nvcr-install: --device-id must be a non-negative integer" >&2
     exit 2
 fi
-case "$(uname -s):$(uname -m)" in
-Linux:x86_64|Linux:amd64) package_family="linux-x86_64-nvidia" ;;
-Linux:aarch64|Linux:arm64) package_family="linux-aarch64-jetson-l4t36" ;;
+if [[ "$provider" != tensorrt && "$provider" != cuda ]]; then
+    echo "nvcr-install: --provider must be tensorrt or cuda" >&2
+    exit 2
+fi
+if [[ "$provider" == cuda ]] && ((${#profiles[@]})); then
+    echo "nvcr-install: the cuda provider's model files serve every resolution; leave out --profile" >&2
+    exit 2
+fi
+case "$provider:$(uname -s):$(uname -m)" in
+tensorrt:Linux:x86_64|tensorrt:Linux:amd64) package_family="linux-x86_64-nvidia" ;;
+tensorrt:Linux:aarch64|tensorrt:Linux:arm64) package_family="linux-aarch64-jetson-l4t36" ;;
+cuda:Linux:x86_64|cuda:Linux:amd64) package_family="linux-x86_64-cuda" ;;
 *)
-    echo "nvcr-install: unsupported platform: $(uname -s) $(uname -m)" >&2
+    echo "nvcr-install: unsupported platform for the $provider package: $(uname -s) $(uname -m)" >&2
     exit 2
     ;;
 esac
@@ -193,6 +208,9 @@ if ((install_engines)); then
         --device-id "$device_id"
         --engine-root "$engine_root"
     )
+    if [[ "$provider" == cuda ]]; then  # older packages do not know the option
+        artifact_args+=(--provider cuda)
+    fi
     if [[ -n "$asset_release" ]]; then
         artifact_args+=(--asset-release "$asset_release")
     fi
@@ -223,7 +241,9 @@ Engine root:
   $engine_root
 
 EOF_ENGINES
-    if [[ "$backend" == dcvcrt ]]; then
+    if [[ "$provider" == cuda ]]; then
+        echo "NVCR uses these model files for every resolution during encode and decode."
+    elif [[ "$backend" == dcvcrt ]]; then
         echo "NVCR selects the installed resolution profile automatically during encode and decode."
     else
         echo "Pass the engine to encode and decode: --engine-dir $engine_root/profiles/$backend/PROFILE"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -23,6 +24,15 @@ TARGET = ("cuda", 80, 32)  # Ampere: the oldest architecture the kernels are for
 CONV_TILE, NARROW_TILE = dict(BM=128, BN=128, BK=32), dict(BM=128, BN=64, BK=32)
 # Four sums per output only fit into the registers of half a tile; without that, Triton leaves the tensor cores unused.
 CHUNKED_TILE = dict(BM=64, BN=128, BK=32)
+
+
+def without_debug_information(ptx: str) -> str:
+    """Triton names the folder it ran in, twice. The driver looks there whenever it compiles the kernel."""
+    ptx = re.sub(r"^\s*\.section\s+\.debug_\w+\s*\{[^}]*\}\n?", "", ptx, flags=re.M)
+    ptx = re.sub(r"^\s*\.(file|loc)\s.*\n", "", ptx, flags=re.M)
+    if re.search(r"\.debug_|\.file|\.loc\s", ptx):
+        raise RuntimeError("the kernel still has debug information")
+    return ptx
 
 
 def compile_kernel(fn, pointers, integers, constants, multiples_of_16, warps, stages):
@@ -41,7 +51,7 @@ def compile_kernel(fn, pointers, integers, constants, multiples_of_16, warps, st
     kernel = triton.compile(source, target=target, options=options.__dict__)
     if getattr(kernel.metadata, "global_scratch_size", 0) or getattr(kernel.metadata, "profile_scratch_size", 0):
         raise RuntimeError(f"{fn.__name__}: kernels with scratch memory are not supported")
-    return kernel.asm["ptx"], kernel.metadata.name, kernel.metadata.shared
+    return without_debug_information(kernel.asm["ptx"]), kernel.metadata.name, kernel.metadata.shared
 
 
 class Pack:

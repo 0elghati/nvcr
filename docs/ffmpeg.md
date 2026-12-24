@@ -17,7 +17,7 @@ can still change. Test results: [DCVC-RT](../evidence/ffmpeg-matroska-rtx4070-20
 | `-nvcr_codec` | Engine | Largest picture | Packets |
 |---|---|---|---|
 | `dcvc-rt` (default) | Installed bundle for the picture size, or `-engine_dir` | 1920x1080 | One picture each |
-| `dcvc-uf` | `-engine_dir` or `NVCR_DCVCUF_BUNDLE` | Set by the bundle | A keyframe, then groups of up to eight pictures |
+| `dcvc-uf` | `-engine_dir`, `NVCR_DCVCUF_BUNDLE`, or the installed directory for the `cuda` provider | Set by the bundle | A keyframe, then groups of up to eight pictures |
 | `mlvc` | `-engine_dir` or `NVCR_ENGINE_DIR`; add `-provider tensorrt` to run on the GPU | 960x544 with Microsoft's bundles | One picture each |
 
 A file says which codec it needs, so decoding takes only the engine options.

@@ -17,7 +17,9 @@ generic binary packages:
 - entropy and quant assets derived from the model set
 - TensorRT engine plans
 - test sequences and datasets
-- CUDA and TensorRT runtime installations
+- CUDA and TensorRT runtime installations. The `linux-x86_64-cuda` package has
+  NVIDIA's static CUDA runtime library linked in, which the CUDA toolkit licence
+  lists as distributable
 
 ## Engine bundles
 
@@ -28,6 +30,13 @@ compatibility, model provenance, manifests and checksums, together with the
 applicable Microsoft licence, upstream notice and NVCR licence. It must not be
 silently placed in a generic architecture package. NVIDIA runtime components
 and third-party datasets retain their own terms.
+
+## Model directories for the cuda provider
+
+A [cuda bundle](docs/spec/cuda-bundle.md) holds a codec's weights, tables and
+kernels, without NVIDIA components. It is distributed like an engine bundle: as a
+separate, explicitly named asset, with its model identity, checksums, and the
+applicable Microsoft licence, upstream notice and NVCR licence.
 
 ## Release gate
 

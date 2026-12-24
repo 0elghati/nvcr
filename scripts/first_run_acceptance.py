@@ -14,7 +14,10 @@ digest.
 
 Needs Docker with the NVIDIA runtime, and CUDA 12.8 and TensorRT 10.9 on the
 host. Those two are the quick start's stated prerequisites, so their libraries
-are the only host files the container sees. Exit status: 0 pass, 1 fail.
+are the only host files the container sees. The linux-x86_64-cuda package needs
+neither, and the container then has nothing of NVIDIA's but the driver; its model
+files can come from a folder that is not published yet (--model-release).
+Exit status: 0 pass, 1 fail.
 """
 
 from __future__ import annotations
@@ -41,7 +44,6 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "nvcr.first-run-acceptance.v1"
 REPOSITORY = "0elghati/nvcr"
-FAMILY = "linux-x86_64-nvidia"
 IMAGE = "nvcr-first-run:ubuntu24.04"
 # The first four packages are the quick start's prerequisites; openssl and strace
 # serve this check.
@@ -63,6 +65,7 @@ SYSTEM = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys", "/
 # and kernel cache (checked to be empty), its multi-process service, and the user's
 # own Python packages.
 SYSTEM_LOOKUPS = (DRIVER_CACHE, "/tmp/nvidia-mps/control", f"{HOME}/.local/lib/python3.12/site-packages")
+CATALOG = "nvcr-engine-catalog.json"
 HOSTS = ("api.github.com", "raw.githubusercontent.com", "github.com")
 
 BUILD_TOOLS = {
@@ -127,10 +130,11 @@ def under(path: str, roots: tuple[str, ...]) -> bool:
     return any(path == root or path.startswith(root + "/") for root in roots)
 
 
-def trace_violations(trace: str, *, only_program: str | None = None) -> list[str]:
+def trace_violations(trace: str, *, only_program: str | None = None, driver_compiles: bool = False) -> list[str]:
     """What a traced offline command did that an installed NVCR must not do.
 
     only_program: the one program the command may execute (NVCR itself starts none).
+    driver_compiles: the model files have portable kernels, which the driver compiles for its GPU.
     """
     allowed = (*SYSTEM, PREFIX, ENGINES, WORK, CASES, *SYSTEM_LOOKUPS)
     found: list[str] = []
@@ -154,7 +158,8 @@ def trace_violations(trace: str, *, only_program: str | None = None) -> list[str
             if not under(path, allowed) and not any(under(root, (path,)) for root in allowed) \
                     and path != "/":
                 found.append(f"path outside the installation: {name} {path}")
-            if BUILD_FILES.search(path) and not name.startswith(("readlink", "stat", "newfstatat")):
+            built = BUILD_FILES.search(path)
+            if built and not (driver_compiles and built[0] == "ptxjitcompiler") and not name.startswith(("readlink", "stat", "newfstatat")):
                 found.append(f"model export or engine build: {name} {path}")
             writes = name in MODIFYING_CALLS or re.search(r"O_WRONLY|O_RDWR|O_CREAT", arguments)
             if writes and under(path, (PREFIX, ENGINES)):
@@ -268,6 +273,12 @@ def release(tag: str, names: list[str]) -> dict[str, Any]:
 
 
 class Check:
+    """The package for CUDA and TensorRT."""
+
+    family = "linux-x86_64-nvidia"
+    section = "Run NVCR on Linux"
+    driver_compiles = False
+
     def __init__(self, options: argparse.Namespace, scratch: Path) -> None:
         self.options = options
         self.scratch = scratch
@@ -277,18 +288,19 @@ class Check:
         self.failures: list[str] = []
         self.steps: list[dict[str, Any]] = []
         package = options.package.resolve()
-        matched = re.fullmatch(rf"nvcr-(v[^-]+)-{FAMILY}\.tar\.gz", package.name)
+        matched = re.fullmatch(rf"nvcr-(v[^-]+)-{self.family}\.tar\.gz", package.name)
         if not matched or not package.is_file():
-            raise SystemExit(f"first-run: {package} is not an nvcr-vX.Y.Z-{FAMILY}.tar.gz archive")
+            raise SystemExit(f"first-run: {package} is not an nvcr-vX.Y.Z-{self.family}.tar.gz archive")
         self.package, self.tag = package, matched[1]
-        self.script = quick_start((ROOT / "README.md").read_text(encoding="utf-8"), options.section)
+        sections = options.section or [self.section]
+        self.script = quick_start((ROOT / "README.md").read_text(encoding="utf-8"), sections)
         self.routes: dict[str, dict[str, Any]] = {}
         self.mounts: list[str] = []
         self.result: dict[str, Any] = {
             "schema": SCHEMA,
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "package": {"file": package.name, "sha256": sha256(package)},
-            "quick_start": {"sections": options.section,
+            "quick_start": {"sections": sections,
                             "sha256": hashlib.sha256(self.script.encode()).hexdigest()},
         }
 
@@ -347,18 +359,17 @@ class Check:
         damaged_sum.write_text(checksum.read_text().replace(self.tag, "vdamaged"))
         self.add_release(damaged, dict(zip((asset["name"] for asset in damaged["assets"]),
                                            (self.package, damaged_sum))), damaged=True)
+        self.prepare_engines(api)
 
+    def prepare_engines(self, api: str) -> None:
         gpu = run("nvidia-smi", "--query-gpu=name", "--format=csv,noheader").stdout.splitlines()[0]
         self.catalogs: dict[str, Any] = {}
         self.engine_entries: list[dict[str, Any]] = []
         for engine_release, profile in wanted_engines(self.script):
             document = github_json(f"{api}/tags/{engine_release}")
             urls = {asset["name"]: asset["browser_download_url"] for asset in document["assets"]}
-            catalog_name = "nvcr-engine-catalog.json"
-            catalog = self.scratch / f"{engine_release}.json"
-            with urlopen(urls[catalog_name], timeout=60) as response:
-                catalog.write_bytes(response.read())
-            self.catalogs[engine_release] = {"sha256": sha256(catalog), "source": urls[catalog_name]}
+            catalog = self.live_catalog(engine_release, urls[CATALOG])
+            self.catalogs[engine_release] = {"sha256": sha256(catalog), "source": urls[CATALOG]}
             entries = json.loads(catalog.read_text(encoding="utf-8"))["assets"]
             mine = [entry for entry in entries if entry["profile"] == profile
                     and entry["device_name"] == gpu and entry["cuda_runtime_version"] == 12080
@@ -367,7 +378,7 @@ class Check:
                 raise SystemExit(f"first-run: {engine_release} has no single exact {profile} engine for {gpu}")
             self.engine_entries.append(mine[0])
             name = mine[0]["filename"]
-            files = {catalog_name: catalog, name: self.engine_archive(mine[0], urls[name])}
+            files = {CATALOG: catalog, name: self.engine_archive(mine[0], urls[name])}
             self.add_release(document, files)
             if len(self.engine_entries) > 1:
                 continue
@@ -378,12 +389,25 @@ class Check:
             others = self.scratch / "other-gpus.json"
             others.write_text(json.dumps({"schema": "nvcr.engine-catalog.v1",
                                           "assets": [self.other_gpu]}))
-            self.add_release(release("engine-assets-other-gpus", [catalog_name]), {catalog_name: others})
+            self.add_release(release("engine-assets-other-gpus", [CATALOG]), {CATALOG: others})
         self.result["engine"] = {"catalogs": self.catalogs, "archives": [
             {key: entry[key] for key in ("filename", "sha256", "size_bytes")}
             for entry in self.engine_entries]}
 
+    def live_catalog(self, engine_release: str, url: str) -> Path:
+        catalog = self.scratch / f"{engine_release}.json"
+        with urlopen(url, timeout=60) as response:
+            catalog.write_bytes(response.read())
+        return catalog
+
     # -- containers
+
+    def host_libraries(self) -> list[Path]:
+        libraries = [*Path(CUDA_LIBRARIES).glob("libcudart.so.12.8.*"),
+                     *Path(TENSORRT_LIBRARIES).glob("libnvinfer*.so.10.9.0")]
+        if len(libraries) < 2:
+            raise SystemExit("first-run: the host needs CUDA 12.8 and TensorRT 10.9")
+        return libraries
 
     def start(self) -> None:
         run("docker", "build", "-q", "-t", IMAGE, "-", input=DOCKERFILE)
@@ -401,10 +425,7 @@ class Check:
             f"-v={self.scratch}:/mirror:ro", f"-v={Path(__file__).resolve()}:/opt/check/serve.py:ro",
             *(f"-v={mount}" for mount in self.mounts), IMAGE,
             "python3", "-u", "/opt/check/serve.py", "--serve", "/mirror")
-        libraries = [*Path(CUDA_LIBRARIES).glob("libcudart.so.12.8.*"),
-                     *Path(TENSORRT_LIBRARIES).glob("libnvinfer*.so.10.9.0")]
-        if len(libraries) < 2:
-            raise SystemExit("first-run: the host needs CUDA 12.8 and TensorRT 10.9")
+        libraries = self.host_libraries()
         nvidia = ["--runtime=nvidia", "-e=NVIDIA_VISIBLE_DEVICES=0",
                   "-e=NVIDIA_DRIVER_CAPABILITIES=compute,utility",
                   *(f"-v={path}:{path}:ro" for path in libraries)]
@@ -459,7 +480,7 @@ class Check:
     def judge(self, name: str, command: str) -> None:
         trace = run("docker", "exec", self.client, "cat", f"/trace/{name}", check=False).stdout
         only = f"{PREFIX}/bin/nvcr" if command.startswith("nvcr ") else None
-        violations = trace_violations(trace, only_program=only)
+        violations = trace_violations(trace, only_program=only, driver_compiles=self.driver_compiles)
         self.expect("execve(" in trace, f"{name}: no trace was recorded")
         self.traces[name] = {"calls": trace.count("\n"), "violations": violations}
         self.failures += [f"{name}: {violation}" for violation in violations[:20]]
@@ -571,7 +592,7 @@ cd {CASES}/repair/bundles/dcvcrt/*/qcif/{self.engine_entries[0]['sha256']}
             "device": f"python3 -B {PREFIX}/share/nvcr/scripts/nvcr_device.py",
         }
         # The quick start's own input again, and one with detail in it.
-        self.step("detailed-input", DETAILED_INPUT)
+        self.step("detailed-input", detailed_input("detailed", 176, 144, 4))
         # An exact engine replaces the normal one, so repeat what ran last.
         exact = "nvcr-example/exact.nvcr" in self.digests
         self.online_files = ("exact.nvcr", "exact.yuv") if exact else ("output.nvcr", "reconstructed.yuv")
@@ -695,6 +716,152 @@ cd {CASES}/repair/bundles/dcvcrt/*/qcif/{self.engine_entries[0]['sha256']}
         return not self.failures
 
 
+class CudaCheck(Check):
+    """The package without TensorRT: only the NVIDIA driver, and one folder per codec for every picture size."""
+
+    family = "linux-x86_64-cuda"
+    section = "Run NVCR with only the NVIDIA driver"
+    driver_compiles = True
+    BACKENDS = {"dcvc-rt": "dcvcrt", "dcvc-uf": "dcvcuf"}
+    # The quick start's input again, and pictures with detail: name, size, frames.
+    INPUTS = (("input", (640, 360), 4), ("small", (176, 144), 10), ("odd", (642, 358), 10))
+
+    def host_libraries(self) -> list[Path]:
+        return []
+
+    def no_compiled_kernels(self, phase: str) -> None:
+        """The model files' kernels are for every GPU, so the driver compiles them once. Start again without them."""
+        output = self.step(f"driver cache after {phase}",
+                           f"find {DRIVER_CACHE} -type f -size +1k | wc -l; rm -rf {DRIVER_CACHE}/ComputeCache")
+        self.result.setdefault("kernels_compiled_by_the_driver", {})[phase] = int(output)
+
+    def prepare_engines(self, api: str) -> None:
+        name = "engine-assets-cuda"
+        local = self.options.model_release
+        if local:
+            document = release(name, [path.name for path in local.iterdir() if path.is_file()])
+            catalog, source = local.resolve() / CATALOG, "not published"
+        else:
+            document = github_json(f"{api}/tags/{name}")
+            source = next(asset["browser_download_url"] for asset in document["assets"] if asset["name"] == CATALOG)
+            catalog = self.live_catalog(name, source)
+        urls = {asset["name"]: asset["browser_download_url"] for asset in document["assets"]}
+        entries = json.loads(catalog.read_text(encoding="utf-8"))["assets"]
+        files = {CATALOG: catalog} | {
+            entry["filename"]: local.resolve() / entry["filename"] if local
+            else self.engine_archive(entry, urls[entry["filename"]]) for entry in entries}
+        self.add_release(document, files)
+        self.add_release(release("engine-assets-damaged", list(files)), files, damaged=True)
+        self.result["engine"] = {"catalogs": {name: {"sha256": sha256(catalog), "source": source}},
+                                 "archives": entries}
+
+    def online_refusals(self) -> None:
+        print("Online: installs that must fail", flush=True)
+        artifacts = f"{PREFIX}/bin/nvcr-artifacts install --engine-root {CASES}"
+        self.refusals([
+            ("no GPU", self.script, ("could not detect GPU", "NVCR needs an NVIDIA GPU and its driver"),
+             WORK, self.bare),
+            ("damaged package",
+             f"bash /tmp/nvcr-install.sh --provider cuda --tag vdamaged --prefix {CASES}/damaged-package",
+             ("is damaged or incomplete; nothing was installed",), f"{CASES}/damaged-package"),
+            ("damaged model archive", f"{artifacts}/damaged-archive --asset-release engine-assets-damaged",
+             ("downloaded SHA-256 mismatch",), f"{CASES}/damaged-archive"),
+            ("resolution profile", f"{artifacts}/profile --profile qcif",
+             ("serve every resolution",), f"{CASES}/profile"),
+        ])
+        self.step("repair", f"""mkdir -p {CASES}/repair && cp -rl {ENGINES}/bundles {CASES}/repair/
+cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
+{damage("dcvcuf.fp16")}! {PREFIX}/bin/nvcr-artifacts validate .
+{artifacts}/repair --backend dcvcuf
+{PREFIX}/bin/nvcr-artifacts validate {CASES}/repair/profiles/dcvcuf/any
+""")
+
+    def offline(self) -> None:
+        print("Offline: diagnostics, encode, decode", flush=True)
+        self.traces = self.result["traces"] = {}
+        self.step("package-manifest", f"cd {PREFIX} && sha256sum --quiet -c PACKAGE-MANIFEST.sha256")
+        missing = self.step("libraries", f"ldd {PREFIX}/bin/nvcr | grep 'not found' || true")
+        self.expect(not missing.strip(), f"package defect: missing library: {missing}")
+        commands = {"version": "nvcr --version", "artifacts-version": "nvcr-artifacts --version",
+                    "codecs": "nvcr codec list", "providers": "nvcr provider list",
+                    "provider": "nvcr provider describe cuda"}
+        for codec, backend in self.BACKENDS.items():
+            commands[f"compatibility-{codec}"] = f"nvcr compatibility check --codec {codec} --provider cuda"
+            commands[f"validate-{codec}"] = f"nvcr-artifacts validate {ENGINES}/profiles/{backend}/any --json"
+        passes: dict[str, dict[str, str]] = {"encode": {}, "decode": {}}
+        for codec in self.BACKENDS:
+            for name, (width, height), _ in self.INPUTS:
+                stream = f"{WORK}/{name}-{codec}"
+                passes["encode"][f"encode-{name}-{codec}"] = (
+                    f"nvcr encode --codec {codec} -i {WORK}/{name}.yuv -o {stream}.nvcr "
+                    f"-s {width}x{height} -r 30 --qp 32")
+                passes["decode"][f"decode-{name}-{codec}"] = (
+                    f"nvcr decode --codec {codec} -i {stream}.nvcr -o {stream}.yuv --quality-metrics {WORK}/{name}.yuv")
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda item: self.step(f"{item[0]}-input", detailed_input(item[0], *item[1], item[2])),
+                          self.INPUTS[1:]))
+            text: dict[str, str] = {}
+            for batch in (commands, passes["encode"], passes["decode"]):
+                text |= dict(zip(batch, pool.map(lambda item: self.traced(*item), batch.items())))
+        self.no_compiled_kernels("offline use")
+        self.check_output(text)
+
+    def check_output(self, text: dict[str, str]) -> None:
+        version = self.tag.removeprefix("v")
+        self.expect(text["version"].strip() == f"nvcr {version}", f"version: {text['version']}")
+        self.expect(text["artifacts-version"].strip() == f"nvcr-artifacts {version}",
+                    f"artifacts version: {text['artifacts-version']}")
+        self.expect("tensorrt" not in text["providers"], "the package has the TensorRT provider")
+        listing = self.step("output-files", f"cd {WORK} && sha256sum *.nvcr *.yuv && stat -c '%s %n' *.yuv")
+        digests = dict(reversed(line.split()) for line in listing.splitlines() if re.match(r"[0-9a-f]{64} ", line))
+        self.result |= {"output_sha256": digests, "psnr_yuv_db": {}, "streams": {}}
+        for codec in self.BACKENDS:
+            for end in ("nvcr", "yuv"):
+                self.expect(self.digests.get(f"nvcr-example/{codec}.{end}") == digests.get(f"input-{codec}.{end}")
+                            is not None, f"input-{codec}.{end} differs from the quick start's")
+            for name, (width, height), frames in self.INPUTS:
+                case = f"{name}-{codec}"
+                self.expect(f"{width * height * 3 // 2 * frames} {case}.yuv" in listing, f"{case}: wrong decoded size")
+                psnr = re.search(rf"Quality {frames} frame\(s\).*PSNR-YUV ([\d.]+|inf)", text[f"decode-{case}"])
+                quality = self.result["psnr_yuv_db"][case] = float(psnr[1]) if psnr else 0.0
+                self.expect(quality > 20.0, f"{case}: PSNR-YUV {quality} dB")
+                stream = subprocess.run(["docker", "exec", self.client, "cat", f"{WORK}/{case}.nvcr"],
+                                        capture_output=True, check=False).stdout
+                try:
+                    self.result["streams"][case] = describe_stream(stream)
+                    self.expect(self.result["streams"][case]["numerics"] == "nvcr.fx.v1", f"{case}: not exact")
+                except (ValueError, IndexError, struct.error) as error:
+                    self.failures.append(f"{case}: {error}")
+        self.result["runtime"] = {"nvcr": text["version"].strip(), "codecs": list(self.BACKENDS), "provider": "cuda"}
+
+    def offline_refusals(self) -> None:
+        print("Offline: uses that must fail", flush=True)
+        encode = f"{PREFIX}/bin/nvcr encode -i {WORK}/small.yuv -s 176x144"
+        copy = f"cp -rlL {ENGINES}/profiles/dcvcrt/any/ {CASES}/{{0}}\n".format
+        self.refusals([
+            ("missing DCVC-RT files", f"NVCR_ENGINE_ROOT={CASES}/empty {encode} -o {CASES}/missing.nvcr",
+             ("nvcr-artifacts install --provider cuda",), f"{CASES}/missing.nvcr"),
+            ("missing DCVC-UF files",
+             f"NVCR_ENGINE_ROOT={CASES}/empty {encode} --codec dcvc-uf -o {CASES}/missing-uf.nvcr",
+             ("nvcr-artifacts install --backend dcvcuf",), f"{CASES}/missing-uf.nvcr"),
+            ("damaged file", copy("damaged") + f"cd {CASES}/damaged\n{damage('dcvcrt.fp16')}"
+             f"{encode} --engine-dir {CASES}/damaged -o {CASES}/damaged.nvcr",
+             ("dcvcrt.fp16 is damaged",), f"{CASES}/damaged.nvcr"),
+            ("incomplete files", copy("incomplete") + f"rm {CASES}/incomplete/normative/p_prior.fxprog.json\n"
+             f"{encode} --engine-dir {CASES}/incomplete -o {CASES}/incomplete.nvcr",
+             ("p_prior.fxprog.json is missing",), f"{CASES}/incomplete.nvcr"),
+            ("no usable GPU", f"CUDA_VISIBLE_DEVICES= {encode} -o {CASES}/no-gpu.nvcr",
+             ("no CUDA-capable device",), f"{CASES}/no-gpu.nvcr"),
+            ("native numerics", f"{encode} --numerics native -o {CASES}/native.nvcr",
+             ("the cuda provider runs nvcr.fx.v1 only",), f"{CASES}/native.nvcr"),
+            ("damaged stream", f"head -c 200 {WORK}/small-dcvc-uf.nvcr >{CASES}/short.nvcr\n"
+             f"{PREFIX}/bin/nvcr decode --codec dcvc-uf -i {CASES}/short.nvcr -o {CASES}/short.yuv",
+             ("malformed bitstream",), f"{CASES}/none"),
+            ("install without a network", f"{PREFIX}/bin/nvcr-artifacts install --engine-root {CASES}/offline",
+             ("cannot download https://api.github.com/",), f"{CASES}/offline"),
+        ])
+
+
 OFFLINE_SETUP = f'export PATH="{PREFIX}/bin:$PATH"\n'
 
 
@@ -702,20 +869,27 @@ def strace(name: str, command: str) -> str:
     return f"strace -f -y -qq -s 4096 -e signal=none -e trace=%file,%network -o /trace/{name} {command}\n"
 
 
-DETAILED_INPUT = f"""python3 - {WORK}/detailed.yuv <<'PY'
+def detailed_input(name: str, width: int, height: int, frames: int) -> str:
+    planes = ((width, height, 40), (width // 2, height // 2, 90), (width // 2, height // 2, 120))
+    return f"""python3 - {WORK}/{name}.yuv <<'PY'
 import sys
 with open(sys.argv[1], "wb") as out:
-    for frame in range(4):
-        for width, height, base in ((176, 144, 40), (88, 72, 90), (88, 72, 120)):
+    for frame in range({frames}):
+        for width, height, base in {planes}:
             out.write(bytes(base + ((x + y + 3 * frame) // 2) % 90 + 20 * ((x // 16 + y // 16) % 2)
                             for y in range(height) for x in range(width)))
 PY
 """
 
-# In a bundle folder: replaces the file, so that a hard link's other name keeps its content.
-DAMAGE_PLAN = """cp p_prior.plan x && mv x p_prior.plan
-printf X | dd of=p_prior.plan bs=1 seek=100000 conv=notrunc status=none
+
+def damage(file: str) -> str:
+    """In a bundle folder: replaces the file, so that a hard link's other name keeps its content."""
+    return f"""cp {file} x && mv x {file}
+printf X | dd of={file} bs=1 seek=100000 conv=notrunc status=none
 """
+
+
+DAMAGE_PLAN = damage("p_prior.plan")
 
 OTHER_GPU = """python3 - <<'PY'
 import json, pathlib
@@ -732,9 +906,12 @@ PY
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--package", type=Path, help=f"nvcr-vX.Y.Z-{FAMILY}.tar.gz with its .sha256 beside it")
+    parser.add_argument("--package", type=Path, help="release archive, linux-x86_64-nvidia or linux-x86_64-cuda, with its .sha256 beside it")
     parser.add_argument("--engine-archive", type=Path, action="append", default=[],
                         help="local copy of a published engine archive; may be repeated")
+    parser.add_argument("--model-release", type=Path, metavar="DIR",
+                        help="for the cuda package: a folder with the files of the release engine-assets-cuda "
+                             "(default: the published one)")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "nvcr-first-run",
                         help="where engine archives without a local copy are downloaded to")
     parser.add_argument("--section", action="append", help="README section to run (default: the quick start)")
@@ -746,10 +923,10 @@ def main() -> int:
         return 0
     if not options.package:
         parser.error("--package is required")
-    options.section = options.section or ["Run NVCR on Linux"]
+    kind = CudaCheck if options.package.name.endswith(f"-{CudaCheck.family}.tar.gz") else Check
     with tempfile.TemporaryDirectory(prefix="nvcr-first-run-") as scratch:
         os.chmod(scratch, 0o755)
-        check = Check(options, Path(scratch))
+        check = kind(options, Path(scratch))
         passed = check.run()
     options.output.write_text(json.dumps(check.result, indent=2) + "\n", encoding="utf-8")
     for failure in check.failures:

@@ -58,7 +58,13 @@ function(nvcr_autodetect_cuda)
             # (86, 87), Ada (89), and Hopper (90). Extend this list as new GPU
             # generations need coverage; each additional architecture adds to
             # build time and binary size.
-            set(CMAKE_CUDA_ARCHITECTURES "75;80;86;87;89;90" CACHE STRING "Portable multi-arch release build")
+            set(_nvcr_portable "75;80;86;87;89;90")
+            if(NOT NVCR_ENABLE_TENSORRT)
+                # The cuda provider starts at Ampere. Blackwell (120) needs CUDA 12.8 to build; without
+                # it, the driver of an RTX 50 card would compile these kernels from those of Hopper.
+                set(_nvcr_portable "80;86;87;89;90;120")
+            endif()
+            set(CMAKE_CUDA_ARCHITECTURES "${_nvcr_portable}" CACHE STRING "Portable multi-arch release build")
             message(STATUS "NVCR: NVCR_CUDA_ARCH_SET=portable; building fat binary for CMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES}")
         else()
             find_program(NVCR_NVIDIA_SMI nvidia-smi)

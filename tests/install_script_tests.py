@@ -28,7 +28,7 @@ PACKAGE = f"nvcr-vtest-{PACKAGE_FAMILY}.tar.gz"
 class InstallerTests(unittest.TestCase):
     def run_installer(
         self, *arguments: str, tag: str = "vtest", releases: list[dict] | None = None,
-        damaged: bool = False,
+        damaged: bool = False, package: str = PACKAGE,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -38,7 +38,7 @@ class InstallerTests(unittest.TestCase):
             mock_bin.mkdir()
             capture = root / "artifact-arguments.txt"
             (fixtures / "releases.json").write_text(json.dumps(releases or []), encoding="utf-8")
-            archive = fixtures / PACKAGE
+            archive = fixtures / package
 
             artifact_script = (
                 "#!/usr/bin/env bash\n"
@@ -52,7 +52,7 @@ class InstallerTests(unittest.TestCase):
 
             content = archive.read_bytes()
             digest = hashlib.sha256(content + b"x" * damaged).hexdigest()
-            for name in {PACKAGE} | {
+            for name in {package} | {
                 asset["name"].removesuffix(".sha256")
                 for release in releases or [] for asset in release["assets"]
             }:
@@ -94,7 +94,7 @@ esac
                 NVCR_ENGINE_ROOT=str(root / "engines"),
                 NVCR_TEST_CAPTURE=str(capture),
                 NVCR_TEST_FIXTURES=str(fixtures),
-                NVCR_TEST_PACKAGE=PACKAGE,
+                NVCR_TEST_PACKAGE=package,
             )
             result = subprocess.run(
                 ["bash", str(INSTALLER), "--tag", tag, *arguments],
@@ -131,6 +131,25 @@ esac
         self.assertIn("profiles/dcvcuf/PROFILE", result.stdout)
         _, arguments = self.run_installer("--asset-release", "engine-assets-dcvcrt-fx")
         self.assertEqual(arguments[arguments.index("--asset-release") + 1], "engine-assets-dcvcrt-fx")
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "there is no such package for Jetson")
+    def test_the_cuda_provider_has_its_own_package(self) -> None:
+        for backend in ("dcvcrt", "dcvcuf"):
+            result, arguments = self.run_installer(
+                "--provider", "cuda", "--backend", backend, package="nvcr-vtest-linux-x86_64-cuda.tar.gz")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(arguments[arguments.index("--provider") + 1], "cuda")
+            self.assertIn("for every resolution", result.stdout)
+        _, arguments = self.run_installer()
+        self.assertNotIn("--provider", arguments)  # packages up to 1.9 do not know it
+
+    def test_provider_mistakes_are_explained(self) -> None:
+        for arguments, message in ((("--provider", "other"), "must be tensorrt or cuda"),
+                                   (("--provider", "cuda", "--profile", "qcif"), "leave out --profile")):
+            result, forwarded = self.run_installer(*arguments)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(forwarded, [])
 
     def test_damaged_package_is_explained(self) -> None:
         result, arguments = self.run_installer(damaged=True)

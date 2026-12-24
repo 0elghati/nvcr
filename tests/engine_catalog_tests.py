@@ -19,6 +19,7 @@ from unittest import mock
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
+import cuda_catalog  # noqa: E402
 import nvcr_artifacts as artifacts  # noqa: E402
 import nvcr_device as device  # noqa: E402
 
@@ -62,6 +63,115 @@ def entry(profile: str, *, target: str = "rtx4070-ubuntu2404") -> dict[str, obje
         "sha256": "a" * 64,
         **values,
     }
+
+
+def write_cuda_bundle(root: Path) -> None:
+    """A small DCVC-UF directory for the cuda provider with the real file set."""
+    (root / "normative").mkdir(parents=True)
+    for name in artifacts.cuda_bundle_files("dcvcuf"):
+        (root / name).write_text(name)
+    for stage in artifacts.FX_STAGES["dcvcuf"]:
+        data = root / "normative" / f"{stage}.fxw"
+        data.write_text(stage)
+        (root / "normative" / f"{stage}.fxprog.json").write_text(
+            json.dumps({"data": {"file": data.name, "sha256": artifacts.sha256(data)}}))
+    (root / artifacts.CUDA_MANIFEST).write_text(json.dumps({
+        "schema": artifacts.CUDA_SCHEMA, "model_profile_id": "dcvcuf-cvpr2026-hts",
+        "numerics_profile": "nvcr.fx.v1", "shape_profile": "any",
+        "files": {name: artifacts.sha256(root / name) for name in artifacts.cuda_bundle_files("dcvcuf")},
+    }))
+
+
+class CudaInstallTests(unittest.TestCase):
+    """The cuda provider's model files: packed, listed in their own catalog, and installed."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name)
+        write_cuda_bundle(cls.root / "bundle")
+        subprocess.run(
+            ["bash", str(REPOSITORY_ROOT / "scripts/package_engine_bundle.sh"),
+             "--engine-dir", str(cls.root / "bundle"), "--output-dir", str(cls.root)],
+            check=True, stdout=subprocess.DEVNULL)
+        (cls.archive,) = cls.root.glob("nvcr-cuda-dcvcuf-cvpr2026-hts-*.tar.gz")
+        cls.entry = cuda_catalog.entry(cls.archive)
+
+    def install(self, *arguments: str, engines: Path | None = None, gpu: dict[str, object] | None = None,
+                **changes: object) -> Path:
+        """Runs the install command against a release with this archive; returns the engine root."""
+        engines = engines or Path(tempfile.mkdtemp(dir=self.root))
+        catalog = {"schema": artifacts.CUDA_CATALOG_SCHEMA, "assets": [
+            {"backend": "later-codec"}, {**self.entry, **changes}]}
+        release = {"assets": [{"name": name, "browser_download_url": name}
+                              for name in (artifacts.CATALOG_FILENAME, self.archive.name)]}
+
+        def download(url: str, path: Path) -> None:
+            if url == self.archive.name:
+                shutil.copyfile(self.archive, path)
+            else:
+                path.write_text(json.dumps(catalog), encoding="utf-8")
+
+        found = {key: value for key, value in (gpu or identity()).items()
+                 if key.startswith(("device_name", "compute", "multi"))}
+        with mock.patch.object(device.platform, "system", return_value="Linux"), mock.patch.object(
+            device, "query_device_with_nvidia_smi", return_value=found
+        ), mock.patch.object(device, "query_device_with_cudart", return_value={}), mock.patch.object(
+            device, "query_device_with_cuda_driver", return_value={}
+        ), mock.patch.object(device, "query_cuda_runtime_version", return_value=None), mock.patch.object(
+            device, "query_tensorrt_version", return_value=None
+        ), mock.patch.object(artifacts, "github_request_json", return_value=release) as request, mock.patch.object(
+            artifacts, "download_file", side_effect=download
+        ):
+            artifacts.install_command(["--backend", "dcvcuf", "--engine-root", str(engines), *arguments])
+        self.assertTrue(request.call_args.args[0].endswith("/releases/tags/engine-assets-cuda"))
+        return engines
+
+    def test_it_installs_without_cuda_and_tensorrt(self) -> None:
+        engines = self.install("--provider", "cuda")
+        installed = engines / "profiles/dcvcuf/any"
+        self.assertEqual(artifacts.validate_bundle(installed)["shape_profile"], "any")
+        for name in ("LICENSE", "third_party/dcvcuf_rans/LICENSE.txt", "third_party/dcvcuf_rans/NOTICE.txt"):
+            self.assertTrue((installed / name).is_file(), name)
+        with mock.patch.object(artifacts, "DEFAULT_PROVIDER", "cuda"):  # as in a package without TensorRT
+            self.install()
+
+    def test_a_damaged_directory_is_replaced(self) -> None:
+        engines = self.install("--provider", "cuda")
+        (engines / "profiles/dcvcuf/any/tables.bin").write_text("damaged")
+        self.install("--provider", "cuda", engines=engines)
+        artifacts.validate_bundle(engines / "profiles/dcvcuf/any")
+
+    def test_what_it_refuses(self) -> None:
+        cuda = ("--provider", "cuda")
+        for message, arguments, changes in (
+            ("serve every resolution", (*cuda, "--profile", "qcif"), {}),
+            ("does not run mlvc", (*cuda, "--backend", "mlvc"), {}),
+            ("no dcvcrt model files are published", (*cuda, "--backend", "dcvcrt"), {}),
+            ("SM 8.0.*or newer, not .*SM 7.5", cuda,
+             {"gpu": {**identity(), "compute_capability_major": 7, "compute_capability_minor": 5}}),
+            ("could not detect GPU", cuda, {"gpu": {"device_id": 0}}),
+            ("SHA-256 mismatch", cuda, {"sha256": "0" * 64}),
+            ("size mismatch", cuda, {"size_bytes": 1}),
+            ("invalid or repeated entry", cuda, {"filename": "../other.tar.gz"}),
+            ("invalid or repeated entry", cuda, {"model_profile_id": "dcvcrt-cvpr2025"}),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(artifacts.ValidationError, message):
+                self.install(*arguments, **changes)
+
+    def test_its_catalog_is_not_an_engine_catalog(self) -> None:
+        document = {"schema": artifacts.CUDA_CATALOG_SCHEMA, "assets": [self.entry]}
+        with self.assertRaisesRegex(artifacts.ValidationError, "must use schema"):
+            artifacts.validate_catalog(document)
+        with self.assertRaisesRegex(artifacts.ValidationError, "must use schema"):
+            artifacts.validate_cuda_catalog({"schema": artifacts.CATALOG_SCHEMA, "assets": []})
+
+    def test_the_catalog_names_every_codec(self) -> None:
+        arguments = ["cuda_catalog.py", "--output", str(self.root / "catalog.json"), str(self.archive)]
+        with mock.patch.object(sys, "argv", arguments), self.assertRaisesRegex(
+                artifacts.ValidationError, "no archive for dcvcrt"):
+            cuda_catalog.main()
 
 
 class DeviceTests(unittest.TestCase):
