@@ -11,6 +11,7 @@
 #include <exception>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -211,21 +212,28 @@ public:
     }
 
 private:
+    // An error on its way out of a call. Its code tells a damaged packet from a failing device.
+    struct Failure final : std::runtime_error {
+        explicit Failure(const Error& reason) : std::runtime_error(std::string(reason.message())), error(reason) {}
+        Error error;
+    };
     template <class T, class F>
     Result<T> guarded(F&& f) {
         try {
             return f();
+        } catch (const Failure& failure) {
+            return failure.error;
         } catch (const std::exception& exception) {
             return fail(exception.what());
         }
     }
 
     static void check(const Result<void>& done) {
-        if (!done) throw std::runtime_error(std::string(done.error().message()));
+        if (!done) throw Failure(done.error());
     }
     template <class T>
     static T check(Result<T> made) {
-        if (!made) throw std::runtime_error(std::string(made.error().message()));
+        if (!made) throw Failure(made.error());
         return std::move(made.value());
     }
 
