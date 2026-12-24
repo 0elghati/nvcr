@@ -17,7 +17,7 @@ permissions:
 jobs:
   changes:
     # Skip heavier jobs when a change cannot affect compiled or release-packaged output.
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     outputs:
       cpp: ${{ steps.filter.outputs.cpp }}
       release_surface: ${{ steps.filter.outputs.release_surface }}
@@ -76,7 +76,7 @@ jobs:
               - '.github/workflows/upload-engine-assets.yml'
 
   lint:
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v4
 
@@ -117,7 +117,7 @@ jobs:
     # Release-only CPU coverage for the self-hosted runner's native architecture.
     needs: changes
     if: needs.changes.outputs.cpp == 'true'
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v4
 
@@ -139,7 +139,7 @@ jobs:
     # Core-only sanitizer coverage for format parsers and contract suites.
     needs: changes
     if: needs.changes.outputs.cpp == 'true'
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v4
 
@@ -178,7 +178,7 @@ jobs:
     # Target GPU execution remains in the separately labeled GPU workflow.
     needs: changes
     if: needs.changes.outputs.release_surface == 'true'
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v4
 
