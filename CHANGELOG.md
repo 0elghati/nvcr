@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.9.0](https://github.com/0elghati/nvcr/compare/v1.8.0...v1.9.0) (2026-12-24)
+
+
+### Features
+
+* **ffmpeg:** add DCVC-UF and MLVC to the FFmpeg wrapper ([#312](https://github.com/0elghati/nvcr/issues/312)) ([a6c3a3c](https://github.com/0elghati/nvcr/commit/a6c3a3c5bef01cfa03c5c7de05ce7df6d5b782db))
+
+
+### Bug Fixes
+
+* **dcvcuf:** repeat keyframes and memory resets in every GOP ([#309](https://github.com/0elghati/nvcr/issues/309)) ([8f4abe5](https://github.com/0elghati/nvcr/commit/8f4abe50b568a1573688b36b36b13d0bd1ed3b65))
+
+
+### Performance Improvements
+
+* **artifacts:** build 720p and 1080p engines at optimization level 5 ([#308](https://github.com/0elghati/nvcr/issues/308)) ([d44ff6e](https://github.com/0elghati/nvcr/commit/d44ff6e38920eba5b54a19ba77142376415c6ec4))
+
 ## [1.8.0](https://github.com/0elghati/nvcr/compare/v1.7.0...v1.8.0) (2026-12-23)
 
 
