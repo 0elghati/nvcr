@@ -15,6 +15,7 @@
 #include "../../deterministic/cuda_executor.hpp"
 #include "../../deterministic/normative_stage.hpp"
 #include "../cuda/fp16_executor.hpp"
+#include "../cuda/fx_executor.hpp"
 
 #include <NvInfer.h>
 #include <cuda_runtime_api.h>
@@ -24,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -426,6 +428,10 @@ public:
         return {static_cast<std::byte*>(data()), size_bytes_};
     }
 
+    // Whether the device memory holds an int32 tensor in the order of the exact kernels (cuda::FxTensor).
+    [[nodiscard]] bool interleaved() const noexcept { return interleaved_; }
+    void set_interleaved(bool interleaved) noexcept { interleaved_ = interleaved; }
+
 private:
     std::shared_ptr<CudaStreamOwner> stream_owner_;
     std::optional<CudaAllocation> device_allocation_;
@@ -434,6 +440,7 @@ private:
     std::size_t size_bytes_{};
     session_api::MemoryDomain domain_{};
     std::string owner_id_;
+    bool interleaved_{false};
 };
 
 class DeviceScratchArena final {
@@ -719,14 +726,36 @@ private:
     const cuda::Fp16Program* program_{};
 };
 
+// An nvcr.fx.v1 stage: its program, run by the exact kernels on the session's stream instead of a TensorRT plan.
+class TensorRTFxStage final : public session_api::IExecutableStage {
+public:
+    TensorRTFxStage(session_api::ExecutableStageDescriptor descriptor, std::string owner_id, std::size_t program)
+        : descriptor_(std::move(descriptor)), owner_id_(std::move(owner_id)), program_(program) {}
+
+    [[nodiscard]] const session_api::ExecutableStageDescriptor& descriptor()
+        const noexcept override {
+        return descriptor_;
+    }
+    [[nodiscard]] std::string_view owner_id() const noexcept override { return owner_id_; }
+    [[nodiscard]] std::size_t program() const noexcept { return program_; }  // of the session's executor
+
+private:
+    session_api::ExecutableStageDescriptor descriptor_;
+    std::string owner_id_;
+    std::size_t program_{};
+};
+
 class TensorRTCompletion final : public session_api::ICompletion {
 public:
+    // `verify` tells whether the finished work is any good.
     TensorRTCompletion(
         std::string owner_id,
         cudaEvent_t event,
-        std::vector<session_api::BufferHandle> retained_buffers)
+        std::vector<session_api::BufferHandle> retained_buffers,
+        std::function<Result<void>()> verify = {})
         : owner_id_(std::move(owner_id)),
-          retained_buffers_(std::move(retained_buffers)) {
+          retained_buffers_(std::move(retained_buffers)),
+          verify_(std::move(verify)) {
         event_.data = event;
     }
 
@@ -739,8 +768,11 @@ public:
     }
 
     [[nodiscard]] Result<void> wait() override {
-        if (event_.data == nullptr) return {};
-        return synchronize_event(event_.data, "cudaEventSynchronize completion");
+        if (event_.data != nullptr) {
+            auto finished = synchronize_event(event_.data, "cudaEventSynchronize completion");
+            if (!finished) return finished;
+        }
+        return verify_ ? verify_() : Result<void>{};
     }
 
     [[nodiscard]] cudaEvent_t event() const noexcept { return event_.data; }
@@ -749,6 +781,7 @@ private:
     std::string owner_id_;
     CudaEvent event_;
     std::vector<session_api::BufferHandle> retained_buffers_;
+    std::function<Result<void>()> verify_;
 };
 
 class SessionExecutionScope;
@@ -800,8 +833,9 @@ public:
     [[nodiscard]] Result<session_api::ExecutableStage> load_stage(
         session_api::ExecutableStageDescriptor descriptor) override;
 
-    // nvcr.intconv.v1 on SM 8.0 and newer; nvcr.fx.v1 where its kernels were compiled.
+    // nvcr.intconv.v1 and nvcr.fx.v1 on SM 8.0 and newer.
     [[nodiscard]] bool supports_numerics_profile(std::string_view profile) const noexcept override;
+    [[nodiscard]] bool splits_stages() const noexcept override { return true; }
 
     [[nodiscard]] Result<session_api::Completion> submit(
         const session_api::ExecutableStage& stage,
@@ -842,8 +876,17 @@ private:
         session_api::ExecutableStageDescriptor descriptor);
     [[nodiscard]] Result<session_api::ExecutableStage> load_fx_stage(
         session_api::ExecutableStageDescriptor descriptor);
-    [[nodiscard]] Result<std::uint32_t*> fx_failure_word();
-    [[nodiscard]] Result<void> check_fx_failure(const std::string& stage_id);
+    // Runs an exact stage or a program of an FP16 pack.
+    [[nodiscard]] Result<session_api::Completion> submit_program(
+        const session_api::IExecutableStage& stage,
+        std::span<const session_api::TensorView> tensors,
+        std::span<const session_api::ExecutionDependency> dependencies);
+    // The program for a component in one of the bundle's FP16 packs, or null.
+    [[nodiscard]] Result<session_api::ExecutableStage> find_program(
+        const session_api::ExecutableStageDescriptor& descriptor);
+    [[nodiscard]] Result<void> wait_for(std::span<const session_api::ExecutionDependency> dependencies);
+    // Device memory of at least that size which stands in for a stage's tensor in host memory or in another order.
+    [[nodiscard]] Result<std::byte*> staging(const std::string& key, std::size_t bytes);
     [[nodiscard]] Result<std::vector<DeviceTensor>> run_exact_stage(
         const TensorRTExactStage& stage,
         std::span<const DeviceTensor* const> inputs,
@@ -861,14 +904,15 @@ private:
     std::vector<std::shared_ptr<const TensorRTStage>> stages_;
     std::vector<std::shared_ptr<const TensorRTExactStage>> exact_stages_;
     int compute_major_{0};
-    bool fx_ready_{false};
     bool has_fp16_stages_{false};
     std::map<std::string, std::string> bundle_files_;
     DeviceScratchArena scratch_arena_;
     BackendProfiler profiler_{false};
     std::shared_ptr<CudaStreamOwner> stream_owner_;
     cudaStream_t stream_{};
-    std::uint32_t* fx_word_{};  // this session's nvcr.fx.v1 failure word
+    std::optional<std::map<std::string, session_api::ExecutableStage, std::less<>>> pack_programs_;  // see find_program()
+    std::shared_ptr<cuda::FxExecutor> fx_executor_;  // of the nvcr.fx.v1 stages, if there are any
+    std::vector<std::shared_ptr<std::uint32_t>> fx_reports_;  // pinned: whether a stage failed; free when only listed here
     ContextPolicy context_policy_{ContextPolicy::per_engine};
     bool ready_{};
     bool initialized_{};
@@ -876,7 +920,7 @@ private:
     bool fixed_shape_profile_{};
     fs::path bundle_root_;
     std::string owner_id_;
-    std::map<std::string, CudaAllocation> staging_;  // device copies of pinned host tensors, per stage tensor
+    std::map<std::string, CudaAllocation> staging_;  // see staging(), per stage and tensor
 };
 
 class SessionExecutionScope final {

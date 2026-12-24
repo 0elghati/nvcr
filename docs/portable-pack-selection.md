@@ -79,7 +79,7 @@ All throughput figures are diagnostic single runs, none taken under
 | Shared weights | None. Each program carries its own weights, and the same normative set is copied into every per-resolution bundle | None. Each program has its own `.fxw` | One `weights.bin` shared by all 8 graphs (measured locally, below) |
 | Non-model assets | CDF and quantisation binaries, `fx_entropy.json`, embedded sigmoid and WSiLU tables | `tables.bin` (per-QP quantisation rows, CDFs), `fx_entropy.json` | Gaussian and bit-estimator PMF JSON; the vendored `msrtc_rans` coder |
 | Shapes | Dynamic, 1–65535, padded to 16 | Dynamic, 1–65535 | Fixed canvases with edge padding; `shape_profile: fixed` |
-| Custom ops | fx ops need NVCR's executor or NVCR's TensorRT plugins; ONNX Runtime CUDA and QNN refuse them | Same, plus 10 Triton GEMM variants on TensorRT | None recorded; stock ONNX Runtime CPU runs both libmlvc bundles |
+| Custom ops | fx ops need NVCR's executors, for CPUs or for NVIDIA GPUs; ONNX Runtime CUDA and QNN refuse them | Same | None recorded; stock ONNX Runtime CPU runs both libmlvc bundles |
 | Codec-owned host stages | rANS, NVI1/NVP1 payloads, QP schedule, references, colour conversion, padding | UF rANS, step masks, chunk schedule, tail handling | YUV conversion and padding, Gaussian indices, rANS, LTR and I-period management |
 | Numerics required | `nvcr.fx.v1` for every normative stage; P display stays FP16 | `nvcr.fx.v1`; FP16 for display and encoder analysis | `native` only |
 | Provider paths shown | TensorRT → ONNX Runtime CPU `exact`; ONNX Runtime CPU → TensorRT `untested` | TensorRT → ONNX Runtime CPU `exact`; reverse `untested` | ONNX Runtime CPU `native` (x86 parity); TensorRT (SM 12.0 only); QNN on S25 without parity |

@@ -104,10 +104,34 @@ void runs() {
     fs::remove_all(dir);
 }
 
+// x -> a -> (b, a + b = c) -> d, and a -> side: a run to d can stop at a and at c, and a run to `side` at a.
+void stops() {
+    fx::Program program;
+    program.tensor_names = {"x", "a", "b", "c", "side", "d"};
+    program.tensor_channels.assign(6, 1);
+    program.inputs = {0};
+    const auto add = [&](fx::Op op, std::vector<std::size_t> inputs, std::size_t output) {
+        fx::Node node;
+        node.op = op;
+        node.inputs = std::move(inputs);
+        node.output = output;
+        program.nodes.push_back(std::move(node));
+    };
+    add(fx::Op::clamp, {0}, 1);
+    add(fx::Op::clamp, {1}, 2);
+    add(fx::Op::clamp, {1}, 4);
+    add(fx::Op::add, {1, 2}, 3);
+    add(fx::Op::clamp, {3}, 5);
+    expect(fx::waypoints(program, 5) == std::vector<std::size_t>{1, 3}, "waypoints skip what a branch still needs");
+    expect(fx::waypoints(program, 4) == std::vector<std::size_t>{1}, "waypoints ignore nodes the output does not need");
+    expect(fx::waypoints(program, 1).empty(), "nothing lies before the first tensor");
+}
+
 }  // namespace
 
 int main() {
     runs();
+    stops();
     if (failures == 0) std::cout << "nvcr.fx-program.v1 tests passed\n";
     return failures == 0 ? 0 : 1;
 }

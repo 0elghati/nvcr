@@ -21,7 +21,7 @@ void require(bool condition, const std::string& what) {
 }
 
 // input a [4] -> unshuffle 2 -> [16] * q -> conv with b [2] -> [8] = middle -> shuffle 2 -> [2] = out
-const std::string valid = R"({"format":"nvcr.fp16-pack.v1","data_bytes":512,
+const std::string valid = R"({"format":"nvcr.fp16-pack.v2","data_bytes":512,
 "kernels":[{"entry":"conv","code":[0,4],"shared_bytes":64,"warps":4,"block_rows":128,"block_columns":128}],
 "programs":[{"name":"stage",
 "tensors":[{"name":"a","channels":4},{"name":"q","channels":16},{"name":"b","channels":2},{"name":"cells","channels":16},
@@ -60,7 +60,9 @@ int main() {
     require(!Fp16Pack::load("/nonexistent/pack.fp16"), "accepted a missing file");
     require(!Fp16Pack::load(write_pack(valid, 512, 'X')), "accepted a file that is not a pack");
     require(!Fp16Pack::load(write_pack(valid, 448)), "accepted a truncated file");
-    rejects("fp16-pack.v1", "fp16-pack.v2", "another format version");
+    rejects("fp16-pack.v2", "fp16-pack.v3", "another format version");
+    auto first = valid;
+    require(static_cast<bool>(Fp16Pack::load(write_pack(first.replace(first.find("pack.v2"), 7, "pack.v1")))), "version 1 is read");
     rejects("[0,4]", "[0,4096]", "kernel code outside the file");
     rejects("[64,288]", "[400,288]", "weights that run past the file");
     rejects("[64,288]", "[72,288]", "misaligned weights");
@@ -76,6 +78,10 @@ int main() {
     rejects("\"factor\":2,\"clamped\"", "\"factor\":4,\"clamped\"", "a factor without a kernel");
     rejects("\"name\":\"b\",\"channels\":2", "\"name\":\"b\",\"channels\":3", "a layer that does not match its inputs");
     rejects("\"inputs\":[4,2]", "\"inputs\":[4,2,2]", "a convolution of three tensors");
+    rejects("\"name\":\"b\",\"channels\":2", "\"name\":\"b\",\"channels\":2,\"type\":\"int32\"", "a convolution of integers");
+    rejects("\"name\":\"b\",\"channels\":2", "\"name\":\"b\",\"channels\":2,\"type\":\"int64\"", "an unknown type");
+    rejects("{\"op\":\"unshuffle\",\"inputs\":[0],\"output\":3,\"factor\":2}", "{\"op\":\"real\",\"inputs\":[0],\"output\":3,\"shift\":14}",
+            "a conversion from integers that reads halves");
 
     // Running a part: from the start to `middle`, and from there on.
     const auto id = [&](const char* name) { return program.find(name); };

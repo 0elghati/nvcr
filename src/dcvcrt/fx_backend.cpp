@@ -2,6 +2,7 @@
 
 #include "../codec/fx_stages.hpp"
 #include "../common/json.hpp"
+#include "../deterministic/fx_program.hpp"
 #include "host_ops.hpp"
 #include "numerics.hpp"
 #include "orchestration.hpp"
@@ -25,6 +26,9 @@
 // transforms and the P-frame display picture, which nothing reads back, stay
 // FP16. Entropy coding, payloads, QP schedule and reference decisions are
 // DCVC-RT's usual orchestration, so streams keep the NVI1/NVP1 syntax.
+//
+// Stages are submitted ahead of the host: while it codes symbols or returns a
+// picture, the provider works on the reference features of this or the next one.
 
 namespace nvcr::dcvcrt {
 namespace {
@@ -38,6 +42,9 @@ using codec::SequenceStateView;
 constexpr std::string_view subsystem = "dcvcrt.fx";
 constexpr int fa = 14;
 constexpr std::int64_t one = std::int64_t{1} << fa;
+// In host memory the entropy coder's integers are bytes.
+constexpr auto for_indexes = api::TensorDataType::uint8;
+constexpr auto for_symbols = api::TensorDataType::int8;
 
 Error fail(std::string message) { return Error(ErrorCode::backend_error, std::move(message), std::string(subsystem)); }
 
@@ -45,7 +52,6 @@ std::int32_t round_up(std::int32_t value, std::int32_t multiple) { return (value
 
 using codec::fx::Bind;
 using codec::fx::Buffer;
-using codec::fx::run;
 
 // ---- codec rules ---------------------------------------------------------------------------------------------------
 // Upstream DCVC-RT's spatial masks: in group g of the channels, step k codes the
@@ -106,13 +112,13 @@ struct Geometry final {
 struct Reference final {
     std::optional<Buffer> frame;    // exact picture (int32, 2^-fa)
     std::optional<Buffer> feature;  // exact reference feature
+    std::optional<Buffer> shared;   // the part of its extractor that both outputs need, if computed ahead,
+    std::optional<Buffer> context;  // and the whole context
     std::uint32_t qp{};             // the feature's QP
     ReferenceState semantics;
 
     void clear() {
-        frame.reset();
-        feature.reset();
-        semantics.reset();
+        *this = {};
     }
 };
 
@@ -168,6 +174,27 @@ public:
                 if (!loaded) return loaded.error();
                 stages_[component] = std::move(loaded.value());
             }
+            // Some providers can also choose the encoder's symbols, so that no part of a picture waits for the host.
+            const auto whole = api::TensorDataType::int32;
+            for (const std::string component : {"p_symbols_0", "p_symbols_1"}) {
+                api::ExecutableStageDescriptor descriptor;
+                descriptor.stage_id = component + ".plan";
+                descriptor.artifact.codec_id = "dcvc-rt";
+                descriptor.artifact.model_set_id = configuration.artifacts.model_id;
+                descriptor.artifact.component_id = component;
+                descriptor.artifact.provider_id = configuration.provider.id;
+                descriptor.artifact.precision = "fp16";
+                descriptor.artifact.path = root.string();
+                descriptor.tensors = {{"y", half, read, Dims{{1, 1}, {128, 128}, any, any}},
+                                      {"q", whole, read, Dims{{1, 1}, {128, 128}, any, any}},
+                                      {"means", whole, read, Dims{{1, 1}, {64, 64}, any, any}},
+                                      {"indexes", whole, read, Dims{{1, 1}, {64, 64}, any, any}},
+                                      {"symbols", whole, write, Dims{{1, 1}, {64, 64}, any, any}},
+                                      {"rows", api::TensorDataType::int16, write, Dims{{1, 1}, {64, 64}, any, any}}};
+                auto loaded = session_->load_stage(std::move(descriptor));
+                if (loaded) stages_[component] = std::move(loaded.value());
+            }
+            chooses_symbols_ = stages_.contains("p_symbols_0") && stages_.contains("p_symbols_1");
             auto directory = configuration.artifacts.normative_program_path;
             if (directory.empty()) directory = root / normative_program_subdirectory;
             auto rules = detail::json::parse_file(directory / fx_entropy_file, subsystem);
@@ -176,12 +203,16 @@ public:
             if (threshold == nullptr || threshold->integer_value.value_or(0) >= 0) {
                 return fail("fx_entropy.json must have no skip threshold");
             }
+            if (session_->splits_stages()) {
+                if (auto split = split_extractor(directory); !split) return split.error();
+            }
             auto intra = intra_.initialize(root);
             if (!intra) return intra.error();
             auto predicted = predicted_.initialize(root);
             if (!predicted) return predicted.error();
             qp_ = configuration.codec.intra_qp;
             verify_ = configuration.codec.verify_encoder_reconstruction;
+            gop_size_ = configuration.codec.gop_size;
             return {};
         } catch (const std::exception& exception) {
             return fail(std::string("fx backend initialization failed: ") + exception.what());
@@ -215,7 +246,38 @@ public:
     void reset_decoder() noexcept override { decoder_.clear(); }
 
 private:
-    const api::ExecutableStage& stage(const std::string& id) const { return stages_.at(id); }
+    using Tensors = std::vector<Bind>;
+
+    // Submits a stage behind the ones before it.
+    Result<api::Completion> submit(const std::string& id, const Tensors& in, const Tensors& out) {
+        return queue_.submit(*session_, stages_.at(id), in, out);
+    }
+    Result<void> run(const std::string& id, const Tensors& in, const Tensors& out) {
+        auto completion = submit(id, in, out);
+        if (!completion) return completion.error();
+        return queue_.wait(completion.value());
+    }
+
+    // p_reference_feature in parts: up to the features both of its outputs need, and halfway from there to the context.
+    Result<void> split_extractor(const std::filesystem::path& directory) {
+        auto loaded = deterministic::fx::load_program(directory, "p_reference_feature");
+        if (!loaded) return loaded.error();
+        const auto& program = loaded.value();
+        const auto output = [&](std::string_view name) {
+            return *std::find_if(program.outputs.begin(), program.outputs.end(),
+                                 [&](std::size_t id) { return program.tensor_names[id] == name; });
+        };
+        const auto to_context = deterministic::fx::waypoints(program, output("context"));
+        const auto to_prior = deterministic::fx::waypoints(program, output("temporal_context"));
+        const auto split = std::find_first_of(to_context.rbegin(), to_context.rend(), to_prior.rbegin(), to_prior.rend());
+        if (split == to_context.rend()) return {};  // the outputs share nothing: the stage stays whole
+        const auto shared = static_cast<std::size_t>(to_context.rend() - split) - 1U;
+        const auto part = [&](std::size_t at) {
+            return Part{program.tensor_names[to_context[at]], program.tensor_channels[to_context[at]]};
+        };
+        parts_ = Parts{part(shared), part((shared + to_context.size()) / 2U)};
+        return {};
+    }
 
     Result<Buffer> take(std::array<std::int64_t, 4> shape, bool host,
                         api::TensorDataType type = api::TensorDataType::int32) {
@@ -237,7 +299,6 @@ private:
     // Encoder: y (scaled by the caller) and z symbols from the analysis stages; P frames read the exact context.
     Result<std::pair<Buffer, std::vector<std::int8_t>>> analyse(const Frame& frame, const Geometry& g, bool intra,
                                                                  std::uint32_t qp, const Buffer* context) {
-        auto& s = *session_;
         const std::int64_t channels = intra ? 256 : 128;
         const std::int64_t quant = intra ? 368 : 256;
         auto q = take({1, quant, 1, 1}, true, api::TensorDataType::float16);
@@ -259,14 +320,14 @@ private:
                                                     g.padded_width)) {
                 return fail("input color conversion");
             }
-            ran = run(s, stage("i_analysis"), {{"frame", &picture.value()}, {"q_enc", &q.value()}}, {{"y", &y.value()}});
+            ran = run("i_analysis", {{"frame", &picture.value()}, {"q_enc", &q.value()}}, {{"y", &y.value()}});
         } else {
             const auto u8 = api::TensorDataType::uint8;
             auto luma = take({1, 1, g.padded_height, g.padded_width}, true, u8);
             auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
             if (!luma || !chroma) return fail("cannot allocate the encoder picture");
             pad_planes(yuv, g, luma.value(), chroma.value());
-            ran = run(s, stage("p_encode"),
+            ran = run("p_encode",
                       {{"luma", &luma.value()}, {"chroma", &chroma.value()}, {"context", context},
                        {"q_encoder", &q.value()}},
                       {{"y", &y.value()}});
@@ -280,12 +341,41 @@ private:
                                      {1, static_cast<std::int32_t>(channels), g.yh, g.yw}, g.yh4, g.yw4)) {
             return fail("replicate_pad");
         }
-        ran = run(s, stage(intra ? "i_hyper_analysis" : "p_hyper_analysis"), {{"y_padded", &padded.value()}},
-                  {{"z", &z.value()}});
+        ran = run(intra ? "i_hyper_analysis" : "p_hyper_analysis", {{"y_padded", &padded.value()}}, {{"z", &z.value()}});
         if (!ran) return ran.error();
         std::vector<std::int8_t> symbols(z.value().count());
         if (!host_ops::round_to_int8(z.value().halves(), symbols)) return fail("round_to_int8");
         return std::pair{std::move(y.value()), std::move(symbols)};
+    }
+
+    // A P picture's y for the provider to choose symbols from, and its z: for the prior, and for the host's coder.
+    struct Analysed final {
+        Buffer y;
+        Buffer z;
+        Buffer z_symbols;
+        api::Completion done;
+    };
+    Result<Analysed> analyse_ahead(const Frame& frame, const Geometry& g, std::uint32_t qp, const Buffer& context) {
+        const auto u8 = api::TensorDataType::uint8;
+        const auto half = api::TensorDataType::float16;
+        const std::array<std::int64_t, 4> small{1, 128, g.yh4 / 4, g.yw4 / 4};
+        auto luma = take({1, 1, g.padded_height, g.padded_width}, true, u8);
+        auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
+        auto q = take({1, 256, 1, 1}, true, half);
+        auto y = take({1, 128, g.yh, g.yw}, false, half);
+        auto z = take(small, false);
+        auto z_symbols = take(small, true);
+        if (!luma || !chroma || !q || !y || !z || !z_symbols) return fail("cannot allocate the encoder picture");
+        const auto bytes = frame.data();
+        pad_planes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}, g, luma.value(), chroma.value());
+        const auto table = predicted_.encoder_quantization();
+        for (std::size_t c = 0; c < 256U; ++c) q.value().halves()[c] = host_ops::to_half(table[qp * 256U + c]);
+        auto done = submit("p_encode",
+                           {{"luma", &luma.value()}, {"chroma", &chroma.value()}, {"context", &context},
+                            {"q_encoder", &q.value()}},
+                           {{"y", &y.value()}, {"z_fixed", &z.value()}, {"z_symbols", &z_symbols.value()}});
+        if (!done) return done.error();
+        return Analysed{std::move(y.value()), std::move(z.value()), std::move(z_symbols.value()), done.value()};
     }
 
     // The 8-bit picture at the padded size with its edges replicated: luma, and both chroma planes at half size.
@@ -338,10 +428,8 @@ private:
                       const Buffer& symbols, const std::vector<double>* y_scaled,
                       std::vector<std::vector<std::int16_t>>* rows, Decode&& decode) {
         const auto count = indexes.count();
-        const auto values = indexes.ints();
-        std::vector<std::uint8_t> index(count);
-        std::transform(values.begin(), values.end(), index.begin(), [](std::int32_t i) { return static_cast<std::uint8_t>(i); });
-        auto out = symbols.ints();
+        const std::span<const std::uint8_t> index = indexes.as<std::uint8_t>();
+        auto out = symbols.as<std::int8_t>();
         if (y_scaled == nullptr) {
             auto decoded = decode(index);
             if (!decoded) return decoded.error();
@@ -353,7 +441,7 @@ private:
         std::vector<std::int16_t> row(count);
         for (std::size_t r = 0; r < count; ++r) {
             const double v = std::nearbyint((*y_scaled)[offsets[r]] - static_cast<double>(means.ints()[r]) / static_cast<double>(one));
-            out[r] = static_cast<std::int32_t>(std::clamp(v, -128.0, 127.0));
+            out[r] = static_cast<std::int8_t>(std::clamp(v, -128.0, 127.0));
             row[r] = static_cast<std::int16_t>(static_cast<std::uint16_t>(static_cast<std::uint8_t>(out[r])) << 8U | index[r]);
         }
         rows->push_back(std::move(row));
@@ -430,7 +518,6 @@ private:
     template <typename Decode>
     Result<IntraResult> intra(const Geometry& g, std::uint32_t qp, std::span<const std::int8_t> z_symbols,
                               const Buffer* y, Decode&& decode) {
-        auto& s = *session_;
         const bool host = y != nullptr;  // the encoder reads q and the means
         const std::array<std::int64_t, 4> reduced{1, 64, g.yh, g.yw};
         auto z = z_fixed(z_symbols, g);
@@ -438,13 +525,13 @@ private:
         auto par = parity(g);
         auto params = take({1, 514, g.yh, g.yw}, false);
         auto common = take({1, 256, g.yh, g.yw}, false);
-        auto indexes = take(reduced, true);
+        auto indexes = take(reduced, true, for_indexes);
         auto means = take(reduced, host);
         auto q = take({1, 1, g.yh, g.yw}, host);
         if (!z || !ref || !par || !params || !common || !indexes || !means || !q) {
             return fail("cannot allocate I-frame tensors");
         }
-        auto ran = run(s, stage("i_prior"), {{"z_fixed", &z.value()}, {"latent_ref", &ref.value()}, {"parity", &par.value()}},
+        auto ran = run("i_prior", {{"z_fixed", &z.value()}, {"latent_ref", &ref.value()}, {"parity", &par.value()}},
                        {{"params", &params.value()}, {"common", &common.value()}, {"indexes", &indexes.value()},
                         {"means", &means.value()}, {"q", &q.value()}});
         if (!ran) return ran.error();
@@ -464,7 +551,7 @@ private:
             y_scaled = &scaled_;
         }
         std::optional<Buffer> y_hat;
-        auto symbols = take(reduced, true);
+        auto symbols = take(reduced, true, for_symbols);
         if (!symbols) return symbols.error();
         for (int k = 0;; ++k) {
             auto coded = code(Step{4, k}, g, 256, indexes.value(), means.value(), symbols.value(), y_scaled,
@@ -472,25 +559,25 @@ private:
             if (!coded) return coded.error();
             if (k == 3) break;
             auto next = take({1, 256, g.yh, g.yw}, false);
-            auto next_indexes = take(reduced, true);
+            auto next_indexes = take(reduced, true, for_indexes);
             auto next_means = take(reduced, host);
             if (!next || !next_indexes || !next_means) return fail("cannot allocate I-frame tensors");
-            std::vector<Bind> in{{"symbols", &symbols.value()}, {"symbol_means", &means.value()},
+            Tensors in{{"symbols", &symbols.value()}, {"symbol_means", &means.value()},
                                  {"common", &common.value()}, {"parity", &par.value()}};
             if (y_hat) in.push_back({"y_hat", &*y_hat});
-            ran = run(s, stage("i_spatial_prior_" + std::to_string(k + 1)), in,
+            ran = run("i_spatial_prior_" + std::to_string(k + 1), in,
                       {{"y_hat_next", &next.value()}, {"indexes", &next_indexes.value()}, {"means", &next_means.value()}});
             if (!ran) return ran.error();
             y_hat = std::move(next.value());
             indexes = std::move(next_indexes);
             means = std::move(next_means);
-            symbols = take(reduced, true);
+            symbols = take(reduced, true, for_symbols);
             if (!symbols) return symbols.error();
         }
         auto picture = take({1, 3, g.padded_height, g.padded_width}, true);
         auto qp_t = qp_tensor(qp);
         if (!picture || !qp_t) return fail("cannot allocate the I-frame picture");
-        ran = run(s, stage("i_synthesis"),
+        ran = run("i_synthesis",
                   {{"y_hat", &*y_hat}, {"symbols", &symbols.value()}, {"symbol_means", &means.value()},
                    {"params", &params.value()}, {"qp", &qp_t.value()}, {"parity", &par.value()}},
                   {{"frame", &picture.value()}});
@@ -552,31 +639,91 @@ private:
     struct Context final {
         Buffer temporal;
         Buffer context;
+        std::vector<std::pair<std::string, Buffer>> rest;  // the tensors on the way to the context still to compute
+        Buffer reached;                                    // and the one computed last
+        std::string at;
     };
 
-    Result<Context> context(Reference& reference, bool use_frame, std::uint32_t qp, const Geometry& g) {
-        auto& s = *session_;
-        auto temporal = take({1, 256, g.padded_height / 8, g.padded_width / 8}, false);
-        auto context = take({1, 256, g.padded_height / 8, g.padded_width / 8}, false);
+    std::array<std::int64_t, 4> eighth(std::int64_t channels, const Geometry& g) const {
+        return {1, channels, g.padded_height / 8, g.padded_width / 8};
+    }
+
+    // Computes what the next picture will need of a new reference feature: what both outputs of the extractor share,
+    // and the context itself for the encoder, whose first stage reads it.
+    Result<void> prepare(Reference& reference, const Geometry& g, bool with_context) {
+        if (!parts_) return {};
+        auto shared = take(eighth(parts_->shared.channels, g), false);
+        if (!shared) return shared.error();
+        Tensors out{{parts_->shared.name, &shared.value()}};
+        std::optional<Buffer> context;
+        if (with_context) {
+            auto taken = take(eighth(256, g), false);
+            if (!taken) return taken.error();
+            context = std::move(taken.value());
+            out.push_back({"context", &*context});
+        }
+        auto submitted = submit("p_reference_feature", {{"feature", &*reference.feature}}, out);
+        if (!submitted) return submitted.error();
+        reference.shared = std::move(shared.value());
+        reference.context = std::move(context);
+        return {};
+    }
+
+    // Submits the next part of the context, if there is any left.
+    Result<void> advance(Context& ctx) {
+        if (ctx.rest.empty()) return {};
+        auto [name, buffer] = std::move(ctx.rest.front());
+        ctx.rest.erase(ctx.rest.begin());
+        auto submitted = submit("p_reference_feature", {{ctx.at, &ctx.reached}}, {{name, &buffer}});
+        if (!submitted) return submitted.error();
+        ctx.at = std::move(name);
+        ctx.reached = std::move(buffer);
+        return {};
+    }
+
+    // The prior's context, submitted, and the synthesis's or the encoder's, submitted too unless `in_parts` leaves
+    // that to advance().
+    Result<Context> context(Reference& reference, bool use_frame, std::uint32_t qp, const Geometry& g, bool in_parts) {
+        auto temporal = take(eighth(256, g), false);
+        auto context = take(eighth(256, g), false);
         auto qp_t = qp_tensor(qp);
         if (!temporal || !context || !qp_t) return fail("cannot allocate the P-frame context");
         if (use_frame && !reference.frame && reference.feature) {  // a reset: the exact picture of the feature
             auto frame = take({1, 3, g.padded_height, g.padded_width}, false);
             auto last_qp = qp_tensor(reference.qp);
             if (!frame || !last_qp) return fail("cannot allocate the reset picture");
-            auto reset = run(s, stage("p_reset_frame"), {{"feature", &*reference.feature}, {"qp", &last_qp.value()}},
-                             {{"frame", &frame.value()}});
+            auto reset = submit("p_reset_frame", {{"feature", &*reference.feature}, {"qp", &last_qp.value()}},
+                                {{"frame", &frame.value()}});
             if (!reset) return reset.error();
             reference.frame = std::move(frame.value());
         }
         if (use_frame && !reference.frame) return fail("no reference picture");
         if (!use_frame && !reference.feature) return fail("no reference feature");
-        auto ran = use_frame ? run(s, stage("p_reference_frame"), {{"frame", &*reference.frame}, {"qp", &qp_t.value()}},
-                                   {{"temporal_context", &temporal.value()}, {"context", &context.value()}})
-                             : run(s, stage("p_reference_feature"), {{"feature", &*reference.feature}, {"qp", &qp_t.value()}},
-                                   {{"temporal_context", &temporal.value()}, {"context", &context.value()}});
-        if (!ran) return ran.error();
-        return Context{std::move(temporal.value()), std::move(context.value())};
+        Context result{std::move(temporal.value()), std::move(context.value()), {}, {}, {}};
+        if (use_frame || !parts_) {
+            auto whole = submit(use_frame ? "p_reference_frame" : "p_reference_feature",
+                                {use_frame ? Bind{"frame", &*reference.frame} : Bind{"feature", &*reference.feature},
+                                 {"qp", &qp_t.value()}},
+                                {{"temporal_context", &result.temporal}, {"context", &result.context}});
+            if (!whole) return whole.error();
+            return result;
+        }
+        if (!reference.shared) {
+            if (auto prepared = prepare(reference, g, !in_parts); !prepared) return prepared.error();
+        }
+        auto scaled = submit("p_reference_feature", {{parts_->shared.name, &*reference.shared}, {"qp", &qp_t.value()}},
+                             {{"temporal_context", &result.temporal}});
+        if (!scaled) return scaled.error();
+        if (reference.context) {
+            result.context = *reference.context;
+            return result;
+        }
+        auto middle = take(eighth(parts_->middle.channels, g), false);
+        if (!middle) return middle.error();
+        result.at = parts_->shared.name;
+        result.reached = *reference.shared;
+        result.rest = {{parts_->middle.name, std::move(middle.value())}, {"context", result.context}};
+        return result;
     }
 
     struct PredictedResult final {
@@ -584,58 +731,79 @@ private:
         Buffer chroma;
         Buffer feature;
         std::vector<std::vector<std::int16_t>> rows;
+        // The same when the provider chose the symbols, and when they are there.
+        std::vector<std::pair<Buffer, api::Completion>> rows_ahead;
+        api::Completion done;  // of everything above, still to wait for
     };
 
     template <typename Decode>
     // show: also the P picture (the decoder; the encoder when it verifies its reconstruction).
-    Result<PredictedResult> predicted(const Geometry& g, std::uint32_t qp, const Context& ctx,
-                                      std::span<const std::int8_t> z_symbols, const Buffer* y, bool show,
-                                      Decode&& decode) {
-        auto& s = *session_;
-        const bool host = y != nullptr;  // the encoder reads q and the means
+    // y: the encoder's, in host memory when the host chooses the symbols; `decode` reads them otherwise.
+    Result<PredictedResult> predicted(const Geometry& g, std::uint32_t qp, Context& ctx, const Buffer& z,
+                                      const Buffer* y, bool show, Decode&& decode) {
+        const bool ahead = y != nullptr && !y->host;
+        const bool host = y != nullptr && y->host;  // which then reads q and the means
         const std::array<std::int64_t, 4> reduced{1, 64, g.yh, g.yw};
-        auto z = z_fixed(z_symbols, g);
         auto ref = latent_ref(g);
         auto par = parity(g);
         auto params = take({1, 384, g.yh, g.yw}, false);
-        auto indexes = take(reduced, true);
+        // What the host reads or writes of them.
+        const auto index_type = ahead ? api::TensorDataType::int32 : for_indexes;
+        const auto symbol_type = ahead ? api::TensorDataType::int32 : for_symbols;
+        auto indexes = take(reduced, !ahead, index_type);
         auto means = take(reduced, host);
         auto q_dec = take({1, 128, g.yh, g.yw}, host);
-        auto symbols = take(reduced, true);
-        if (!z || !ref || !par || !params || !indexes || !means || !q_dec || !symbols) {
+        auto symbols = take(reduced, !ahead, symbol_type);
+        if (!ref || !par || !params || !indexes || !means || !q_dec || !symbols) {
             return fail("cannot allocate P-frame tensors");
         }
-        auto ran = run(s, stage("p_prior"),
-                       {{"z_fixed", &z.value()}, {"temporal_context", &ctx.temporal}, {"latent_ref", &ref.value()},
-                        {"parity", &par.value()}},
-                       {{"params", &params.value()}, {"indexes", &indexes.value()}, {"means", &means.value()},
-                        {"q", &q_dec.value()}});
-        if (!ran) return ran.error();
+        auto prior = submit("p_prior",
+                            {{"z_fixed", &z}, {"temporal_context", &ctx.temporal}, {"latent_ref", &ref.value()},
+                             {"parity", &par.value()}},
+                            {{"params", &params.value()}, {"indexes", &indexes.value()}, {"means", &means.value()},
+                             {"q", &q_dec.value()}});
+        if (!prior) return prior.error();
         PredictedResult result;
         const std::vector<double>* scaled = nullptr;
-        if (y != nullptr) {  // y / max(q_dec, 0.5) (encoder only)
-            scaled_.resize(y->count());
-            const auto values = y->halves();
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                const double q = std::max(static_cast<double>(q_dec.value().ints()[i]) / static_cast<double>(one), 0.5);
-                scaled_[i] = static_cast<double>(host_ops::to_float(values[i])) / q;
+        // The symbols of spatial step k, whose indexes and means the stage `last` computes.
+        const auto choose = [&](int k, const api::Completion& last, const Buffer& index, const Buffer& mean,
+                                const Buffer& symbol) -> Result<void> {
+            if (ahead) {
+                auto rows = take(reduced, true, api::TensorDataType::int16);
+                if (!rows) return rows.error();
+                auto chosen = submit("p_symbols_" + std::to_string(k),
+                                     {{"y", y}, {"q", &q_dec.value()}, {"means", &mean}, {"indexes", &index}},
+                                     {{"symbols", &symbol}, {"rows", &rows.value()}});
+                if (!chosen) return chosen.error();
+                result.rows_ahead.emplace_back(std::move(rows.value()), chosen.value());
+                return {};
             }
-            scaled = &scaled_;
-        }
-        auto coded = code(Step{2, 0}, g, 128, indexes.value(), means.value(), symbols.value(), scaled, &result.rows, decode);
+            if (auto more = advance(ctx); !more) return more;
+            if (auto ready = queue_.wait(last); !ready) return ready;
+            if (host && k == 0) {  // y / max(q_dec, 0.5)
+                scaled_.resize(y->count());
+                const auto values = y->halves();
+                for (std::size_t i = 0; i < values.size(); ++i) {
+                    const double q = std::max(static_cast<double>(q_dec.value().ints()[i]) / static_cast<double>(one), 0.5);
+                    scaled_[i] = static_cast<double>(host_ops::to_float(values[i])) / q;
+                }
+                scaled = &scaled_;
+            }
+            return code(Step{2, k}, g, 128, index, mean, symbol, scaled, &result.rows, decode);
+        };
+        auto coded = choose(0, prior.value(), indexes.value(), means.value(), symbols.value());
         if (!coded) return coded.error();
         auto y_hat = take({1, 128, g.yh, g.yw}, false);
-        auto indexes_1 = take(reduced, true);
+        auto indexes_1 = take(reduced, !ahead, index_type);
         auto means_1 = take(reduced, host);
-        auto symbols_1 = take(reduced, true);
+        auto symbols_1 = take(reduced, !ahead, symbol_type);
         if (!y_hat || !indexes_1 || !means_1 || !symbols_1) return fail("cannot allocate P-frame tensors");
-        ran = run(s, stage("p_spatial_prior"),
-                  {{"symbols", &symbols.value()}, {"symbol_means", &means.value()}, {"params", &params.value()},
-                   {"parity", &par.value()}},
-                  {{"y_hat_next", &y_hat.value()}, {"indexes", &indexes_1.value()}, {"means", &means_1.value()}});
-        if (!ran) return ran.error();
-        coded = code(Step{2, 1}, g, 128, indexes_1.value(), means_1.value(), symbols_1.value(), scaled, &result.rows,
-                     decode);
+        auto spatial = submit("p_spatial_prior",
+                              {{"symbols", &symbols.value()}, {"symbol_means", &means.value()}, {"params", &params.value()},
+                               {"parity", &par.value()}},
+                              {{"y_hat_next", &y_hat.value()}, {"indexes", &indexes_1.value()}, {"means", &means_1.value()}});
+        if (!spatial) return spatial.error();
+        coded = choose(1, spatial.value(), indexes_1.value(), means_1.value(), symbols_1.value());
         if (!coded) return coded.error();
         auto feature = take({1, 256, g.padded_height / 8, g.padded_width / 8}, false);
         const auto u8 = api::TensorDataType::uint8;
@@ -643,20 +811,23 @@ private:
         auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
         auto qp_t = qp_tensor(qp);
         if (!feature || !luma || !chroma || !qp_t) return fail("cannot allocate the P-frame outputs");
-        ran = run(s, stage("p_synthesis"),
-                  {{"y_hat", &y_hat.value()}, {"symbols", &symbols_1.value()}, {"symbol_means", &means_1.value()},
-                   {"params", &params.value()}, {"context", &ctx.context}, {"qp", &qp_t.value()}, {"parity", &par.value()}},
-                  {{"feature", &feature.value()}});
-        if (!ran) return ran.error();
+        auto last = submit("p_synthesis",
+                           {{"y_hat", &y_hat.value()}, {"symbols", &symbols_1.value()}, {"symbol_means", &means_1.value()},
+                            {"params", &params.value()}, {"context", &ctx.context}, {"qp", &qp_t.value()},
+                            {"parity", &par.value()}},
+                           {{"feature", &feature.value()}});
+        if (!last) return last.error();
+        result.done = last.value();
         result.feature = std::move(feature.value());
         if (!show) return result;
         auto q = take({1, 320, 1, 1}, true, api::TensorDataType::float16);
         if (!q) return q.error();
         const auto table = predicted_.reconstruction_quantization();
         for (std::size_t c = 0; c < 320; ++c) q.value().halves()[c] = host_ops::to_half(table[qp * 320 + c]);
-        ran = run(s, stage("p_display"), {{"feature", &result.feature}, {"q_recon", &q.value()}},
-                  {{"luma", &luma.value()}, {"chroma", &chroma.value()}});
-        if (!ran) return ran.error();
+        last = submit("p_display", {{"feature", &result.feature}, {"q_recon", &q.value()}},
+                      {{"luma", &luma.value()}, {"chroma", &chroma.value()}});
+        if (!last) return last.error();
+        result.done = last.value();
         result.luma = std::move(luma.value());
         result.chroma = std::move(chroma.value());
         return result;
@@ -667,36 +838,67 @@ private:
         auto decision = predicted_.select_frame(qp_, state, encoder_.semantics);
         if (!decision) return decision.error();
         const auto qp = decision.value().qp;
-        auto ctx = context(encoder_, decision.value().use_frame_reference, qp, g);
+        auto ctx = context(encoder_, decision.value().use_frame_reference, qp, g, false);
         if (!ctx) return ctx.error();
-        auto analysed = analyse(frame, g, false, qp, &ctx.value().context);
-        if (!analysed) return analysed.error();
-        auto& [y, z_symbols] = analysed.value();
-        auto coded = predicted(g, qp, ctx.value(), z_symbols, &y, verify_,
-                               [](auto&) -> Result<std::vector<std::int8_t>> { return fail("decode"); });
+        std::vector<std::int8_t> z_symbols;
+        std::optional<Analysed> ahead;
+        const auto code_picture = [&]() -> Result<PredictedResult> {
+            const auto never = [](auto&) -> Result<std::vector<std::int8_t>> { return fail("decode"); };
+            if (chooses_symbols_) {
+                auto analysed = analyse_ahead(frame, g, qp, ctx.value().context);
+                if (!analysed) return analysed.error();
+                ahead = std::move(analysed.value());
+                return predicted(g, qp, ctx.value(), ahead->z, &ahead->y, verify_, never);
+            }
+            auto analysed = analyse(frame, g, false, qp, &ctx.value().context);
+            if (!analysed) return analysed.error();
+            z_symbols = std::move(analysed.value().second);
+            auto z = z_fixed(z_symbols, g);
+            if (!z) return z.error();
+            return predicted(g, qp, ctx.value(), z.value(), &analysed.value().first, verify_, never);
+        };
+        auto coded = code_picture();
         if (!coded) return coded.error();
+        Reference next;
+        next.feature = std::move(coded.value().feature);
+        next.qp = qp;
+        const auto following = state.frame_index + 1U;
+        if ((gop_size_ == 0U || following % gop_size_ != 0U) && !PredictedOrchestration::resets_feature(following)) {
+            if (auto prepared = prepare(next, g, true); !prepared) return prepared.error();
+        }
         const bool two_coders = static_cast<std::uint64_t>(g.width) * static_cast<std::uint64_t>(g.height) >= 1280ULL * 720ULL;
         auto begun = predicted_.begin_encode(two_coders);
         if (!begun) return begun.error();
+        if (ahead) {
+            if (auto ready = queue_.wait(ahead->done); !ready) return ready.error();
+            const auto values = ahead->z_symbols.ints();
+            z_symbols.assign(values.size(), 0);
+            std::transform(values.begin(), values.end(), z_symbols.begin(), [](std::int32_t v) { return static_cast<std::int8_t>(v); });
+        }
         auto coded_z = predicted_.encode_z(z_symbols, qp, g.z_per_channel());
         if (!coded_z) return coded_z.error();
         for (const auto& row : coded.value().rows) {
             auto coded_y = predicted_.encode_y(row);
             if (!coded_y) return coded_y.error();
         }
+        for (const auto& [row, chosen] : coded.value().rows_ahead) {
+            if (auto ready = queue_.wait(chosen); !ready) return ready.error();
+            auto coded_y = predicted_.encode_y(row.as<std::int16_t>());
+            if (!coded_y) return coded_y.error();
+        }
         auto payload = predicted_.finish_encode(frame.width(), frame.height(), qp, two_coders,
                                                 decision.value().use_frame_reference);
         if (!payload) return payload.error();
+        if (auto done = queue_.wait(coded.value().done); !done) return done.error();
         Frame shown;  // like native: a P reconstruction only when the encoder verifies it
         if (verify_) {
             auto picture = display(coded.value().luma, coded.value().chroma, g, frame.timestamp());
             if (!picture) return picture.error();
             shown = std::move(picture.value());
         }
-        encoder_.frame.reset();
-        encoder_.feature = std::move(coded.value().feature);
-        encoder_.qp = qp;
-        encoder_.semantics.commit(state, true);
+        next.semantics = std::move(encoder_.semantics);
+        next.semantics.commit(state, true);
+        encoder_ = std::move(next);
         return CodecEncodeResult{std::move(payload.value()), std::move(shown), {}, qp};
     }
 
@@ -708,29 +910,48 @@ private:
         auto valid = predicted_.validate_decode_reference(info.use_frame_reference, state, decoder_.semantics);
         if (!valid) return valid.error();
         const auto g = Geometry::of(info.width, info.height);
-        auto ctx = context(decoder_, info.use_frame_reference, info.qp, g);
-        if (!ctx) return ctx.error();
         auto begun = predicted_.begin_decode(info);
         if (!begun) return begun.error();
-        auto z = predicted_.decode_z(128 * g.z_per_channel(), info.qp, g.z_per_channel());
+        auto symbols = predicted_.decode_z(128 * g.z_per_channel(), info.qp, g.z_per_channel());
+        if (!symbols) return symbols.error();
+        auto z = z_fixed(symbols.value(), g);
         if (!z) return z.error();
+        auto ctx = context(decoder_, info.use_frame_reference, info.qp, g, true);
+        if (!ctx) return ctx.error();
         auto decoded = predicted(g, info.qp, ctx.value(), z.value(), nullptr, true,
                                  [&](std::span<const std::uint8_t> indexes) { return predicted_.decode_y(indexes); });
         if (!decoded) return decoded.error();
         auto ended = predicted_.end_decode();
         if (!ended) return ended.error();
+        Reference next;
+        next.feature = std::move(decoded.value().feature);
+        next.qp = info.qp;
+        if (!PredictedOrchestration::resets_feature(state.frame_index + 1U)) {
+            if (auto prepared = prepare(next, g, false); !prepared) return prepared.error();
+        }
+        if (auto done = queue_.wait(decoded.value().done); !done) return done.error();
         auto shown = display(decoded.value().luma, decoded.value().chroma, g, timestamp);
         if (!shown) return shown.error();
-        decoder_.frame.reset();
-        decoder_.feature = std::move(decoded.value().feature);
-        decoder_.qp = info.qp;
-        decoder_.semantics.commit(state, true);
+        next.semantics = std::move(decoder_.semantics);
+        next.semantics.commit(state, true);
+        decoder_ = std::move(next);
         return CodecDecodeResult{std::move(shown.value()), {}};
     }
 
     std::shared_ptr<api::IProviderSession> session_;
     std::map<std::string, api::ExecutableStage, std::less<>> stages_;
+    codec::fx::Queue queue_;
     codec::fx::BufferPool pool_;
+    // A tensor inside p_reference_feature, at an eighth of the picture's size.
+    struct Part final {
+        std::string name;
+        std::int64_t channels{0};
+    };
+    struct Parts final {
+        Part shared;
+        Part middle;
+    };
+    std::optional<Parts> parts_;  // when the provider can split the stage
     std::map<std::array<int, 4>, std::vector<std::uint32_t>> active_;
     std::optional<Buffer> parity_;
     std::vector<double> scaled_;  // the encoder's y / step size, reused across frames
@@ -739,7 +960,9 @@ private:
     Reference encoder_;
     Reference decoder_;
     std::uint32_t qp_{};
+    std::uint32_t gop_size_{};
     bool verify_{};
+    bool chooses_symbols_{};  // whether the provider does that for P pictures
 };
 
 }  // namespace

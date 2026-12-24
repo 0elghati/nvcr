@@ -55,6 +55,7 @@ std::size_t element_bytes(session_api::TensorDataType type) {
     switch (type) {
     case session_api::TensorDataType::uint8:
     case session_api::TensorDataType::int8: return 1;
+    case session_api::TensorDataType::int16:
     case session_api::TensorDataType::float16: return 2;
     case session_api::TensorDataType::int32:
     case session_api::TensorDataType::float32: return 4;

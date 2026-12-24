@@ -147,6 +147,7 @@ private:
         case session_api::TensorDataType::uint8:
         case session_api::TensorDataType::int8:
             return 1U;
+        case session_api::TensorDataType::int16:
         case session_api::TensorDataType::float16:
             return 2U;
         case session_api::TensorDataType::int32:

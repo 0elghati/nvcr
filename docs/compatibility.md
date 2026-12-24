@@ -90,7 +90,7 @@ Decoding a stream encoded on a different provider or target:
 |---|---|---|---|---|
 | TensorRT, RTX 4070 | TensorRT, same RTX 4070 and plans | `native`, bit-identical | `exact` | `exact` |
 | TensorRT, RTX 4070 | ONNX Runtime CPU, same host | `unsupported` (desync detected) | `exact` | `exact` |
-| ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (desync detected) | `exact` | `untested` |
+| ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (desync detected) | `exact` | `exact` |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 | `untested` (issue #216 reports desync) | `untested` | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `untested` | `unsupported` (profile not implemented; fails before decode) | `unsupported` (profile not implemented; fails before decode) |
 
@@ -98,12 +98,17 @@ Under `nvcr.fx.v1`, the decoder's entropy decisions, decoded latents and
 reference state are bit-identical to the encoder's. P pictures are drawn from
 that state in FP16 and are not part of the profile.
 
-Exact numerics currently cost speed: at 1080p on the RTX 4070, decode runs at
+Exact numerics cost speed. At 1080p on the RTX 4070, `nvcr.intconv.v1` decodes at
 18.4 fps against 48.7 fps native (codec interval, diagnostic measurement).
-Under `nvcr.fx.v1` it runs at 29.4 fps decode and 24.5 fps encode, against
-47.6 and 45.5 fps native (codec interval, diagnostic). Native remains DCVC-RT's default.
+Under `nvcr.fx.v1` NVCR encodes at 60 and decodes at 58 fps, against 107 and 98 fps
+native (diagnostic, both with FP16 programs). Native remains DCVC-RT's default.
 Evidence: [issue #216](../evidence/issue-216-cross-hardware-fix-20261104.md),
-[`nvcr.fx.v1`](../evidence/fx-dcvcrt-rtx4070-20261112.md).
+[`nvcr.fx.v1`](../evidence/fx-dcvcrt-rtx4070-20261112.md) and
+[its speed](../evidence/fx-cuda-programs-rtx4070-20261224.md).
+
+On NVIDIA GPUs from Ampere (SM 8.0) on, `nvcr.fx.v1` needs nothing but the programs in
+the bundle's `normative/` directory: its kernels are part of NVCR. Bundles for NVCR up
+to 1.9 also hold a TensorRT plan per exact stage, which newer versions ignore.
 
 ### DCVC-UF capability matrix
 

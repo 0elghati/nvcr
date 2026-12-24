@@ -8,7 +8,9 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -155,6 +157,7 @@ void programs(int height, int width) {
     program.name = "test";
     program.tensor_names = {"x", "q", "y", "cells", "scaled", "joined", "out"};
     program.channels = {2, 8, 4, 8, 8, 12, 3};
+    program.types.assign(program.channels.size(), Fp16Type::half);
     program.inputs = {0, 1, 2};
     program.outputs = {4, 6};
     const auto step = [&](Fp16Step::Op op, std::vector<std::size_t> inputs, std::size_t output) {
@@ -213,6 +216,162 @@ void programs(int height, int width) {
     cudaStreamDestroy(stream);
 }
 
+// The steps at the edges of a program: pictures in 8 bits, integers that count 2^-14 in both memory orders, symbols.
+void edges(int height, int width, bool interleaved) {
+    const auto size = " " + std::to_string(height) + "x" + std::to_string(width) + (interleaved ? ", interleaved" : "");
+    constexpr int shift = 14;
+    constexpr float unit = 1.0F / (1 << shift);
+    const int plane = height * width;
+    unsigned state = 7;
+    const auto integers = [&](int channels, int columns, int low, int high) {
+        std::vector<int> values(static_cast<std::size_t>(channels * columns));
+        for (auto& value : values) {
+            state = state * 1664525U + 1013904223U;
+            value = low + static_cast<int>((state >> 8U) % static_cast<unsigned>(high - low + 1));
+        }
+        return values;
+    };
+    // Planes, or all channels of a position together, on the device as T.
+    const auto put = [&]<class T>(const std::vector<int>& planar, int channels, T, bool together) {
+        std::vector<T> data(planar.size());
+        const int columns = static_cast<int>(planar.size()) / channels;
+        for (int c = 0; c < channels; ++c) {
+            for (int n = 0; n < columns; ++n) {
+                data[static_cast<std::size_t>(together ? n * channels + c : c * columns + n)] =
+                    static_cast<T>(planar[static_cast<std::size_t>(c * columns + n)]);
+            }
+        }
+        void* pointer = nullptr;
+        require(cudaMalloc(&pointer, data.size() * sizeof(T)) == cudaSuccess, "cudaMalloc");
+        require(cudaMemcpy(pointer, data.data(), data.size() * sizeof(T), cudaMemcpyHostToDevice) == cudaSuccess, "upload");
+        return pointer;
+    };
+    const auto same = [&]<class T>(const void* device, const std::vector<int>& planar, int channels, T, bool together,
+                                   const std::string& what) {
+        std::vector<T> data(planar.size());
+        require(cudaMemcpy(data.data(), device, data.size() * sizeof(T), cudaMemcpyDeviceToHost) == cudaSuccess, "download");
+        const int columns = static_cast<int>(planar.size()) / channels;
+        for (int c = 0; c < channels; ++c) {
+            for (int n = 0; n < columns; ++n) {
+                require(static_cast<int>(data[static_cast<std::size_t>(together ? n * channels + c : c * columns + n)]) ==
+                            planar[static_cast<std::size_t>(c * columns + n)],
+                        what + size + " at " + std::to_string(c) + "," + std::to_string(n));
+            }
+        }
+    };
+
+    Fp16Pack pack;
+    Fp16Program program;
+    program.name = "edges";
+    using enum Fp16Type;
+    const auto tensor = [&](const char* name, int channels, Fp16Type type) {
+        program.tensor_names.emplace_back(name);
+        program.channels.push_back(channels);
+        program.types.push_back(type);
+        return program.channels.size() - 1U;
+    };
+    const auto luma = tensor("luma", 1, uint8), chroma = tensor("chroma", 2, uint8), fixed = tensor("fixed", 64, int32),
+               steps = tensor("steps", 64, int32), means = tensor("means", 32, int32), indexes = tensor("indexes", 32, int32);
+    program.inputs = {luma, chroma, fixed, steps, means, indexes};
+    const auto frame = tensor("frame", 3, half), y = tensor("y", 64, half), wide = tensor("wide", 64, half),
+               whole = tensor("whole", 64, int32), symbols = tensor("symbols", 32, int32), rows = tensor("rows", 32, int16),
+               shown = tensor("shown", 1, uint8), colors = tensor("colors", 2, uint8);
+    program.outputs = {frame, y, wide, whole, symbols, rows, shown, colors};
+    const std::array<int, 4> groups{1, 0, 0, 1};
+    const auto step = [&](Fp16Step::Op op, std::vector<std::size_t> inputs, std::size_t output, int factor, int first, int by) {
+        Fp16Step next;
+        next.op = op;
+        next.inputs = std::move(inputs);
+        next.output = output;
+        next.factor = factor;
+        next.first = first;
+        next.shift = by;
+        next.groups = groups;
+        program.steps.push_back(std::move(next));
+    };
+    step(Fp16Step::Op::picture, {luma, chroma}, frame, 1, 0, 0);
+    step(Fp16Step::Op::real, {fixed}, y, 1, 0, shift);
+    step(Fp16Step::Op::pad, {y}, wide, 4, 0, 0);
+    step(Fp16Step::Op::round, {wide}, whole, 1, 0, 3);
+    step(Fp16Step::Op::choose, {y, steps, means}, symbols, 1, 0, shift);
+    step(Fp16Step::Op::rows, {symbols, indexes}, rows, 1, 0, 0);
+    step(Fp16Step::Op::bytes, {frame}, shown, 1, 0, 0);
+    step(Fp16Step::Op::bytes, {frame}, colors, 2, 1, 0);
+    pack.programs.push_back(program);
+    pack.data.resize(64);
+    cudaStream_t stream{};
+    require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
+    auto created = Fp16Executor::create(std::move(pack), stream);
+    require(static_cast<bool>(created), created ? "" : created.error().describe());
+
+    // Symbols beyond a byte, steps below one half and whole numbers beyond a byte all occur.
+    const auto v_luma = integers(1, plane, 0, 255), v_chroma = integers(2, plane / 4, 0, 255);
+    const auto v_fixed = integers(64, plane, -200 << shift, 200 << shift), v_steps = integers(64, plane, 1 << 10, 3 << shift);
+    const auto v_means = integers(32, plane, -9 << shift, 9 << shift), v_indexes = integers(32, plane, 0, 127);
+    const int tall = (height + 3) / 4 * 4, broad = (width + 3) / 4 * 4;
+    const auto as_half = [](float value) { return __half2float(__float2half(value)); };
+    auto e_frame = fill(3, height, width, [&](int c, int r, int k) {
+        return as_half(static_cast<float>(c == 0 ? v_luma[static_cast<std::size_t>(r * width + k)]
+                                                 : v_chroma[static_cast<std::size_t>((c - 1) * plane / 4 + r / 2 * (width / 2) + k / 2)]) / 255.0F);
+    });
+    auto e_y = fill(64, height, width, [&](int c, int r, int k) {
+        return as_half(static_cast<float>(v_fixed[static_cast<std::size_t>(c * plane + r * width + k)]) * unit);
+    });
+    auto e_wide = fill(64, tall, broad, [&](int c, int r, int k) { return e_y.at(c, std::min(r, height - 1), std::min(k, width - 1)); });
+    std::vector<int> e_whole, e_symbols, e_rows, e_shown, e_colors;
+    for (const float value : e_wide.values) e_whole.push_back(static_cast<int>(std::clamp(std::round(value), -128.0F, 127.0F)) * 8);
+    for (int c = 0; c < 32; ++c) {
+        for (int n = 0; n < plane; ++n) {
+            const int from = groups[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 32 + c;
+            const float by = std::max(static_cast<float>(v_steps[static_cast<std::size_t>(from * plane + n)]) * unit, 0.5F);
+            const float value = std::nearbyint(e_y.at(from, n / width, n % width) / by -
+                                               static_cast<float>(v_means[static_cast<std::size_t>(c * plane + n)]) * unit);
+            e_symbols.push_back(static_cast<int>(std::clamp(value, -128.0F, 127.0F)));
+            e_rows.push_back(static_cast<std::int16_t>((e_symbols.back() & 255) << 8 | v_indexes[static_cast<std::size_t>(c * plane + n)]));
+        }
+    }
+    for (int n = 0; n < plane; ++n) e_shown.push_back(static_cast<int>(e_frame.at(0, n / width, n % width) * 255.0F + 0.5F));
+    for (int c = 1; c < 3; ++c) {
+        for (int r = 0; r < height; r += 2) {
+            for (int k = 0; k < width; k += 2) {
+                const float sum = e_frame.at(c, r, k) + e_frame.at(c, r, k + 1) + e_frame.at(c, r + 1, k) + e_frame.at(c, r + 1, k + 1);
+                e_colors.push_back(static_cast<int>(sum * 0.25F * 255.0F));
+            }
+        }
+    }
+
+    const Extent full{height, width}, small{height / 2, width / 2}, big{tall, broad};
+    const std::vector<Fp16Tensor> inputs{
+        {"luma", 1, full, put(v_luma, 1, std::uint8_t{}, false), false}, {"chroma", 2, small, put(v_chroma, 2, std::uint8_t{}, false), false},
+        {"fixed", 64, full, put(v_fixed, 64, int{}, interleaved), interleaved}, {"steps", 64, full, put(v_steps, 64, int{}, interleaved), interleaved},
+        {"means", 32, full, put(v_means, 32, int{}, interleaved), interleaved}, {"indexes", 32, full, put(v_indexes, 32, int{}, interleaved), interleaved}};
+    const auto room = [&](int channels, Extent extent, std::size_t bytes) {
+        void* pointer = nullptr;
+        require(cudaMalloc(&pointer, static_cast<std::size_t>(channels * extent.height * extent.width) * bytes) == cudaSuccess, "cudaMalloc");
+        return pointer;
+    };
+    const std::vector<Fp16Tensor> outputs{
+        {"frame", 3, full, room(3, full, 2), false}, {"y", 64, full, room(64, full, 2), false}, {"wide", 64, big, room(64, big, 2), false},
+        {"whole", 64, big, room(64, big, 4), interleaved}, {"symbols", 32, full, room(32, full, 4), interleaved},
+        {"rows", 32, full, room(32, full, 2), false}, {"shown", 1, full, room(1, full, 1), false}, {"colors", 2, small, room(2, small, 1), false}};
+    auto status = created.value()->run(created.value()->programs()[0], inputs, outputs);
+    require(static_cast<bool>(status), (status ? "" : status.error().describe()) + size);
+    require(cudaStreamSynchronize(stream) == cudaSuccess, "edges" + size);
+    compare(outputs[0].data, plane, e_frame, 0.0F, "picture" + size);
+    compare(outputs[1].data, plane, e_y, 0.0F, "real" + size);
+    compare(outputs[2].data, tall * broad, e_wide, 0.0F, "pad" + size);
+    same(outputs[3].data, e_whole, 64, int{}, interleaved, "round");
+    same(outputs[4].data, e_symbols, 32, int{}, interleaved, "choose");
+    same(outputs[5].data, e_rows, 32, std::int16_t{}, false, "rows");
+    same(outputs[6].data, e_shown, 1, std::uint8_t{}, false, "bytes of the luma");
+    same(outputs[7].data, e_colors, 2, std::uint8_t{}, false, "bytes of the chroma");
+    for (const auto* list : {&inputs, &outputs}) {
+        for (const auto& t : *list) cudaFree(t.data);
+    }
+    created.value().reset();
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace
 
 int main() {
@@ -221,5 +380,8 @@ int main() {
     steps(34, 40);
     programs(8, 16);
     programs(7, 5);
+    edges(8, 16, false);
+    edges(34, 46, false);
+    edges(34, 46, true);
     std::cout << "FP16 step tests passed\n";
 }

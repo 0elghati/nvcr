@@ -107,13 +107,13 @@ def download(url: str, destination: Path) -> None:
 
 
 def check_asset_release(bundle_root: Path, asset_release: str | None) -> None:
-    """A bundle whose backend gives nvcr.fx.v1 plans their own release goes only there."""
+    """A bundle for nvcr.fx.v1 goes only to its own release, if its backend has one."""
     fx_release = artifacts.FX_ASSET_RELEASES.get(bundle_root.name)
     if fx_release is not None and asset_release != fx_release and (
-        any(bundle_root.glob("*.fx.plan"))
+        (bundle_root / "normative").is_dir()
         or any((bundle_root / name).exists() for name in artifacts.FX_FP16_PLANS[bundle_root.name])
     ):
-        fail(f"{bundle_root.name} bundles with nvcr.fx.v1 plans go to {fx_release}, "
+        fail(f"{bundle_root.name} bundles for nvcr.fx.v1 go to {fx_release}, "
              f"not {asset_release}: installers up to 1.6.0 reject them")
 
 

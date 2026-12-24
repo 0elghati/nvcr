@@ -1,4 +1,4 @@
-"""Writes FP16 packs (docs/spec/fp16-pack-v1.md) and lowers the DCVC family's layers to their steps.
+"""Writes FP16 packs (docs/spec/fp16-pack.md) and lowers the DCVC family's layers to their steps.
 
 A pack holds a codec's networks as lists of GPU steps, their weights in half precision and the compiled kernels, so
 NVCR runs them on any NVIDIA GPU from Ampere on without TensorRT and without building engines. The kernels come from
@@ -81,7 +81,7 @@ class Pack:
         return self.kernel((tile["BN"], inner % 16 == 0, act, chunks, residuals, scaled, pair), build)
 
     def write(self, path: Path) -> None:
-        document = {"format": "nvcr.fp16-pack.v1", "data_bytes": len(self.data), "kernels": self.kernels,
+        document = {"format": "nvcr.fp16-pack.v2", "data_bytes": len(self.data), "kernels": self.kernels,
                     "programs": [program.document() for program in self.programs]}
         header = json.dumps(document, separators=(",", ":")).encode()
         padding = bytes(-(16 + len(header)) % ALIGNMENT)
@@ -100,12 +100,12 @@ class Program:
         return {"name": self.name, "tensors": self.tensors, "inputs": self.inputs, "outputs": self.outputs,
                 "steps": self.steps}
 
-    def tensor(self, name, channels) -> int:
-        self.tensors.append({"name": name, "channels": int(channels)})
+    def tensor(self, name, channels, kind="half") -> int:
+        self.tensors.append({"name": name, "channels": int(channels), **({} if kind == "half" else {"type": kind})})
         return len(self.tensors) - 1
 
-    def input(self, name, channels) -> int:
-        self.inputs.append(self.tensor(name, channels))
+    def input(self, name, channels, kind="half") -> int:
+        self.inputs.append(self.tensor(name, channels, kind))
         return self.inputs[-1]
 
     def output(self, tensor, name) -> int:
@@ -116,8 +116,8 @@ class Program:
     def channels(self, tensor) -> int:
         return self.tensors[tensor]["channels"]
 
-    def step(self, op, inputs, channels, **fields) -> int:
-        output = self.tensor(f"{op}#{len(self.steps)}", channels)
+    def step(self, op, inputs, channels, kind="half", **fields) -> int:
+        output = self.tensor(f"{op}#{len(self.steps)}", channels, kind)
         self.steps.append({"op": op, "inputs": list(inputs), "output": output, **fields})
         return output
 
@@ -163,6 +163,32 @@ class Program:
 
     def unshuffle(self, x, factor) -> int:
         return self.step("unshuffle", [x], self.channels(x) * factor ** 2, factor=factor)
+
+    def picture(self, luma, chroma) -> int:
+        """8-bit 4:2:0 planes as three channels from 0 to 1."""
+        return self.step("picture", [luma, chroma], 3)
+
+    def bytes(self, x, first, channels, factor) -> int:
+        """Channels of a picture in 8 bits, or the means of their 2x2 cells."""
+        return self.step("bytes", [x], channels, "uint8", first=first, factor=factor)
+
+    def real(self, x, shift) -> int:
+        """Integers that count 2^-shift."""
+        return self.step("real", [x], self.channels(x), shift=shift)
+
+    def pad(self, x, multiple) -> int:
+        return self.step("pad", [x], self.channels(x), factor=multiple)
+
+    def round(self, x, shift) -> int:
+        """Whole numbers from -128 to 127, counted in 2^-shift."""
+        return self.step("round", [x], self.channels(x), "int32", shift=shift)
+
+    def choose(self, x, steps, means, shift, groups) -> int:
+        """The symbols of the active values; `groups` names their channel group for each parity of row and column."""
+        return self.step("choose", [x, steps, means], self.channels(means), "int32", shift=shift, groups=groups)
+
+    def rows(self, symbols, indexes) -> int:
+        return self.step("rows", [symbols, indexes], self.channels(symbols), "int16")
 
     def scale(self, x, factors) -> int:
         return self.step("scale", [x, factors], self.channels(x))

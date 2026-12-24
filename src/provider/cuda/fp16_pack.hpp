@@ -1,11 +1,14 @@
 #pragma once
 
-// FP16 GPU programs (format nvcr.fp16-pack.v1, docs/spec/fp16-pack-v1.md): one file with a codec's
+// FP16 GPU programs (format nvcr.fp16-pack.v2, docs/spec/fp16-pack.md): one file with a codec's
 // networks as lists of GPU steps, their half-precision weights, and the compiled kernels that run
 // them. Reading and checking a pack needs no GPU.
 
+#include "workspace.hpp"
+
 #include "nvcr/common/error.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -16,12 +19,6 @@
 #include <vector>
 
 namespace nvcr::cuda {
-
-struct Extent final {
-    int height{0};
-    int width{0};
-    bool operator==(const Extent&) const = default;
-};
 
 struct Fp16Kernel final {
     std::string entry;
@@ -38,8 +35,13 @@ struct Fp16Layer final {
     int kernel{0};  // of the pack; a block's depthwise layer has none
 };
 
+enum class Fp16Type : std::uint8_t { half, int32, uint8, int16 };
+
 struct Fp16Step final {
-    enum class Op : std::uint8_t { conv, block, unfold, shuffle, unshuffle, scale, concat };
+    // From `picture` on: conversions at the edges of a program, and the integers an encoder decides on.
+    enum class Op : std::uint8_t {
+        conv, block, unfold, shuffle, unshuffle, scale, concat, picture, real, bytes, pad, round, choose, rows
+    };
     Op op{Op::conv};
     // A conv reads one tensor or two as if concatenated. A scaled step and `scale` end with the factors.
     std::vector<std::size_t> inputs;
@@ -49,7 +51,10 @@ struct Fp16Step final {
     int inner{0};                   // block: channels of its depthwise filter
     int hidden{0};                  // block: channels between the two products of its second half ...
     int chunks{1};                  // ... each the sum of this many
-    int factor{1};                  // shuffle, unshuffle
+    int factor{1};                  // shuffle, unshuffle, bytes; pad: what the size becomes a multiple of
+    int first{0};                   // bytes: the first channel
+    int shift{0};                   // real, round, choose: the integers count 2^-shift
+    std::array<int, 4> groups{};    // choose: the channel group for each parity of row and column
     int kernel{1};                  // unfold
     int stride{1};
     int padding{0};
@@ -60,6 +65,7 @@ struct Fp16Program final {
     std::string name;
     std::vector<std::string> tensor_names;
     std::vector<int> channels;
+    std::vector<Fp16Type> types;  // all but `half` only as inputs and outputs of the program
     std::vector<std::size_t> inputs;
     std::vector<std::size_t> outputs;
     std::vector<Fp16Step> steps;

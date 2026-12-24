@@ -1,13 +1,12 @@
-"""Adds files to a TensorRT engine bundle (shared by the codecs' add_fx_plans.py and export_fp16_pack.py).
+#!/usr/bin/env python3
+"""Adds files to a TensorRT engine bundle. As a script: the programs of a codec's nvcr.fx.v1 stages.
 
-add_fx_plans copies the fx programs and fx_entropy.json into <bundle>/normative, compiles each program into
-<bundle>/<stage>.fx.plan with nvcr-fx-plans over the given input shapes, and lists the new files.
+usage: fx_bundle.py --programs DIR BUNDLE [BUNDLE ...]
 """
+import argparse
 import hashlib
 import json
 import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
 
@@ -28,14 +27,20 @@ def list_files(bundle: Path, paths) -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def add_fx_plans(bundle: Path, programs: Path, nvcr_fx_plans: Path, ranged: dict) -> None:
-    """ranged: {stage: {input: [[c, h, w] minimum, optimum, maximum]}}."""
+def add_programs(bundle: Path, programs: Path) -> None:
+    """Copies a codec's nvcr.fx.v1 programs and fx_entropy.json into <bundle>/normative. Their digests are part of
+    every stream, so the bundle's own list does not need them."""
     normative = bundle / "normative"
     normative.mkdir(exist_ok=True)
     for path in [*programs.glob("*.fxprog.json"), *programs.glob("*.fxw"), programs / "fx_entropy.json"]:
         shutil.copy2(path, normative / path.name)
-    with tempfile.TemporaryDirectory() as tmp:
-        shape_file = Path(tmp) / "shapes.json"
-        shape_file.write_text(json.dumps(ranged))
-        subprocess.run([str(nvcr_fx_plans), str(normative), str(shape_file), str(bundle)], check=True)
-    list_files(bundle, sorted(bundle.glob("*.fx.plan*")))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Lets engine bundles run nvcr.fx.v1: copies the codec's programs into them.")
+    parser.add_argument("--programs", type=Path, required=True, help="output of the codec's export_fx_programs.py")
+    parser.add_argument("bundles", type=Path, nargs="+")
+    arguments = parser.parse_args()
+    for path in arguments.bundles:
+        add_programs(path, arguments.programs)
+        print(f"added {arguments.programs} to {path}")

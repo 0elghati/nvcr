@@ -32,6 +32,7 @@ enum class TensorDataType : std::uint8_t {
     int32,
     float16,
     float32,
+    int16,
 };
 
 enum class TensorAccess : std::uint8_t {
@@ -149,6 +150,14 @@ public:
         return false;
     }
 
+    // Whether submit() takes any tensor of a stage's program as an input or output,
+    // by its name in the program, and runs only what lies between. A codec can then
+    // split a stage and let the host work while a part of it runs.
+    [[nodiscard]] virtual bool splits_stages() const noexcept { return false; }
+
+    // An nvcr.fx.v1 stage takes and returns int32 tensors. In host memory they can
+    // also be int8 or uint8; an output that does not fit then fails the stage.
+    //
     // All stages, buffers, and dependencies must belong to this session.
     // Implementations validate names, shapes, access modes, and byte bounds
     // before enqueueing work.

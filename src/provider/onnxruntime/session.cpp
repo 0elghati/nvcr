@@ -231,6 +231,7 @@ std::optional<ONNXTensorElementDataType> onnx_type(session_api::TensorDataType t
     case session_api::TensorDataType::int32: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32;
     case session_api::TensorDataType::float16: return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
     case session_api::TensorDataType::float32: return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+    case session_api::TensorDataType::int16: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16;
     }
     return std::nullopt;
 }
@@ -239,6 +240,7 @@ std::size_t element_bytes(session_api::TensorDataType type) {
     switch (type) {
     case session_api::TensorDataType::uint8:
     case session_api::TensorDataType::int8: return 1;
+    case session_api::TensorDataType::int16:
     case session_api::TensorDataType::float16: return 2;
     case session_api::TensorDataType::int32:
     case session_api::TensorDataType::float32: return 4;
@@ -679,35 +681,52 @@ private:
             if (!waited) return waited.error();
         }
         const auto& program = stage.program();
-        // int32 host views of the bound tensors, by name.
-        std::map<std::string, std::span<std::int32_t>, std::less<>> views;
-        std::map<std::string, std::vector<std::int64_t>, std::less<>> shapes;
+        // The bound tensors, by name: integers of 32 bits, or bytes where the codec knows that they fit.
+        struct View final {
+            std::byte* data{};
+            session_api::TensorDataType type{};
+            std::vector<std::int64_t> shape;
+        };
+        std::map<std::string, View, std::less<>> views;
+        // Calls f with the tensor's elements.
+        const auto with_elements = [](const View& view, auto&& f) {
+            std::size_t count = 1;
+            for (const auto size : view.shape) count *= static_cast<std::size_t>(size);
+            const auto span = [&](auto* typed) { return std::span(typed, count); };
+            if (view.type == session_api::TensorDataType::int8) return f(span(reinterpret_cast<std::int8_t*>(view.data)));
+            if (view.type == session_api::TensorDataType::uint8) return f(span(reinterpret_cast<std::uint8_t*>(view.data)));
+            return f(span(reinterpret_cast<std::int32_t*>(view.data)));
+        };
         for (const auto& tensor : tensors) {
             const auto& buffer = tensor.storage.buffer;
-            if (tensor.data_type != session_api::TensorDataType::int32 || !buffer || buffer->owner_id() != owner_id_ ||
-                tensor.shape.size() != 4) {
+            const bool bytes_only = tensor.data_type == session_api::TensorDataType::int8 ||
+                tensor.data_type == session_api::TensorDataType::uint8;
+            if ((tensor.data_type != session_api::TensorDataType::int32 && !bytes_only) || !buffer ||
+                buffer->owner_id() != owner_id_ || tensor.shape.size() != 4 ||
+                !std::all_of(tensor.shape.begin(), tensor.shape.end(), [](auto size) { return size > 0 && size <= 65535; })) {
                 return session_error(ErrorCode::invalid_argument,
                                      "fx tensor " + std::string(tensor.name) + " must be an int32 NCHW buffer of this session");
             }
             auto bytes = buffer->host_bytes();
+            std::size_t needed = bytes_only ? 1U : sizeof(std::int32_t);
+            for (const auto size : tensor.shape) needed *= static_cast<std::size_t>(size);
             if (tensor.storage.offset_bytes > bytes.size() ||
-                tensor.storage.size_bytes > bytes.size() - tensor.storage.offset_bytes ||
-                tensor.storage.size_bytes % sizeof(std::int32_t) != 0U) {
+                tensor.storage.size_bytes > bytes.size() - tensor.storage.offset_bytes || tensor.storage.size_bytes < needed) {
                 return session_error(ErrorCode::invalid_argument, "fx tensor " + std::string(tensor.name) + " is out of bounds");
             }
-            views[std::string(tensor.name)] = std::span<std::int32_t>(
-                reinterpret_cast<std::int32_t*>(bytes.data() + tensor.storage.offset_bytes),
-                tensor.storage.size_bytes / sizeof(std::int32_t));
-            shapes[std::string(tensor.name)] = tensor.shape;
+            views[std::string(tensor.name)] = {bytes.data() + tensor.storage.offset_bytes, tensor.data_type, tensor.shape};
         }
         std::vector<deterministic::fx::Tensor> inputs;
         for (const auto id : program.inputs) {
             const auto& name = program.tensor_names[id];
             const auto found = views.find(name);
             if (found == views.end()) return session_error(ErrorCode::invalid_argument, "fx input " + name + " is not bound");
-            const auto& shape = shapes[name];
+            const auto& shape = found->second.shape;
             inputs.push_back({static_cast<std::int32_t>(shape[1]), static_cast<std::int32_t>(shape[2]),
-                              static_cast<std::int32_t>(shape[3]), {found->second.begin(), found->second.end()}});
+                              static_cast<std::int32_t>(shape[3]),
+                              with_elements(found->second, [](auto from) {
+                                  return std::vector<std::int32_t>(from.begin(), from.end());
+                              })});
         }
         auto outputs = deterministic::fx::run(program, inputs);
         if (!outputs) return outputs.error();
@@ -715,10 +734,15 @@ private:
             const auto& name = program.tensor_names[program.outputs[slot]];
             const auto found = views.find(name);
             const auto& values = outputs.value()[slot].values;
-            if (found == views.end() || found->second.size() != values.size()) {
+            if (found == views.end() || !with_elements(found->second, [&](auto to) { return to.size() == values.size(); })) {
                 return session_error(ErrorCode::invalid_argument, "fx output " + name + " is not bound or misshapen");
             }
-            std::copy(values.begin(), values.end(), found->second.begin());
+            const bool fits = with_elements(found->second, [&](auto to) {
+                using Element = typename decltype(to)::element_type;
+                std::transform(values.begin(), values.end(), to.begin(), [](std::int32_t v) { return static_cast<Element>(v); });
+                return std::equal(values.begin(), values.end(), to.begin(), [](std::int32_t a, Element b) { return a == b; });
+            });
+            if (!fits) return session_error(ErrorCode::malformed_bitstream, "fx output " + name + " does not fit into bytes");
         }
         return session_api::Completion(std::make_shared<OrtCompletion>(owner_id_));
     }

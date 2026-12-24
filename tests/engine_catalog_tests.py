@@ -7,6 +7,7 @@ import importlib.util
 import hashlib
 import io
 import json
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -730,18 +731,16 @@ class MlvcArtifactTests(unittest.TestCase):
 
 
 def write_dcvcuf_bundle(bundle: Path, *, drop: tuple[str, ...] = ()) -> None:
-    """A DCVC-UF engine bundle with nvcr.fx.v1 plans, shaped like add_fx_plans.py's."""
+    """A DCVC-UF engine bundle for nvcr.fx.v1, shaped like add_fx_plans.py's."""
     normative = bundle / "normative"
     normative.mkdir(parents=True)
     (normative / "fx_entropy.json").write_text("{}")
     files = {name: name.encode()
              for name in (*artifacts.DCVCUF_FILES, *artifacts.FX_FP16_PLANS["dcvcuf"])}
     for stage in artifacts.FX_STAGES["dcvcuf"]:
-        program = json.dumps({"stage": stage}).encode()
-        (normative / f"{stage}.fxprog.json").write_bytes(program)
-        files[f"{stage}.fx.plan"] = stage.encode()
-        files[f"{stage}.fx.plan.json"] = json.dumps(
-            {"program_sha256": sha256_bytes(program)}).encode()
+        (normative / f"{stage}.fxw").write_bytes(stage.encode())
+        (normative / f"{stage}.fxprog.json").write_text(json.dumps(
+            {"data": {"file": f"{stage}.fxw", "sha256": sha256_bytes(stage.encode())}}))
     for name in drop:
         files.pop(name)
     for name, data in files.items():
@@ -770,23 +769,23 @@ def write_dcvcuf_bundle(bundle: Path, *, drop: tuple[str, ...] = ()) -> None:
 
 
 class FxArtifactTests(unittest.TestCase):
-    def test_fx_plans_come_complete_with_their_programs(self) -> None:
-        fx_files = {*artifacts.FX_FP16_PLANS["dcvcuf"],
-                    *(f"{stage}.fx.plan{end}" for stage in artifacts.FX_STAGES["dcvcuf"]
-                      for end in ("", ".json"))}
+    def test_exact_bundles_have_all_programs_and_the_networks_around_them(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write_dcvcuf_bundle(root / "full")
             self.assertEqual(artifacts.validate_engine_bundle(root / "full")["model_profile_id"],
                              "dcvcuf-cvpr2026-hts")
-            write_dcvcuf_bundle(root / "native", drop=tuple(fx_files))
+            write_dcvcuf_bundle(root / "native", drop=artifacts.FX_FP16_PLANS["dcvcuf"])
+            shutil.rmtree(root / "native/normative")
             artifacts.validate_engine_bundle(root / "native")
-            write_dcvcuf_bundle(root / "partial", drop=("p_synthesis.fx.plan",))
-            with self.assertRaisesRegex(artifacts.ValidationError,
-                                        r"missing=\['p_synthesis.fx.plan'\]"):
+            write_dcvcuf_bundle(root / "partial", drop=("p_display.plan",))
+            with self.assertRaisesRegex(artifacts.ValidationError, r"missing=\['p_display.plan'\]"):
                 artifacts.validate_engine_bundle(root / "partial")
-            (root / "full/normative/p_synthesis.fxprog.json").write_text("{}")
-            with self.assertRaisesRegex(artifacts.ValidationError, "p_synthesis.fx.plan does not"):
+            (root / "full/normative/p_prior.fxw").write_text("other data")
+            with self.assertRaisesRegex(artifacts.ValidationError, "p_prior.fxw is not the data"):
+                artifacts.validate_engine_bundle(root / "full")
+            (root / "full/normative/p_synthesis.fxprog.json").unlink()
+            with self.assertRaisesRegex(artifacts.ValidationError, r"missing=\['p_synthesis.fxprog.json'\]"):
                 artifacts.validate_engine_bundle(root / "full")
 
     def test_dcvcrt_fx_bundles_stay_off_the_legacy_release(self) -> None:
@@ -796,13 +795,14 @@ class FxArtifactTests(unittest.TestCase):
             (bundle / "p_synthesis.plan").write_bytes(b"")
             for release in ("engine-assets", None):
                 catalog_helper.check_asset_release(bundle, release)  # native: anywhere
-            for name in ("p_encode.plan", "p_synthesis.fx.plan"):
-                (bundle / name).write_bytes(b"")
+            for add, remove in (((bundle / "p_encode.plan").touch, (bundle / "p_encode.plan").unlink),
+                                ((bundle / "normative").mkdir, (bundle / "normative").rmdir)):
+                add()
                 for release in ("engine-assets", None):
                     with self.assertRaisesRegex(SystemExit, "go to engine-assets-dcvcrt-fx"):
                         catalog_helper.check_asset_release(bundle, release)
                 catalog_helper.check_asset_release(bundle, "engine-assets-dcvcrt-fx")
-                (bundle / name).unlink()
+                remove()
             # Every DCVC-UF installer knows nvcr.fx.v1.
             uf = bundle.rename(Path(temporary) / "dcvcuf")
             catalog_helper.check_asset_release(uf, "engine-assets-dcvcuf")

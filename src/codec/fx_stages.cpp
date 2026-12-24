@@ -4,12 +4,18 @@
 #include "../deterministic/fx_program.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
+#include <algorithm>
 #include <string>
 
 namespace nvcr::codec::fx {
 
 std::size_t Buffer::bytes() const {
-    return count() * (type == api::TensorDataType::int32 ? 4U : type == api::TensorDataType::float16 ? 2U : 1U);
+    switch (type) {
+    case api::TensorDataType::int32: return count() * 4U;
+    case api::TensorDataType::int16:
+    case api::TensorDataType::float16: return count() * 2U;
+    default: return count();
+    }
 }
 
 Result<Buffer> allocate(api::IProviderSession& session, std::array<std::int64_t, 4> shape, bool host,
@@ -80,8 +86,28 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
     return result;
 }
 
-Result<void> run(api::IProviderSession& session, const api::ExecutableStage& stage, const std::vector<Bind>& in,
-                 const std::vector<Bind>& out) {
+Result<void> Queue::finish_first() {
+    auto finished = running_.front()->wait();
+    running_.pop_front();
+    if (!finished) {
+        for (const auto& later : running_) static_cast<void>(later->wait());
+        running_.clear();
+    }
+    return finished;
+}
+
+Result<void> Queue::wait(const api::Completion& last) {
+    while (std::find(running_.begin(), running_.end(), last) != running_.end()) {
+        if (auto finished = finish_first(); !finished) return finished;
+    }
+    return {};
+}
+
+Result<api::Completion> Queue::submit(api::IProviderSession& session, const api::ExecutableStage& stage,
+                                      const std::vector<Bind>& in, const std::vector<Bind>& out) {
+    while (!running_.empty() && running_.front()->ready()) {
+        if (auto finished = finish_first(); !finished) return finished.error();
+    }
     std::vector<api::TensorView> views;
     for (const auto* list : {&in, &out}) {
         for (const auto& b : *list) {
@@ -90,9 +116,19 @@ Result<void> run(api::IProviderSession& session, const api::ExecutableStage& sta
                              {b.buffer->handle, 0, b.buffer->bytes()}});
         }
     }
-    auto completion = session.submit(stage, views, {});
+    std::vector<api::ExecutionDependency> dependencies;
+    if (!running_.empty()) dependencies.push_back({running_.back()});
+    auto completion = session.submit(stage, views, dependencies);
+    if (completion) running_.push_back(completion.value());
+    return completion;
+}
+
+Result<void> run(api::IProviderSession& session, const api::ExecutableStage& stage, const std::vector<Bind>& in,
+                 const std::vector<Bind>& out) {
+    Queue queue;
+    auto completion = queue.submit(session, stage, in, out);
     if (!completion) return completion.error();
-    return completion.value()->wait();
+    return queue.wait(completion.value());
 }
 
 }  // namespace nvcr::codec::fx

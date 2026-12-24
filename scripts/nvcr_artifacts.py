@@ -114,8 +114,9 @@ DCVCUF_FILES = (
     "stages.json",
     "tables.bin",
 )
-# nvcr.fx.v1 (scripts/backends/<codec>/add_fx_plans.py): a plan per normative
-# stage, built from the program in normative/, and FP16 plans around them.
+# nvcr.fx.v1: a program per normative stage in normative/ (scripts/backends/fx_bundle.py),
+# and FP16 networks around them: plans, or programs of the FP16 pack. Bundles for
+# NVCR up to 1.9 also have a plan per stage, <stage>.fx.plan, which newer ones ignore.
 FX_STAGES = {
     "dcvcrt": (
         "i_prior", "i_spatial_prior_1", "i_spatial_prior_2", "i_spatial_prior_3",
@@ -387,14 +388,20 @@ def mlvc_bundle_files(root: Path, checksums: dict[str, str]) -> set[str]:
 
 
 def validate_fx_programs(root: Path, backend: str) -> None:
-    """Each fx plan must be built from the normative/ program the runtime hashes."""
+    """normative/ must have every program, each with the data it names."""
     normative = root / "normative"
-    if not (normative / "fx_entropy.json").is_file():
-        raise ValidationError("fx engine bundle is missing normative/fx_entropy.json")
+    needed = {"fx_entropy.json", *(f"{stage}.fxprog.json" for stage in FX_STAGES[backend])}
+    missing = sorted(name for name in needed if not (normative / name).is_file())
+    if missing:
+        raise ValidationError(f"normative/ is incomplete; missing={missing}")
     for stage in FX_STAGES[backend]:
-        program = sha256(normative / f"{stage}.fxprog.json")
-        if load_json(root / f"{stage}.fx.plan.json").get("program_sha256") != program:
-            raise ValidationError(f"{stage}.fx.plan does not match normative/{stage}.fxprog.json")
+        path = normative / f"{stage}.fxprog.json"
+        data = load_json(path).get("data")
+        if not isinstance(data, dict):
+            raise ValidationError(f"normative/{path.name} names no data")
+        file = normative / safe_bundle_name(str(data.get("file")), path)
+        if not file.is_file() or sha256(file) != data.get("sha256"):
+            raise ValidationError(f"normative/{file.name} is not the data of {path.name}")
 
 
 def bundle_backend(manifest: dict[str, Any]) -> str:
@@ -498,11 +505,10 @@ def validate_engine_bundle(root: Path) -> dict[str, Any]:
         names = set(checksums)
         required = set(REQUIRED_PLANS + RUNTIME_ASSETS if backend == "dcvcrt" else DCVCUF_FILES)
         fx = {f"{stage}.fx.plan{end}" for stage in FX_STAGES[backend] for end in ("", ".json")}
-        fx.update(FX_FP16_PLANS[backend])
-        has_fx = any(".fx.plan" in name for name in names)
-        if has_fx:
-            required |= fx
-        optional = fx | FP16_PACKS[backend]
+        has_fx = (root / "normative").is_dir()
+        if has_fx and not FP16_PACKS[backend] & names:
+            required.update(FX_FP16_PLANS[backend])
+        optional = fx | set(FX_FP16_PLANS[backend]) | FP16_PACKS[backend]
         if not required <= names or not names <= required | optional:
             missing = sorted(required - names)
             extra = sorted(names - required - optional)
