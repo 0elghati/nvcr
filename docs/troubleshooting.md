@@ -174,6 +174,12 @@ implements the profile.
 target may complete some frames by chance, but it is not a supported
 configuration.
 
+**DCVC-UF.** NVCR 1.9.3 and older could write native DCVC-UF files at small picture
+sizes that fail with `UF entropy decoding desynchronized` or `UF entropy stream ended
+early`, also on the encoding target. Newer versions
+[refuse those sizes](cli.md). For an existing file, decode again a few times with the
+same engine and nothing else on the GPU: the fault varies from run to run.
+
 ## An exact-numerics stream is refused
 
 **Symptom.** Encode with `--numerics nvcr.fx.v1`, or decode of such a stream, stops

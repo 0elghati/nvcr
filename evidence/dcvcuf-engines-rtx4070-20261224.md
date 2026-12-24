@@ -79,6 +79,10 @@ At CIF and above, native files decoded with every engine that is large enough. E
 (`nvcr.fx.v1`) decoded in every case tried. Runs that ended because the GPU was out of memory
 (several at a time) are not counted; the affected cases passed when repeated one at a time.
 
+A later measurement found the same fault from 320x240 to 480x272 on the 720p engine, and at stage
+level on the 1080p one, when other work uses the GPU. NVCR now refuses such sizes for native
+encoding ([evidence](dcvcuf-native-picture-size-rtx4070-20261224.md)).
+
 ## Shared SM 8.6 engines
 
 The six `linux-amd64-sm86` entries in `engine-assets` (962 MB, TensorRT 10.7.0) cannot be used

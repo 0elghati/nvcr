@@ -147,9 +147,9 @@ way and refuses `--numerics native`; decode reads the profile from the stream.
 `--codec dcvc-uf` selects the experimental DCVC-UF codec. NVCR finds its directory for the
 `cuda` provider by itself. A TensorRT engine is not selected by picture size: install it with
 `nvcr-artifacts install --backend dcvcuf --profile 1080p` and name it for encode and
-decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`; it is not selected by picture
-size. Use the engine for your size: native files made at 176x144 with an engine for `360p`
-or larger may not decode.
+decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`. Without `--numerics`, encode refuses pictures smaller than 640x360 on the `540p`,
+`720p` and `1080p` engines and smaller than 320x240 on the `360p` engine, because such
+files might not decode. Use an engine closer to the picture size, or `--numerics nvcr.fx.v1`.
 
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider

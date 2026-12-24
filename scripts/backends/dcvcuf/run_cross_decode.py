@@ -139,6 +139,9 @@ def encode(args):
                                "--frames", args.frames, "--qp", qp, "--gop-size", GOP]
                     print(f"[encode] {label} {sequence['name']} qp{qp}", flush=True)
                     completed = run(command, log)
+                    if "too large for native coding" in completed.stderr:
+                        print(f"[encode] refused: {completed.stderr.strip()}", flush=True)
+                        continue
                     if completed.returncode != 0:
                         raise SystemExit(f"encode failed: {completed.stderr}")
                     streams.append({
