@@ -4,8 +4,12 @@
 #include "nvcr/configuration/configuration.hpp"
 
 #include <filesystem>
+#include <string_view>
 
 namespace nvcr::dcvcuf {
+
+// The model ID in this codec's access units.
+inline constexpr std::string_view model_id = "dcvcuf-cvpr2026-hts";
 
 [[nodiscard]] codec::CodecDescriptor codec_descriptor();
 void register_codec();

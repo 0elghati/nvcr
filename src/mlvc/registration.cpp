@@ -6,7 +6,9 @@
 #include "session.hpp"
 
 #include <memory>
+#include <regex>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace nvcr::mlvc {
@@ -47,6 +49,11 @@ public:
 
 codec::CodecDescriptor codec_descriptor() {
     return {"mlvc", "MLVC (Microsoft Multi-platform Learned Video Codec)", 1};
+}
+
+bool owns_model_id(std::string_view model_id) {
+    static const std::regex pattern(".+-[0-9]+x[0-9]+");
+    return std::regex_match(model_id.begin(), model_id.end(), pattern);
 }
 
 void register_codec() {

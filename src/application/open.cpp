@@ -73,6 +73,17 @@ fs::path environment_engine_dir() {
     return engine_dir == nullptr ? fs::path{} : fs::path(engine_dir);
 }
 
+// The codec whose streams carry this model ID; otherwise the ID itself.
+std::string codec_of(const std::string& id) {
+    const RuntimeConfiguration defaults;
+    if (id == defaults.stream.bitstream_model_id) return defaults.codec.id;
+#ifdef NVCR_HAS_DCVC_UF
+    if (id == dcvcuf::model_id) return dcvcuf::codec_descriptor().id;
+#endif
+    if (mlvc::owns_model_id(id)) return mlvc::codec_descriptor().id;
+    return id;
+}
+
 }  // namespace
 
 void register_builtin_components() {
@@ -86,15 +97,16 @@ void register_builtin_components() {
 }
 
 Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
-    if (!runtime::Registry::instance().find_codec(options.codec_id)) {
+    const auto codec_id = codec_of(options.codec_id);
+    if (!runtime::Registry::instance().find_codec(codec_id)) {
         return open_error(
             ErrorCode::dependency_unavailable,
-            "codec " + options.codec_id +
+            "codec " + codec_id +
                 " is not registered in this NVCR build; see: nvcr codec list");
     }
 #ifdef NVCR_HAS_DCVC_UF
     // Opt-in codec modules own their artifact, provider, and model identities.
-    if (options.codec_id == dcvcuf::codec_descriptor().id) {
+    if (codec_id == dcvcuf::codec_descriptor().id) {
         auto configuration = dcvcuf::runtime_configuration(options.engine_dir);
         if (configuration && !options.provider_id.empty()) {
             configuration.value().provider.id = options.provider_id;
@@ -104,7 +116,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
 #endif
 
     // MLVC bundles hold every canvas size; there is no installed profile tree.
-    const bool mlvc = options.codec_id == mlvc::codec_descriptor().id;
+    const bool mlvc = codec_id == mlvc::codec_descriptor().id;
     auto engine_dir = options.engine_dir.empty() ? environment_engine_dir() : options.engine_dir;
     if (mlvc && engine_dir.empty()) {
         return open_error(
@@ -138,7 +150,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
                 "; run: nvcr-artifacts install --profile " + profile);
     }
     configuration.artifacts.intra_engine_path = std::move(engine_dir);
-    configuration.codec.id = options.codec_id;
+    configuration.codec.id = codec_id;
     if (mlvc) {
         configuration.codec.gop_size = mlvc::use_model_iframe_period;
         // MLVC engine bundles name this model profile (scripts/backends/mlvc/build_tensorrt_bundle.py).

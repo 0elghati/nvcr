@@ -2,10 +2,10 @@
 """End-to-end checks of FFmpeg's libnvcr encoder and decoder through Matroska.
 
 Needs a GPU with an engine bundle, an FFmpeg built with the patch next to this
-file, and the nvcr command from the same NVCR build:
+file, and the nvcr command from the same NVCR build. Run it once per codec:
 
     test_ffmpeg.py --ffmpeg-dir DIR --nvcr NVCR --engine-dir BUNDLE \
-                   --input CLIP.yuv --size 176x144
+                   --input CLIP.yuv --size 176x144 [--codec dcvc-uf] [--provider tensorrt]
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-FRAMES = 48
-GOP = 12
+FRAMES = 47  # leaves DCVC-UF an unfinished group
+GOP = 16
 ARGS: argparse.Namespace
 
 
@@ -34,18 +34,36 @@ def ffmpeg(*arguments: object, ok: bool = True) -> subprocess.CompletedProcess[s
     return run(ARGS.ffmpeg_dir / "ffmpeg", "-hide_banner", "-nostdin", "-y", *arguments, ok=ok)
 
 
+def keyframes() -> list[int]:
+    """The first picture of every GOP. DCVC-UF counts only the pictures after the keyframe."""
+    return list(range(0, FRAMES, GOP + (ARGS.codec == "dcvc-uf")))
+
+
+def packet_starts() -> list[int]:
+    """The first picture of every packet. DCVC-UF codes groups of eight after a keyframe."""
+    if ARGS.codec != "dcvc-uf":
+        return list(range(FRAMES))
+    return [first for key in keyframes()
+            for first in (key, *range(key + 1, min(key + 1 + GOP, FRAMES), 8))]
+
+
 def raw_input(frames: int = FRAMES) -> list[object]:
     return ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", ARGS.size, "-r", "25", "-t", frames / 25,
             "-i", ARGS.input]
 
 
+def engine() -> list[object]:
+    return ["-c:v", "libnvcr", "-engine_dir", ARGS.engine_dir,
+            *(["-provider", ARGS.provider] if ARGS.provider else [])]
+
+
 def encoder(*extra: object) -> list[object]:
-    return ["-c:v", "libnvcr", "-engine_dir", ARGS.engine_dir, "-g", GOP, *extra]
+    return [*engine(), "-nvcr_codec", ARGS.codec, "-g", GOP, *extra]
 
 
-def hashes(path: Path, *before: object, ok: bool = True) -> tuple[dict[float, str], str]:
-    """MD5 of every decoded picture by its time in seconds, and what FFmpeg logged."""
-    result = ffmpeg("-c:v", "libnvcr", "-engine_dir", ARGS.engine_dir, *before, "-copyts", "-i", path,
+def decode(path: Path, *before: object, ok: bool = True) -> tuple[dict[float, tuple[str, float]], str]:
+    """MD5 and duration of every decoded picture by its time in seconds, and what FFmpeg logged."""
+    result = ffmpeg(*engine(), *before, "-copyts", "-i", path,
                     "-map", "0:v", "-fps_mode", "passthrough", "-f", "framemd5", "-", ok=ok)
     base = 1.0
     pictures = {}
@@ -55,7 +73,7 @@ def hashes(path: Path, *before: object, ok: bool = True) -> tuple[dict[float, st
             base = int(numerator) / int(denominator)
         elif not line.startswith("#"):
             fields = [field.strip() for field in line.split(",")]
-            pictures[round(int(fields[2]) * base, 3)] = fields[5]
+            pictures[round(int(fields[2]) * base, 3)] = fields[5], round(int(fields[3]) * base, 3)
     return pictures, result.stderr
 
 
@@ -72,7 +90,7 @@ class FFmpegTests(unittest.TestCase):
         cls.root = Path(cls.temporary.name)
         cls.clip = cls.root / "clip.mkv"
         ffmpeg(*raw_input(), *encoder(), cls.clip)
-        cls.pictures, _ = hashes(cls.clip)
+        cls.pictures, _ = decode(cls.clip)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -80,37 +98,42 @@ class FFmpegTests(unittest.TestCase):
 
     def cli_pictures(self, *options: object) -> list[str]:
         stream, decoded = self.root / "cli.nvcr", self.root / "cli.yuv"
+        codec = ["--codec", ARGS.codec, "--engine-dir", ARGS.engine_dir,
+                 *(["--provider", ARGS.provider] if ARGS.provider else [])]
         run(ARGS.nvcr, "encode", "-i", ARGS.input, "-o", stream, "-s", ARGS.size, "--frames", FRAMES,
-            "--gop-size", GOP, "--engine-dir", ARGS.engine_dir, *options)
-        run(ARGS.nvcr, "decode", "-i", stream, "-o", decoded, "--engine-dir", ARGS.engine_dir)
+            "--gop-size", GOP, *codec, *options)
+        run(ARGS.nvcr, "decode", "-i", stream, "-o", decoded, *codec)
         listing = ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", ARGS.size, "-i", decoded,
                          "-f", "framemd5", "-")
         return [line.split(",")[5].strip() for line in listing.stdout.splitlines() if not line.startswith("#")]
 
     def test_pictures_equal_the_nvcr_command(self) -> None:
         self.assertEqual(len(self.pictures), FRAMES)
-        self.assertEqual(list(self.pictures.values()), self.cli_pictures())
+        self.assertEqual([digest for digest, _ in self.pictures.values()], self.cli_pictures())
 
     def test_exact_numerics_equal_the_nvcr_command(self) -> None:
+        if ARGS.codec == "mlvc":
+            self.skipTest("MLVC has no exact profile")
         clip = self.root / "exact.mkv"
         ffmpeg(*raw_input(), *encoder("-numerics", "nvcr.fx.v1", "-qp", 40), clip)
-        pictures, _ = hashes(clip)  # the decoder takes the profile from the stream
-        self.assertEqual(list(pictures.values()), self.cli_pictures("--numerics", "nvcr.fx.v1", "--qp", 40))
+        pictures, _ = decode(clip)  # the decoder takes the profile from the stream
+        self.assertEqual([digest for digest, _ in pictures.values()],
+                         self.cli_pictures("--numerics", "nvcr.fx.v1", "--qp", 40))
 
     def test_timestamps_durations_and_keyframes(self) -> None:
-        found = packets(self.clip)
-        self.assertEqual([round(float(packet["pts_time"]), 3) for packet in found],
-                         [round(index / 25, 3) for index in range(FRAMES)])
-        self.assertEqual({packet["duration_time"] for packet in found}, {"0.040000"})
-        self.assertEqual([index for index, packet in enumerate(found) if "K" in packet["flags"]],
-                         list(range(0, FRAMES, GOP)))
+        self.assertEqual([(time, duration) for time, (_, duration) in self.pictures.items()],
+                         [(round(index / 25, 3), 0.04) for index in range(FRAMES)])
+        starts = packet_starts()
+        self.assertEqual([(round(float(packet["pts_time"]), 3), round(float(packet["duration_time"]), 3),
+                           "K" in packet["flags"]) for packet in packets(self.clip)],
+                         [(round(start / 25, 3), round((end - start) / 25, 3), start in keyframes())
+                          for start, end in zip(starts, [*starts[1:], FRAMES])])
 
     def test_irregular_timestamps_survive(self) -> None:
         clip = self.root / "vfr.mkv"
         ffmpeg(*raw_input(), "-vf", "select='not(eq(mod(n,5),3))'", "-fps_mode", "passthrough", *encoder(), clip)
         expected = [round(index / 25, 3) for index in range(FRAMES) if index % 5 != 3]
-        self.assertEqual([round(float(packet["pts_time"]), 3) for packet in packets(clip)], expected)
-        self.assertEqual(list(hashes(clip)[0]), expected)
+        self.assertEqual(list(decode(clip)[0]), expected)
 
     def test_probe_describes_the_stream_without_an_engine(self) -> None:
         probe = run(ARGS.ffmpeg_dir / "ffprobe", "-v", "error", "-show_streams", "-of", "json", self.clip)
@@ -119,46 +142,56 @@ class FFmpegTests(unittest.TestCase):
                          ("nvcr", "yuv420p", ARGS.size))
 
     def test_seek_decodes_the_same_pictures(self) -> None:
-        for start in (0.48, 1.0):  # a keyframe, and between two
-            pictures, _ = hashes(self.clip, "-ss", start)
-            self.assertEqual(pictures, {time: digest for time, digest in self.pictures.items() if time >= start})
+        for index in (keyframes()[1], keyframes()[1] + 5):  # a keyframe, and between two
+            start = round(index / 25, 3)
+            pictures, _ = decode(self.clip, "-ss", start)
+            self.assertEqual(pictures, {time: picture for time, picture in self.pictures.items() if time >= start})
 
     def test_stream_copy_and_audio(self) -> None:
         both, copied = self.root / "both.mkv", self.root / "copied.mkv"
         ffmpeg(*raw_input(), "-f", "lavfi", "-t", FRAMES / 25, "-i", "sine", *encoder(), "-c:a", "flac",
                "-map", "0:v", "-map", "1:a", both)
         ffmpeg("-i", both, "-c", "copy", copied)
-        self.assertEqual(hashes(copied)[0], self.pictures)
+        self.assertEqual(decode(copied)[0], self.pictures)
 
     def test_lost_and_damaged_packets_cost_only_their_gop(self) -> None:
-        for filters in ("noise=drop=eq(n\\,17)", "noise=amount=if(eq(n\\,17)\\,20\\,0)"):
+        if ARGS.codec == "mlvc":
+            self.skipTest("MLVC cannot notice a lost packet")
+        first, after = keyframes()[1] + 1, keyframes()[2]
+        packet = packet_starts().index(first)
+        for filters in (f"noise=drop=eq(n\\,{packet})", f"noise=amount=if(eq(n\\,{packet})\\,20\\,0)"):
             with self.subTest(filters):
                 broken = self.root / "broken.mkv"
                 ffmpeg("-i", self.clip, "-c", "copy", "-bsf:v", filters, broken)
-                pictures, log = hashes(broken, ok=False)
+                pictures, log = decode(broken, ok=False)
                 self.assertIn("Invalid data", log)
-                self.assertEqual(pictures, {time: digest for time, digest in self.pictures.items()
-                                            if not 17 / 25 <= time < 2 * GOP / 25})
+                self.assertEqual(pictures, {time: picture for time, picture in self.pictures.items()
+                                            if not first / 25 <= time < after / 25})
 
     def test_truncated_file_decodes_up_to_the_cut(self) -> None:
         cut = self.root / "cut.mkv"
         cut.write_bytes(self.clip.read_bytes()[: self.clip.stat().st_size // 2])
-        pictures, _ = hashes(cut, ok=False)
+        pictures, _ = decode(cut, ok=False)
         self.assertTrue(0 < len(pictures) < FRAMES)
         self.assertEqual(pictures, dict(list(self.pictures.items())[: len(pictures)]))
 
     def test_two_encoders_in_one_process(self) -> None:
         low, high = self.root / "low.mkv", self.root / "high.mkv"
         ffmpeg(*raw_input(), "-map", "0:v", *encoder("-qp", 10), low, "-map", "0:v", *encoder(), high)
-        self.assertEqual(hashes(high)[0], self.pictures)
+        self.assertEqual(decode(high)[0], self.pictures)
         self.assertLess(low.stat().st_size, high.stat().st_size)
 
     def test_unsupported_requests_are_explained(self) -> None:
         output = self.root / "refused.mkv"
+        missing = ("requires a weight bundle" if ARGS.codec == "dcvc-uf" else
+                   "bundle_manifest.json" if ARGS.codec == "mlvc" and ARGS.provider != "tensorrt" else
+                   "no installed TensorRT engine bundle")
         for arguments, message in (
                 (["-vf", "scale=99:100", *encoder()], "must be even"),
-                ([*encoder("-engine_dir", self.root)], "no installed TensorRT engine bundle"),
-                ([*encoder("-numerics", "no.such.profile")], "no.such.profile")):
+                (encoder("-engine_dir", self.root), missing),
+                (encoder("-numerics", "no.such.profile"), "no.such.profile"),
+                (encoder("-nvcr_codec", "no-such-codec"), "no-such-codec"),
+                *([(encoder("-g", 12), "multiple of 8")] if ARGS.codec == "dcvc-uf" else [])):
             with self.subTest(message):
                 result = ffmpeg(*raw_input(2), *arguments, output, ok=False)
                 self.assertNotEqual(result.returncode, 0)
@@ -175,5 +208,7 @@ if __name__ == "__main__":
     parser.add_argument("--engine-dir", type=Path, required=True)
     parser.add_argument("--input", type=Path, required=True, help=f"YUV420P8 clip of at least {FRAMES} frames")
     parser.add_argument("--size", required=True)
+    parser.add_argument("--codec", default="dcvc-rt", choices=("dcvc-rt", "dcvc-uf", "mlvc"))
+    parser.add_argument("--provider", help="default: the codec's own")
     ARGS, rest = parser.parse_known_args()
     unittest.main(argv=[sys.argv[0], *rest])

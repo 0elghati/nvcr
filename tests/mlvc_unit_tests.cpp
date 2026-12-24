@@ -7,6 +7,8 @@
 #include "record.hpp"
 #include "sequence.hpp"
 
+#include "nvcr/mlvc/codec.hpp"
+
 #include "../common/json.hpp"
 #include "../common/sha256.hpp"
 
@@ -58,6 +60,13 @@ void record_tests() {
     check(!parse_record(bytes({0xfe, 0xff, 0xff, 0xff, 0, 0, 0, 0})), "q below -1 rejected");
     check(!parse_record(bytes({0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 9})),
           "dropped record with payload rejected on parse");
+}
+
+void stream_identity_tests() {
+    check(owns_model_id("dmc61sbr_mini_reglu-perceptual_v1-320x192"), "a bundle and canvas name an MLVC stream");
+    for (const auto* other : {"dcvcrt", "dcvcuf-cvpr2026-hts", "bundle-320x", "bundle-x192", "-320x192", ""}) {
+        check(!owns_model_id(other), "other model IDs are not MLVC's");
+    }
 }
 
 ModelParameters mlvc_s() {
@@ -349,6 +358,7 @@ void bundle_tests() {
 
 int main() {
     record_tests();
+    stream_identity_tests();
     scheduler_tests();
     reference_tests();
     q_shift_tests();
