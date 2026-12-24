@@ -4,6 +4,7 @@
 #include "native_session.hpp"
 #endif
 
+#include "../provider/bundle.hpp"
 #include "nvcr/dcvcuf/adapter.hpp"
 #include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
@@ -95,11 +96,11 @@ Result<RuntimeConfiguration> runtime_configuration(std::filesystem::path bundle)
         if (const char* value = std::getenv(kBundleEnvironment))
             bundle = value;
     }
-    // A TensorRT stage bundle (engine_manifest.json) runs on the tensorrt provider.
-    const bool tensorrt = std::filesystem::is_regular_file(bundle / "engine_manifest.json");
-    if (std::filesystem::is_directory(bundle) && !tensorrt)
+    // A bundle with a manifest names its provider; the native one is a single file.
+    const auto provider = provider::bundle_provider(bundle);
+    if (std::filesystem::is_directory(bundle) && provider.empty())
         bundle /= kBundleFile;
-    if (!tensorrt && !std::filesystem::is_regular_file(bundle)) {
+    if (provider.empty() && !std::filesystem::is_regular_file(bundle)) {
         return Error(
             ErrorCode::missing_artifact,
             std::string("DCVC-UF requires a weight bundle path or ") + kBundleEnvironment,
@@ -110,7 +111,7 @@ Result<RuntimeConfiguration> runtime_configuration(std::filesystem::path bundle)
     // provider reads it from the single artifact slot.
     configuration.artifacts.intra_engine_path = bundle;
     configuration.codec.id = codec_descriptor().id;
-    configuration.provider.id = tensorrt ? "tensorrt" : kProviderId;
+    configuration.provider.id = provider.empty() ? kProviderId : provider;
     configuration.artifacts.model_id = model_id;
     configuration.stream.bitstream_model_id = model_id;
     return configuration;

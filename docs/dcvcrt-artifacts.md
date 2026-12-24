@@ -200,6 +200,10 @@ when the bundle has them, and from `p_encode.plan` and `p_display.plan` otherwis
 the FP16 programs, exact 1080p encoding is 1.7 times as fast on an RTX 4070
 ([evidence](../evidence/fx-cuda-programs-rtx4070-20261224.md)).
 
+Exact mode needs no plans at all: [`cuda_bundle.py`](spec/cuda-bundle.md) makes one
+directory of these programs for all picture sizes, which the `cuda` provider runs without
+TensorRT.
+
 ### Broader desktop hardware classes
 
 The same source-checkout command can request one of the two desktop

@@ -33,11 +33,17 @@ find_package(Threads REQUIRED)
 # CUDA_ARCHITECTURES property. Auto-detect the CUDA compiler and the GPU
 # architecture (Jetson or discrete) here so a plain
 # `cmake -DNVCR_ENABLE_TENSORRT=ON` works without manual -D flags.
-if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF)
     include(NVCRAutodetect)
     nvcr_autodetect_cuda()
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
+    # TensorRT and LibTorch bring the shared runtime. Without them only the driver needs to be installed.
+    if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
+        set(NVCR_CUDA_RUNTIME CUDA::cudart)
+    else()
+        set(NVCR_CUDA_RUNTIME CUDA::cudart_static)
+    endif()
 endif()
 if(NVCR_ENABLE_TENSORRT)
     find_package(TensorRT REQUIRED)
@@ -193,7 +199,7 @@ if(spdlog_FOUND)
     target_compile_definitions(nvcr PRIVATE NVCR_HAS_SPDLOG=1)
 endif()
 
-if(NVCR_ENABLE_TENSORRT)
+if(NVCR_ENABLE_CUDA)
     target_sources(
         nvcr
         PRIVATE
@@ -201,16 +207,30 @@ if(NVCR_ENABLE_TENSORRT)
             src/provider/cuda/fp16_ops.cu
             src/provider/cuda/fx_executor.cpp
             src/provider/cuda/fx_ops.cu
-            src/provider/cuda/session.cpp
+            src/provider/cuda/provider.cpp
+            src/provider/cuda/session.cpp)
+    target_link_libraries(nvcr PRIVATE ${NVCR_CUDA_RUNTIME} CUDA::cuda_driver)
+    target_compile_definitions(nvcr PRIVATE NVCR_HAS_CUDA=1)
+    set_target_properties(
+        nvcr PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+        CUDA_EXTENSIONS OFF)
+
+    # A core runs 512 threads of the exact matrix product, so each has 128 registers.
+    set_source_files_properties(src/provider/cuda/fx_ops.cu PROPERTIES COMPILE_OPTIONS "-maxrregcount=128")
+endif()
+
+if(NVCR_ENABLE_TENSORRT)
+    target_sources(
+        nvcr
+        PRIVATE
             src/provider/tensorrt/session.cpp
             src/dcvcrt/backend/tensorrt/cuda_ops.cu
             src/dcvcrt/backend/tensorrt/engine_specs.cpp
             src/dcvcrt/backend/tensorrt/backend.cpp)
-    target_link_libraries(nvcr PRIVATE CUDA::cudart CUDA::cuda_driver TensorRT::TensorRT)
+    target_link_libraries(nvcr PRIVATE TensorRT::TensorRT)
     target_compile_definitions(nvcr PRIVATE NVCR_HAS_TENSORRT=1)
-
-    # A core runs 512 threads of the exact matrix product, so each has 128 registers.
-    set_source_files_properties(src/provider/cuda/fx_ops.cu PROPERTIES COMPILE_OPTIONS "-maxrregcount=128")
 
     # Exact executor kernels. Precise division, no flush-to-zero, and no
     # compiler-formed FMAs: results must equal the CPU reference bit for bit.
@@ -226,11 +246,6 @@ if(NVCR_ENABLE_TENSORRT)
         CUDA_STANDARD_REQUIRED ON
         CUDA_EXTENSIONS OFF)
     target_sources(nvcr PRIVATE $<TARGET_OBJECTS:nvcr_deterministic_cuda>)
-    set_target_properties(
-        nvcr PROPERTIES
-        CUDA_STANDARD 17
-        CUDA_STANDARD_REQUIRED ON
-        CUDA_EXTENSIONS OFF)
 endif()
 
 if(NVCR_ENABLE_ONNXRUNTIME)
@@ -261,8 +276,8 @@ if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
         CUDA_EXTENSIONS OFF)
 endif()
 
-if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
-    # The DCVC-UF codec runs on the TensorRT provider, the native fused path, or both.
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF)
+    # The DCVC-UF codec runs on the cuda provider, the TensorRT provider and the native fused path.
     target_sources(nvcr PRIVATE
         src/dcvcuf/adapter.cpp
         src/dcvcuf/fx_session.cpp

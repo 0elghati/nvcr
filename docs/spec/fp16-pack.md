@@ -126,4 +126,5 @@ The packs also have the networks around the `nvcr.fx.v1` stages, which nothing r
 keyframes and takes the place of two plans, `i_display` converts the exact keyframe, and
 `i_symbols_*` and `p_symbols_*` choose the encoder's symbols, one program per spatial step,
 so that a picture never waits for the CPU. In DCVC-RT's pack they share their weights with
-the native programs; DCVC-UF's has nothing else yet.
+the native programs; DCVC-UF's has nothing else yet. With the exact stages they are all that
+the [`cuda` provider](cuda-bundle.md) needs.

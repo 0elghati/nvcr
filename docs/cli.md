@@ -32,7 +32,8 @@ nvcr provider describe tensorrt
 nvcr compatibility check --codec dcvc-rt --provider tensorrt
 ```
 
-The lists include the `dcvc-rt` codec and `tensorrt` provider. The provider
+The lists include the `dcvc-rt` codec and `tensorrt` provider. Every CUDA build also
+has the experimental `cuda` provider, which needs no TensorRT. The provider
 description reports the TensorRT version compiled into that build; do not infer
 it from an example or image name.
 
@@ -85,6 +86,12 @@ Engine selection precedence is:
 5. `$HOME/.local/share/nvcr/engines`; then
 6. `./engines`.
 
+The manifest in the directory selects the provider: `engine_manifest.json` means
+`tensorrt`, `cuda_manifest.json` means `cuda`. If it has both, NVCR takes TensorRT when the
+build has it, unless `--provider cuda` asks otherwise. A
+[directory for `cuda`](spec/cuda-bundle.md) serves every picture size; in a collection it
+is `profiles/dcvcrt/any`, used when there is no engine for the size or no TensorRT.
+
 Within a collection, installed profiles live under
 `profiles/dcvcrt/<profile>`. Dimensions map to `qcif`, `cif`, exact
 `360p`, exact `540p`, `720p`, or `1080p`; larger input requires an
@@ -117,6 +124,10 @@ For encode, `--frames N` limits the number of input frames submitted.
 explicitly selects all-intra development mode. Normal operation uses I/P
 coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 `--engine-dir` override their defaults.
+
+`--numerics nvcr.fx.v1` encodes a stream that decodes on every provider that has the
+profile ([cross-target decode](cross-target-decode.md)). The `cuda` provider always
+encodes this way and refuses `--numerics native`; decode reads the profile from the stream.
 
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider

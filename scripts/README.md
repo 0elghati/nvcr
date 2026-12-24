@@ -10,6 +10,7 @@ The runtime does not depend on Python. These scripts prepare artifacts, package 
 | `install.sh` | Install a Linux binary; all compatible profiles by default, or selected `--profile` values |
 | `install_from_source.sh` | Build and test a local source checkout |
 | `detect_platform.sh` | Inspect CUDA, TensorRT, GPU, and target properties |
+| `backends/cuda_bundle.py` | Make a codec's directory for the `cuda` provider ([format](../docs/spec/cuda-bundle.md)) |
 | `package_release.sh` | Create an engine-free binary package |
 | `package_engine_bundle.sh` | Package one validated target-local engine bundle |
 | `release_engine_assets.sh` | Stage and publish rolling engine assets |

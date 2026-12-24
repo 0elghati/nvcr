@@ -247,6 +247,9 @@ struct CudaEvent final {
     cudaEvent_t data{};
 };
 
+// Checks the SHA-256 of files in a bundle, given by name.
+[[nodiscard]] Result<void> verify_files(
+    const fs::path& root, const std::map<std::string, std::string>& digests, std::string_view subsystem);
 [[nodiscard]] std::size_t tensor_element_bytes(session_api::TensorDataType type);  // 0: unsupported
 [[nodiscard]] Result<CudaAllocation> allocate_cuda(std::size_t bytes);
 [[nodiscard]] Result<void> copy_async(

@@ -25,6 +25,7 @@ enum class ProviderKind : std::uint8_t {
     cpu_reference,  // deterministic test provider
     onnx_runtime,
     cuda_fused,  // codec-native fused CUDA execution
+    cuda,        // NVCR's own CUDA kernels
     // future: openvino, core_ml, directml
 };
 

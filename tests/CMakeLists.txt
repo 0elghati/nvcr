@@ -261,7 +261,7 @@ target_include_directories(
         "${PROJECT_SOURCE_DIR}/src/dcvcuf/entropy")
 target_link_libraries(nvcr_dcvcuf_rans_conformance_tests PRIVATE NVCR::nvcr)
 # libnvcr carries the codec-local UF entropy objects only in DCVC-UF builds.
-if(NOT NVCR_ENABLE_DCVC_UF)
+if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF))
     target_sources(
         nvcr_dcvcuf_rans_conformance_tests PRIVATE
             $<TARGET_OBJECTS:nvcr_dcvcuf_entropy>
@@ -276,7 +276,7 @@ target_include_directories(
     nvcr_dcvcuf_adapter_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/src/dcvcuf" "${PROJECT_SOURCE_DIR}/src/dcvcuf/entropy")
 target_link_libraries(nvcr_dcvcuf_adapter_tests PRIVATE NVCR::nvcr)
-if(NOT (NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF))
+if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF))
     target_sources(
         nvcr_dcvcuf_adapter_tests PRIVATE
             "${PROJECT_SOURCE_DIR}/src/dcvcuf/adapter.cpp"
@@ -295,7 +295,7 @@ add_test(NAME nvcr_dcvcuf_adapter COMMAND nvcr_dcvcuf_adapter_tests)
 # input sequence; scripts/backends/dcvcuf/run_reconstruction_identity.py runs
 # the full matrix. The bounded lifecycle check joins CTest when both cache
 # variables name local files.
-if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF)
     add_executable(nvcr_dcvcuf_reconstruction_identity dcvcuf_reconstruction_identity.cpp)
     target_include_directories(
         nvcr_dcvcuf_reconstruction_identity PRIVATE "${PROJECT_SOURCE_DIR}/src/dcvcuf")
@@ -345,6 +345,40 @@ if(TARGET nvcr_cli)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_gop.cmake")
 endif()
 
+if(NVCR_ENABLE_CUDA)
+    add_executable(nvcr_fp16_steps_tests fp16_steps_tests.cpp)
+    target_include_directories(nvcr_fp16_steps_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_fp16_steps_tests PRIVATE NVCR::nvcr ${NVCR_CUDA_RUNTIME})
+    nvcr_set_project_warnings(nvcr_fp16_steps_tests)
+    add_test(NAME nvcr_fp16_steps COMMAND nvcr_fp16_steps_tests)
+
+    # nvcr.fx.v1 on the GPU against the CPU reference: every operation, then the stages of the programs in
+    # NVCR_FX_PROGRAM_DIR and NVCR_FX_DCVCUF_PROGRAM_DIR (scripts/backends/<codec>/export_fx_programs.py), if given.
+    add_executable(nvcr_fx_cuda_tests fx_cuda_tests.cpp)
+    target_include_directories(nvcr_fx_cuda_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_fx_cuda_tests PRIVATE NVCR::nvcr ${NVCR_CUDA_RUNTIME})
+    nvcr_set_project_warnings(nvcr_fx_cuda_tests)
+    add_test(NAME nvcr_fx_cuda COMMAND nvcr_fx_cuda_tests)
+    if(NVCR_FX_PROGRAM_DIR)
+        add_test(NAME nvcr_fx_cuda_dcvcrt COMMAND nvcr_fx_cuda_tests ${NVCR_FX_PROGRAM_DIR})
+    endif()
+    if(NVCR_FX_DCVCUF_PROGRAM_DIR)
+        add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
+    endif()
+
+    # How a bundle selects the cuda provider and what that refuses, without a GPU. NVCR_CUDA_BUNDLE_DIRS (optional):
+    # bundles of scripts/backends/cuda_bundle.py, in which pictures of several sizes make a round trip on the GPU.
+    add_executable(nvcr_cuda_provider_tests cuda_provider_tests.cpp)
+    target_include_directories(nvcr_cuda_provider_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_cuda_provider_tests PRIVATE NVCR::nvcr)
+    nvcr_set_project_warnings(nvcr_cuda_provider_tests)
+    add_test(NAME nvcr_cuda_provider COMMAND nvcr_cuda_provider_tests)
+    if(NVCR_CUDA_BUNDLE_DIRS)
+        add_test(NAME nvcr_cuda_provider_roundtrip COMMAND nvcr_cuda_provider_tests ${NVCR_CUDA_BUNDLE_DIRS})
+        set_tests_properties(nvcr_cuda_provider_roundtrip PROPERTIES LABELS "gpu")
+    endif()
+endif()
+
 if(NVCR_ENABLE_TENSORRT)
     add_executable(nvcr_cuda_ops_tests cuda_ops_tests.cpp)
     target_include_directories(
@@ -354,12 +388,6 @@ if(NVCR_ENABLE_TENSORRT)
     target_link_libraries(nvcr_cuda_ops_tests PRIVATE NVCR::nvcr CUDA::cudart)
     nvcr_set_project_warnings(nvcr_cuda_ops_tests)
     add_test(NAME nvcr_cuda_ops COMMAND nvcr_cuda_ops_tests)
-
-    add_executable(nvcr_fp16_steps_tests fp16_steps_tests.cpp)
-    target_include_directories(nvcr_fp16_steps_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(nvcr_fp16_steps_tests PRIVATE NVCR::nvcr CUDA::cudart)
-    nvcr_set_project_warnings(nvcr_fp16_steps_tests)
-    add_test(NAME nvcr_fp16_steps COMMAND nvcr_fp16_steps_tests)
 
     add_executable(nvcr_tensorrt_engine_tests tensorrt_engine_tests.cpp)
     target_link_libraries(nvcr_tensorrt_engine_tests PRIVATE NVCR::nvcr)
@@ -377,20 +405,6 @@ if(NVCR_ENABLE_TENSORRT)
     target_link_libraries(
         nvcr_tensorrt_stage_runner PRIVATE NVCR::nvcr CUDA::cudart TensorRT::TensorRT)
     nvcr_set_project_warnings(nvcr_tensorrt_stage_runner)
-
-    # nvcr.fx.v1 on the GPU against the CPU reference: every operation, then the stages of the programs in
-    # NVCR_FX_PROGRAM_DIR and NVCR_FX_DCVCUF_PROGRAM_DIR (scripts/backends/<codec>/export_fx_programs.py), if given.
-    add_executable(nvcr_fx_cuda_tests fx_cuda_tests.cpp)
-    target_include_directories(nvcr_fx_cuda_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(nvcr_fx_cuda_tests PRIVATE NVCR::nvcr CUDA::cudart)
-    nvcr_set_project_warnings(nvcr_fx_cuda_tests)
-    add_test(NAME nvcr_fx_cuda COMMAND nvcr_fx_cuda_tests)
-    if(NVCR_FX_PROGRAM_DIR)
-        add_test(NAME nvcr_fx_cuda_dcvcrt COMMAND nvcr_fx_cuda_tests ${NVCR_FX_PROGRAM_DIR})
-    endif()
-    if(NVCR_FX_DCVCUF_PROGRAM_DIR)
-        add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
-    endif()
 
     add_executable(nvcr_tensorrt_roundtrip_tests tensorrt_roundtrip_tests.cpp)
     target_link_libraries(nvcr_tensorrt_roundtrip_tests PRIVATE NVCR::nvcr)

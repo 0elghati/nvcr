@@ -3,6 +3,9 @@
 
 #include <utility>
 
+#if defined(NVCR_HAS_CUDA)
+#include "../provider/cuda/provider.hpp"
+#endif
 #if defined(NVCR_HAS_TENSORRT)
 #include "nvcr/dcvcrt/tensorrt_backend.hpp"
 #endif
@@ -82,6 +85,9 @@ void register_codec() {
 void register_execution_providers() {
 #if defined(NVCR_HAS_TENSORRT)
     register_tensorrt_provider();
+#endif
+#if defined(NVCR_HAS_CUDA)
+    cuda::register_provider();
 #endif
 #if defined(NVCR_HAS_ONNXRUNTIME)
     provider::onnxruntime::register_providers();

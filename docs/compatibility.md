@@ -8,6 +8,7 @@ needed for each completed platform.
 | `rtx3050-laptop-ubuntu2404` | Linux x86_64, RTX 3050 Laptop, TensorRT FP16 | Exact target-local plans | Docker execution recorded; exact target validation remains open |
 | `rtx4070-ubuntu2404` | Linux x86_64, RTX 4070 SM 8.9, TensorRT FP16 | Exact plans and TensorRT 10.9 identity | Completed execution results |
 | `rtx5060-laptop-ubuntu2404` | Linux x86_64, RTX 5060 Laptop, TensorRT FP16 | Exact target-local plans | Portability execution recorded |
+| None needed | Linux x86_64, NVIDIA GPU from Ampere on, [`cuda` provider](spec/cuda-bundle.md), `nvcr.fx.v1` only | One directory of programs per codec, NVIDIA driver, no TensorRT | Experimental; run on an RTX 4070 only |
 | `orin-nano-l4t3647` | Linux AArch64, Jetson Orin Nano, TensorRT FP16 | Exact Jetson plans and CUDA/TensorRT runtime | Completed native execution results |
 
 
@@ -91,6 +92,9 @@ Decoding a stream encoded on a different provider or target:
 | TensorRT, RTX 4070 | TensorRT, same RTX 4070 and plans | `native`, bit-identical | `exact` | `exact` |
 | TensorRT, RTX 4070 | ONNX Runtime CPU, same host | `unsupported` (desync detected) | `exact` | `exact` |
 | ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (desync detected) | `exact` | `exact` |
+| TensorRT, RTX 4070 | `cuda`, RTX 4070 | `unsupported` (refused) | `unsupported` (refused) | `exact` |
+| `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `unsupported` (refused) | `exact` |
+| `cuda` | ONNX Runtime CPU, or `cuda` on another GPU | `unsupported` (refused) | `unsupported` (refused) | `untested` |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 | `untested` (issue #216 reports desync) | `untested` | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `untested` | `unsupported` (profile not implemented; fails before decode) | `unsupported` (profile not implemented; fails before decode) |
 
@@ -103,8 +107,9 @@ Exact numerics cost speed. At 1080p on the RTX 4070, `nvcr.intconv.v1` decodes a
 Under `nvcr.fx.v1` NVCR encodes at 60 and decodes at 58 fps, against 107 and 98 fps
 native (diagnostic, both with FP16 programs). Native remains DCVC-RT's default.
 Evidence: [issue #216](../evidence/issue-216-cross-hardware-fix-20261104.md),
-[`nvcr.fx.v1`](../evidence/fx-dcvcrt-rtx4070-20261112.md) and
-[its speed](../evidence/fx-cuda-programs-rtx4070-20261224.md).
+[`nvcr.fx.v1`](../evidence/fx-dcvcrt-rtx4070-20261112.md),
+[its speed](../evidence/fx-cuda-programs-rtx4070-20261224.md) and
+[the `cuda` provider](../evidence/cuda-provider-rtx4070-20261224.md).
 
 On NVIDIA GPUs from Ampere (SM 8.0) on, `nvcr.fx.v1` needs nothing but the programs in
 the bundle's `normative/` directory: its kernels are part of NVCR. Bundles for NVCR up
@@ -120,6 +125,9 @@ or target:
 | TensorRT, RTX 4070 | TensorRT, same RTX 4070 and plans | `native`, bit-identical | `exact` |
 | TensorRT, RTX 4070 | ONNX Runtime CPU, same host | `unsupported` (no native path) | `exact` |
 | ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (no native path) | `exact` |
+| TensorRT, RTX 4070 | `cuda`, RTX 4070 | `unsupported` (refused) | `exact` |
+| `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `exact` |
+| `cuda` | ONNX Runtime CPU, or `cuda` on another GPU | `unsupported` (refused) | `untested` |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 Laptop | `unsupported` (desync detected) | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `unsupported` | `unsupported` (profile not implemented; fails before decode) |
 
@@ -132,6 +140,7 @@ the [FP16 pack](spec/fp16-pack.md), against 90.9 and 113.5 fps native on TensorR
 DCVC-UF's default.
 Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 [its speed and CPU streams](../evidence/fx-dcvcuf-ahead-rtx4070-20261224.md),
+[the `cuda` provider](../evidence/cuda-provider-rtx4070-20261224.md),
 [C13 cross-decode](../evidence/phase-c11-dcvcuf-tensorrt-20261102.md#cross-decode-of-identical-bytes-c13-c11-g4--2026-11-08).
 
 ## Format and codec position

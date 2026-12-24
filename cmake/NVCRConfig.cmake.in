@@ -8,8 +8,11 @@ if(@spdlog_FOUND@)
     find_dependency(spdlog 1.11)
 endif()
 
-if(@NVCR_ENABLE_TENSORRT@)
+if(@NVCR_ENABLE_CUDA@)
     find_dependency(CUDAToolkit)
+endif()
+
+if(@NVCR_ENABLE_TENSORRT@)
     list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
     find_dependency(TensorRT)
 endif()

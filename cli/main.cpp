@@ -97,11 +97,11 @@ void usage(std::ostream& out) {
         << "      --height N            Raw input height (encode only)\n"
         << "      --backend NAME        Installed backend selector (default: NVCR_BACKEND or default)\n"
         << "      --codec ID            Codec adapter id: dcvc-rt or mlvc (default: dcvc-rt)\n"
-        << "      --provider ID         Execution provider id (default: tensorrt;\n"
-        << "                            mlvc: onnxruntime-cpu)\n"
+        << "      --provider ID         Execution provider id (default: tensorrt or cuda, by the\n"
+        << "                            engine directory's manifest; mlvc: onnxruntime-cpu)\n"
         << "      --engine-profile NAME Installed engine profile, for example 720p\n"
         << "                            (default: inferred from encoded dimensions)\n"
-        << "      --engine-dir DIR      Custom engine or ONNX model directory with entropy assets;\n"
+        << "      --engine-dir DIR      Custom engine, program or ONNX model directory with entropy assets;\n"
         << "                            for mlvc, the MLVC ONNX bundle directory\n"
         << "                            (overrides backend/profile selection)\n"
         << "      --frames N            Encode input/decode output frame limit; 0 means all\n"
@@ -111,9 +111,10 @@ void usage(std::ostream& out) {
         << "  -r, --fps FPS             Input frame rate (default: 60)\n"
         << "      --frame-period-us N   Exact timestamp interval (alternative to --fps)\n"
         << "      --device-id N         CUDA device (default: 0)\n"
-        << "      --numerics PROFILE    Encode with exact numerics (nvcr.intconv.v1) so the\n"
-        << "                            stream decodes on every provider and target that\n"
-        << "                            implements the profile; decode reads it from the stream\n"
+        << "      --numerics PROFILE    Encode with exact numerics (nvcr.fx.v1; dcvc-rt also\n"
+        << "                            nvcr.intconv.v1) so the stream decodes on every provider\n"
+        << "                            and target that implements the profile; the cuda provider\n"
+        << "                            always uses nvcr.fx.v1; decode reads it from the stream\n"
         << "      --profile             Print TensorRT/CUDA per-frame profiling counters\n"
         << "      --quality-metrics FILE  Report decoded Y/U/V and weighted PSNR against FILE\n"
         << "  -v, --verbose             Print per-frame CLI progress and info logs\n"
@@ -613,7 +614,7 @@ bool measurement_sync(const Options& options) {
     }
     return true;
 #else
-    std::cerr << "nvcr: completed CUDA measurement requires a TensorRT build\n";
+    std::cerr << "nvcr: completed CUDA measurement requires a CUDA build\n";
     return false;
 #endif
 }

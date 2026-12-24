@@ -104,7 +104,7 @@ static int nvcr_open_context(AVCodecContext *avctx, const char *codec,
     if (status != NVCR_OK)
         return nvcr_error(avctx, status, error);
     av_log(avctx, AV_LOG_VERBOSE, "NVCR %s, %s, %dx%d, numerics %s\n", nvcr_version(),
-           codec, width, height, numerics && numerics[0] ? numerics : "native");
+           codec, width, height, numerics && numerics[0] ? numerics : "default");
     return 0;
 }
 

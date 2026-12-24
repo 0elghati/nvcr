@@ -140,6 +140,12 @@ FX_FP16_PLANS = {
 # FP16 programs that replace the plans (scripts/backends/<codec>/export_fp16_pack.py).
 FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": {"dcvcuf.fp16"}}
 
+# The cuda provider's bundle: only programs and tables, for any picture size and every GPU from
+# Ampere on (docs/spec/cuda-bundle.md). Its programs name their own data in normative/.
+CUDA_MANIFEST = "cuda_manifest.json"
+CUDA_SCHEMA = "nvcr.cuda-bundle.v1"
+CUDA_TABLES = {"dcvcrt": RUNTIME_ASSETS, "dcvcuf": ("tables.bin",)}
+
 # These filenames are part of the pinned DCVC-RT artifact contract. Keeping
 # them here prevents a partially exported model from being stamped into an
 # engine bundle.
@@ -535,7 +541,55 @@ def validate_engine_bundle(root: Path) -> dict[str, Any]:
     return manifest
 
 
+def cuda_bundle_files(backend: str) -> set[str]:
+    """Files the manifest of a cuda bundle lists."""
+    return {
+        *CUDA_TABLES[backend],
+        *FP16_PACKS[backend],
+        "normative/fx_entropy.json",
+        *(f"normative/{stage}.fxprog.json" for stage in FX_STAGES[backend]),
+    }
+
+
+def validate_cuda_bundle(root: Path) -> dict[str, Any]:
+    manifest = load_json(root / CUDA_MANIFEST)
+    if manifest.get("schema") != CUDA_SCHEMA:
+        raise ValidationError(f"{CUDA_MANIFEST} must use {CUDA_SCHEMA}")
+    backend = MODEL_BACKENDS.get(str(manifest.get("model_profile_id")))
+    if backend not in CUDA_TABLES:
+        raise ValidationError(f"{CUDA_MANIFEST} names no model with nvcr.fx.v1 programs")
+    if manifest.get("numerics_profile") != "nvcr.fx.v1":
+        raise ValidationError(f"{CUDA_MANIFEST} must select nvcr.fx.v1")
+    if manifest.get("shape_profile") != "any":
+        raise ValidationError(f"{CUDA_MANIFEST} must allow pictures of any size")
+    files = manifest.get("files")
+    expected = cuda_bundle_files(backend)
+    if not isinstance(files, dict) or set(files) != expected:
+        listed = set(files) if isinstance(files, dict) else set()
+        raise ValidationError(
+            f"{CUDA_MANIFEST} file set mismatch; missing={sorted(expected - listed)}, "
+            f"extra={sorted(listed - expected)}"
+        )
+    for name, digest in files.items():
+        path = root / name
+        if not path.is_file() or sha256(path) != digest:
+            raise ValidationError(f"SHA-256 mismatch: {name}")
+    validate_fx_programs(root, backend)
+    if backend == "dcvcrt":
+        validate_model_manifests(root, require_graphs=False)
+    return manifest
+
+
 def inspect_bundle(root: Path) -> dict[str, Any]:
+    if (root / CUDA_MANIFEST).is_file() and not (root / "engine_manifest.json").is_file():
+        manifest = load_json(root / CUDA_MANIFEST)
+        return {
+            "kind": "cuda",
+            "path": str(root),
+            **{key: manifest.get(key)
+               for key in ("schema", "model_profile_id", "numerics_profile", "shape_profile")},
+            "file_count": len(manifest.get("files", {})),
+        }
     if (root / "engine_manifest.json").is_file():
         manifest = load_json(root / "engine_manifest.json")
         return {
@@ -1264,6 +1318,14 @@ def main() -> int:
                 result = {
                     "valid": True,
                     "kind": "engine",
+                    "schema": manifest["schema"],
+                    "model_profile_id": manifest["model_profile_id"],
+                }
+            elif (root / CUDA_MANIFEST).is_file():
+                manifest = validate_cuda_bundle(root)
+                result = {
+                    "valid": True,
+                    "kind": "cuda",
                     "schema": manifest["schema"],
                     "model_profile_id": manifest["model_profile_id"],
                 }

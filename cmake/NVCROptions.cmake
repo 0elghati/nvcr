@@ -6,9 +6,11 @@ option(NVCR_BUILD_REFERENCE_TOOLS "Build the developer-only Python reference lau
 option(NVCR_FETCH_DEPENDENCIES "Download missing lightweight dependencies" OFF)
 option(NVCR_ENABLE_TENSORRT "Build the TensorRT/CUDA backend" OFF)
 option(NVCR_ENABLE_ONNXRUNTIME "Build the ONNX Runtime execution providers" OFF)
-# NVCR_ENABLE_CUDA is currently implied by NVCR_ENABLE_TENSORRT. It remains an
-# explicit option so CUDA support can be separated from TensorRT later.
-option(NVCR_ENABLE_CUDA "Enable CUDA support (implied when NVCR_ENABLE_TENSORRT is ON)" OFF)
+# On its own it needs only the CUDA toolkit to build and only an NVIDIA driver to run.
+option(NVCR_ENABLE_CUDA "Build the cuda provider: nvcr.fx.v1 on NVCR's own kernels (implied by NVCR_ENABLE_TENSORRT)" OFF)
+if(NVCR_ENABLE_TENSORRT)
+    set(NVCR_ENABLE_CUDA ON)
+endif()
 # The current umbrella target includes the DCVC-RT adapter when this is enabled.
 option(NVCR_ENABLE_DCVC_RT "Enable the DCVC-RT codec adapter" ON)
 option(NVCR_ENABLE_DCVC_UF "Build the native DCVC-UF fused CUDA provider and codec adapter" OFF)

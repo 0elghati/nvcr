@@ -2,7 +2,6 @@
 
 #include "../../common/json.hpp"
 #include "../../common/sha256.hpp"
-#include "../../deterministic/parallel.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <NvInferVersion.h>
@@ -424,19 +423,7 @@ Result<std::map<std::string, std::string>> validate_bundle_hashes(
         }
     }
     if (checksums.empty()) return backend_error("engine.sha256 lists no files");
-    // Bundles have hundreds of megabytes.
-    const std::vector<std::pair<std::string, std::string>> files(checksums.begin(), checksums.end());
-    std::vector<Result<void>> checked(files.size());
-    deterministic::parallel_for(static_cast<std::int32_t>(files.size()), [&](std::int32_t item) {
-        const auto index = static_cast<std::size_t>(item);
-        const auto& [name, digest] = files[index];
-        const auto actual = detail::sha256_file(root / name, subsystem);
-        if (!actual) checked[index] = actual.error();
-        else if (actual.value() != digest) checked[index] = backend_error("engine bundle SHA-256 mismatch: " + name);
-    });
-    for (const auto& file : checked) {
-        if (!file) return file.error();
-    }
+    if (auto verified = cuda::verify_files(root, checksums, subsystem); !verified) return verified.error();
     return checksums;
 }
 
