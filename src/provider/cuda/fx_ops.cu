@@ -77,8 +77,8 @@ __device__ __forceinline__ void multiply_add(int (&c)[4], const unsigned (&a)[4]
 
 // The digits of round(y / 2^shift) as the unsigned number the planes hold: 257 ... 65535.
 __device__ __forceinline__ unsigned digit_pair(int y, int shift) {
-    const int offset = ((1 << shift) >> 1) + (digit_offset << shift);
-    return static_cast<unsigned>(min(max((y + offset) >> shift, digit_offset - digit_max), digit_offset + digit_max));
+    const int rounded = (y + ((1 << shift) >> 1)) >> shift;  // without the offset: shifted left, it can leave 32 bits
+    return static_cast<unsigned>(min(max(rounded, -digit_max), digit_max) + digit_offset);
 }
 // Four of them as four low and four high bytes.
 __device__ __forceinline__ void split(const unsigned (&u)[4], unsigned& low, unsigned& high) {
