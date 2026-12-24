@@ -9,5 +9,5 @@
     "maximum": [1920, 1080]
   },
   "workspace_mib": 1024,
-  "builder_optimization_level": 2
+  "builder_optimization_level": 5
 }
