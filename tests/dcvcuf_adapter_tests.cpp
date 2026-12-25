@@ -1,14 +1,19 @@
 // DCVC-UF's packets without a GPU: where keyframes and memory resets fall,
-// which pictures a packet holds, and what flushing does. A stand-in engine
-// replaces the networks. Also which pictures native TensorRT plans refuse.
+// which pictures a packet holds and their times, and what flushing does. A
+// stand-in engine replaces the networks. Also which pictures native TensorRT
+// plans refuse.
 
 #include "backend/tensorrt/picture_size.hpp"
 #include "execution_session.hpp"
 
+#include "nvcr/bitstream/access_unit.hpp"
 #include "nvcr/dcvcuf/adapter.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -78,34 +83,101 @@ struct Run {
     std::vector<int> groups;           // first picture of every predicted packet
     std::vector<bool> resets;
     std::vector<std::int64_t> times;   // decoded, in output order
+    std::vector<Packet> packets;
 };
 
-// Encodes pictures 0, 1, 2, ... at 10 us each and decodes the packets.
-Run run(std::uint32_t gop, int pictures) {
+codec::Sessions open(std::uint32_t gop, std::shared_ptr<StandInSession> engine) {
     RuntimeConfiguration configuration;
     configuration.codec.gop_size = gop;
-    auto engine = std::make_shared<StandInSession>();
     auto adapter = dcvcuf::make_adapter();
-    auto sessions = adapter.value()->create_sessions(configuration, engine);
+    return std::move(adapter.value()->create_sessions(configuration, std::move(engine)).value());
+}
+
+std::int64_t every_10_us(int index) { return index * 10; }
+
+// Encodes pictures 0, 1, 2, ... and decodes the packets.
+Run run(std::uint32_t gop, int pictures, const std::function<std::int64_t(int)>& time = every_10_us) {
+    auto engine = std::make_shared<StandInSession>();
+    auto sessions = open(gop, engine);
     Run result;
-    if (!sessions) {
-        check(false, sessions.error().describe());
-        return result;
-    }
-    auto& [encoder, decoder, statistics] = sessions.value();
+    auto& [encoder, decoder, statistics] = sessions;
     static_cast<void>(statistics);
     for (int index = 0; index <= pictures; ++index) {
-        check(static_cast<bool>(index < pictures ? encoder->send_frame(picture(index * 10)) : encoder->flush()),
+        check(static_cast<bool>(index < pictures ? encoder->send_frame(picture(time(index))) : encoder->flush()),
               "input is accepted");
         while (auto packet = encoder->receive_access_unit()) {
             auto& first = packet.value().frame_type() == FrameType::intra ? result.keyframes : result.groups;
             first.push_back(static_cast<int>(packet.value().timestamp().count() / 10));
             check(static_cast<bool>(decoder->send_access_unit(packet.value())), "a packet decodes");
             while (auto frame = decoder->receive_frame()) result.times.push_back(frame.value().timestamp().count());
+            result.packets.push_back(std::move(packet.value()));
         }
     }
     result.resets = engine->resets;
     return result;
+}
+
+std::vector<std::int64_t> times_of(int pictures, const std::function<std::int64_t(int)>& time) {
+    std::vector<std::int64_t> times;
+    for (int index = 0; index < pictures; ++index) times.push_back(time(index));
+    return times;
+}
+
+// Predicted units state only what their intra unit does not.
+void compact_units() {
+    const auto even = run(32, 14);
+    check(!AccessUnitIO::is_compact(even.packets[0].data()), "an intra unit is a full one");
+    // Marker, QP, one byte for frames, coders and flags, the distance of the frames, and the engine's one byte.
+    check(even.packets[1].size() == 5U && even.packets[2].size() == 5U, "a group adds four bytes to its stream");
+    check(even.times == times_of(14, every_10_us), "evenly spaced pictures keep their times");
+
+    // 30 pictures per second in microseconds, a pause, time running backwards, and the largest steps there are.
+    const std::vector<std::function<std::int64_t(int)>> clocks{
+        [](int index) { return (index * std::int64_t{1'000'000} + 15) / 30; },
+        [](int index) { return index * std::int64_t{40'000} + (index > 4 ? 5'000'000 : 0); },
+        [](int index) { return -index * std::int64_t{33'367}; },
+        [](int index) {
+            return index % 2 == 0 ? std::numeric_limits<std::int64_t>::min() : std::numeric_limits<std::int64_t>::max();
+        }};
+    for (const auto& clock : clocks) {
+        check(run(32, 20, clock).times == times_of(20, clock), "pictures keep the times they came with");
+    }
+
+    // Every group a decoder can meet: cut short anywhere before its stream, or without its intra unit.
+    const auto uneven = run(32, 9, clocks[0]);
+    auto sessions = open(32, std::make_shared<StandInSession>());
+    check(!sessions.decoder->send_access_unit(uneven.packets[1]), "a group needs its intra unit");
+    check(static_cast<bool>(sessions.decoder->send_access_unit(uneven.packets[0])), "which decodes on its own");
+    const auto whole = uneven.packets[1].data();
+    for (std::size_t size = 0; size < whole.size(); ++size) {
+        check(!sessions.decoder->send_access_unit(
+                  Packet({whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(size)}, Timestamp(0), FrameType::predicted)),
+              "a group cut short is refused");
+    }
+    check(static_cast<bool>(sessions.decoder->send_access_unit(uneven.packets[1])), "and leaves the decoder as it was");
+    std::vector<std::byte> endless{AccessUnitIO::compact_marker, std::byte{32}, std::byte{7}};
+    endless.resize(20, std::byte{0xFF});
+    check(!sessions.decoder->send_access_unit(Packet(endless, Timestamp(0), FrameType::predicted)),
+          "a distance of more than 64 bits is refused");
+
+    // A group as NVCR up to 1.10 wrote it.
+    std::vector<std::byte> payload{std::byte{'U'}, std::byte{'F'}, std::byte{'P'}, std::byte{'1'},
+                                   std::byte{2}, std::byte{1}, std::byte{1}, std::byte{0}};
+    for (const auto time : {std::byte{70}, std::byte{80}}) {
+        payload.push_back(time);
+        payload.resize(payload.size() + 7U);
+    }
+    payload.push_back(std::byte{2});
+    const auto first = AccessUnitIO::deserialize(even.packets[0].data()).value();
+    auto full = AccessUnitIO::serialize(AccessUnit{
+        first.model_id, first.width, first.height, first.qp, FrameType::predicted, false, payload});
+    while (sessions.decoder->receive_frame()) {}
+    check(static_cast<bool>(sessions.decoder->send_access_unit(
+              Packet(std::move(full.value()), Timestamp(0), FrameType::predicted))), "a full unit still decodes");
+    for (const std::int64_t time : {70, 80}) {
+        auto frame = sessions.decoder->receive_frame();
+        check(frame && frame.value().timestamp().count() == time, "with the times it states");
+    }
 }
 
 // The engine a refused picture is sent to, "exact" if there is none, or "" if the engine codes it.
@@ -135,17 +207,24 @@ void native_picture_sizes() {
 
 int main() {
     native_picture_sizes();
+    compact_units();
 
     const auto repeated = run(32, 100);
     check(repeated.keyframes == std::vector<int>{0, 33, 66, 99}, "GOP 32 repeats: a keyframe, then 32 pictures");
     check(repeated.groups == std::vector<int>{1, 9, 17, 25, 34, 42, 50, 58, 67, 75, 83, 91},
           "groups of eight fill every GOP");
-    check(repeated.resets == std::vector<bool>{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, "every GOP resets the memory alike");
+    check(repeated.resets == std::vector<bool>(12), "a short GOP needs no reset of the memory");
 
-    const auto single = run(65528, 100);
+    const auto single = run(65528, 300);
     check(single.keyframes == std::vector<int>{0}, "a long GOP has one keyframe");
-    check(single.resets == std::vector<bool>{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0},
-          "and resets the memory every 32 pictures, as upstream");
+    std::vector<int> resets;  // the last picture of each group that resets
+    for (std::size_t group = 0; group < single.resets.size(); ++group) {
+        if (single.resets[group]) resets.push_back(single.groups[group] + 7);
+    }
+    check(resets == std::vector<int>{128, 256}, "and resets the memory every 128 pictures");
+    const auto longer = run(256, 600);
+    check(longer.keyframes == std::vector<int>{0, 257, 514} &&
+              std::count(longer.resets.begin(), longer.resets.end(), true) == 4, "every GOP resets the memory alike");
 
     const auto partial = run(32, 12);
     check(partial.groups == std::vector<int>{1, 9}, "flushing emits the unfinished group");

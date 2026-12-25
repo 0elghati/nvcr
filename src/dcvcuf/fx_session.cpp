@@ -138,14 +138,16 @@ public:
                 {"i_display", {reads("frame", int32, 3), writes("luma", uint8, 1), writes("chroma", uint8, 2)}},
                 {"p_encode", {reads("luma", uint8, group), reads("chroma", uint8, 2 * group), reads("context", int32, ch_feature),
                               factors("q_encoder", ch_feature), writes("y", float16, ch_y), z_fixed, z_symbols}}};
+            const std::map<std::string, std::string, std::less<>> skipping{
+                {std::string(api::lowest_index_option), std::to_string(fx_lowest_coded_index)}};
             for (int k = 0; k < 4; ++k) {
                 whole.push_back({"i_symbols_" + std::to_string(k),
                                  {reads("y", float16, ch_y), reads("steps", int32, 1), reads("means", int32, ch_y / 4),
                                   reads("indexes", int32, ch_y / 4), writes("symbols", int32, ch_y / 4),
-                                  writes("rows", int16, ch_y / 4)}});
+                                  writes("rows", int16, ch_y / 4)}, skipping});
                 whole.push_back({"p_symbols_" + std::to_string(k),
                                  {reads("y", float16, ch_y), reads("q_dec", int32, ch_y), reads("means", int32, ch_y),
-                                  reads("indexes", int32, ch_y), writes("symbols", int32, ch_y)}});
+                                  reads("indexes", int32, ch_y), writes("symbols", int32, ch_y)}, skipping});
                 if (k > 0) whole.back().tensors.push_back(reads("before", int32, ch_y));
                 if (k == 3) whole.back().tensors.push_back(writes("rows", int16, ch_y));
             }
@@ -188,6 +190,8 @@ public:
         decoder_ = {};
         return {};
     }
+
+    void set_decoder_skips_latents(bool skips) override { decoder_lowest_ = skips ? fx_lowest_coded_index : 0; }
 
     Result<Encoded> encode_intra(const Frame& frame, std::uint32_t qp) override {
         return guarded<Encoded>([&] { return encode_i(frame, qp); });
@@ -357,7 +361,7 @@ private:
     Encoded entropy_encode(bool image, const std::vector<Buffer>& rows, std::span<const std::int8_t> z, const Geometry& g,
                            std::uint32_t qp) {
         std::vector<std::vector<std::int16_t>> steps;
-        for (const auto& step : rows) steps.push_back(coded<std::int16_t>(step.as<std::int16_t>()));
+        for (const auto& step : rows) steps.push_back(coded<std::int16_t>(step.as<std::int16_t>(), fx_lowest_coded_index));
         std::size_t total = 0;
         for (const auto& step : steps) total += step.size();
         const int parallel = std::clamp(static_cast<int>(total) / min_symbols_per_stream, 1, max_entropy_parallel);
@@ -365,7 +369,7 @@ private:
         codec.reset_encoder();
         for (auto step = steps.rbegin(); step != steps.rend(); ++step) check(codec.encode_y(*step, 1));
         check(codec.encode_z(nhwc(z, g.z(), true), 0, static_cast<std::size_t>(qp) * ch_z, ch_z));
-        return Encoded{check(codec.finish_encode()), static_cast<std::uint8_t>(parallel)};
+        return Encoded{check(codec.finish_encode()), static_cast<std::uint8_t>(parallel), true};
     }
 
     std::vector<std::int8_t> decode_z(UfRansCodec& codec, std::span<const std::byte> bitstream, const Geometry& g,
@@ -377,28 +381,31 @@ private:
         return nhwc(z, s, false);
     }
 
-    // What the coder codes, in tensor order: the elements whose index, the low byte, is not skipped_index.
+    // Whether an element with this index is coded: skipped_index is above all others.
+    static bool is_coded(int index, int lowest) { return index >= lowest && index != skipped_index; }
+
+    // What the coder codes, in tensor order: the elements whose index, the low byte, is coded.
     template <class T>
-    static std::vector<T> coded(std::span<const T> elements) {
+    static std::vector<T> coded(std::span<const T> elements, int lowest) {
         std::vector<T> out(elements.size());
         std::size_t count = 0;
         for (const auto element : elements) {  // no branch: which elements are skipped is hard to predict
             out[count] = element;
-            count += (element & 0xff) != skipped_index ? 1U : 0U;
+            count += is_coded(element & 0xff, lowest) ? 1U : 0U;
         }
         out.resize(count);
         return out;
     }
 
     // Decodes a step's symbols: those whose index is not skipped, 0 for the others.
-    static void decode(UfRansCodec& codec, const Buffer& indexes, const Buffer& symbols) {
+    void decode(UfRansCodec& codec, const Buffer& indexes, const Buffer& symbols) const {
         const std::span<const std::uint8_t> index = indexes.as<std::uint8_t>();
-        auto decoded = check(codec.decode_y(coded(index), 1));
+        auto decoded = check(codec.decode_y(coded(index, decoder_lowest_), 1));
         decoded.push_back(0);  // read, but not used, for elements skipped after the last coded one
         const auto out = symbols.as<std::int8_t>();
         std::size_t next = 0;
         for (std::size_t i = 0; i < index.size(); ++i) {
-            const int kept = index[i] != skipped_index ? 1 : 0;
+            const int kept = is_coded(index[i], decoder_lowest_) ? 1 : 0;
             out[i] = static_cast<std::int8_t>(decoded[next] * kept);
             next += static_cast<std::size_t>(kept);
         }
@@ -406,7 +413,7 @@ private:
 
     // The encoder's symbol round(y_scaled - mean) of one element, clamped like upstream; skipped elements are 0.
     static std::int8_t quantize(double y_scaled, std::int32_t mean, std::uint8_t index) {
-        if (index == skipped_index) return 0;
+        if (!is_coded(index, fx_lowest_coded_index)) return 0;
         return static_cast<std::int8_t>(std::clamp(std::nearbyint(y_scaled - static_cast<double>(mean) / one), -128.0, 127.0));
     }
 
@@ -824,6 +831,7 @@ private:
     Reference decoder_;
     Cadence encoder_cadence_;
     Cadence decoder_cadence_;
+    int decoder_lowest_{0};  // the entropy index from which on the decoded sequence codes its elements
     bool whole_units_{};  // whether the provider also chooses the encoder's symbols and converts I-frames
 };
 

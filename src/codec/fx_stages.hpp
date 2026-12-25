@@ -99,6 +99,7 @@ struct StageTensors final {
 struct Fp16Stage final {
     std::string component;
     std::vector<api::TensorContract> tensors;
+    std::map<std::string, std::string, std::less<>> options{};
 };
 [[nodiscard]] api::TensorContract reads(std::string name, api::TensorDataType type, std::int64_t channels);
 [[nodiscard]] api::TensorContract writes(std::string name, api::TensorDataType type, std::int64_t channels);

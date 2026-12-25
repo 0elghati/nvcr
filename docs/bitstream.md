@@ -50,9 +50,13 @@ The TensorRT backend currently encapsulates entropy data in isolated internal
 QP and flags (`u32` each) before the rANS stream. Bit 0 of the flags selects two
 entropy coders and, in `NVP1`, bit 1 a frame reference. The next bit (`NVI1`
 bit 1, `NVP1` bit 2) says the frame leaves out every latent whose predicted
-scale is at most 0.12; the decoder sets those to zero residuals. Native encoders
-set it, exact-numerics encoders do not, and readers up to 1.7.0 reject it as
-malformed. They are NVCR implementation formats, not
+scale is at most 0.12; the decoder sets those to zero residuals. Under
+`nvcr.fx.v1` it leaves out those with entropy index 0 or 1 instead, a scale below
+0.119, so that every decoder agrees exactly. Native and `nvcr.fx.v1` encoders set
+it, `nvcr.intconv.v1` ones do not. Readers up to 1.7.0 reject it as malformed, and
+readers up to 1.10 fail on exact streams that have it. DCVC-UF says the same with bit 1
+of the flags byte of its intra payload, `UFI1`, for the whole sequence and only under
+`nvcr.fx.v1`: entropy indexes 0 to 7, a scale below 0.15. They are NVCR implementation formats, not
 upstream DCVC-RT frame records. A pinned framing-only bidirectional probe decoded
 structurally but failed reconstruction quality from the first I frame, so v1
 makes no upstream byte or payload-interchangeability promise. `NVAU` versioning
@@ -61,7 +65,7 @@ DCVC-RT streams.
 
 ## Compact predicted access unit
 
-DCVC-RT writes the predicted units of a sequence in a compact form. A
+DCVC-RT and DCVC-UF write the predicted units of a sequence in a compact form. A
 random-access unit keeps the full `NVAU` layout; a predicted unit after it
 states only what that unit does not:
 
@@ -76,11 +80,27 @@ length comes from the container. A compact unit without a random-access unit
 before it is malformed. In a compact DCVC-RT unit the 20-byte `NVP1` header
 becomes one byte holding its flags. The three bytes replace 58.
 
-An encoder writes the full form when a predicted frame's dimensions differ from
+The payload of a compact DCVC-UF unit, a group of up to eight frames, has a head byte,
+the times of its frames, and the entropy stream:
+
+| Bits of the head | Meaning |
+|---|---|
+| 0-2 | number of frames, less one |
+| 3-5 | number of entropy coders, less one |
+| 6 | the group resets the feature memory |
+| 7 | the frames are not evenly spaced |
+
+The first frame has the time of the packet. If there are more, a varint gives the time
+from each to the next. If they are not evenly spaced, there is one varint for each
+further frame, with the change of that time; it starts at zero. Varints and signs are
+those of [`NVCS`](#development-sequence-file-nvcs-version-2). At a constant frame rate a
+group has 5 to 7 bytes besides its entropy stream, where a full unit has 123.
+
+A DCVC-RT encoder writes the full form when a predicted frame's dimensions differ from
 its sequence's. `AccessUnitIO::serialize_compact` and `deserialize_compact` are
 separate from the full-unit functions because the reader must supply the
-sequence. Readers up to 1.7.0 reject compact units. DCVC-UF and MLVC still write
-full units.
+sequence. Readers up to 1.7.0 reject compact units, and DCVC-UF readers up to 1.10
+too. MLVC still writes full units.
 
 ## Sectioned codec access unit: `NVAU` version 2
 

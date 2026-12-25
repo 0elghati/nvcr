@@ -104,6 +104,14 @@ def varint(r: Reader) -> int:
     return value
 
 
+def compact_uf_payload(payload: bytes) -> dict:
+    """The fields of a compact DCVC-UF unit's payload, and where its entropy stream starts."""
+    r = Reader(payload); head = r.integer('<B'); frames = (head & 7) + 1
+    for _ in range(frames - 1 if head & 0x80 else min(frames - 1, 1)): varint(r)
+    if r.pos == len(payload): raise ValueError('compact DCVC-UF unit without an entropy stream')
+    return {'frames': frames, 'entropy_coders': (head >> 3 & 7) + 1, 'reset': head >> 6 & 1, 'stream': r.pos}
+
+
 def sequence_packets(data: bytes):
     """Yields every record of a .nvcr file (NVCS v1 or v2) with its framing byte counts."""
     r = Reader(data); header = r.take(8)

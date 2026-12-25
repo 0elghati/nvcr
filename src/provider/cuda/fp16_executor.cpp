@@ -411,7 +411,7 @@ struct Fp16Executor::Impl final {
             const auto input = [&](std::size_t index) {
                 return index < step.inputs.size() ? integers(step.inputs[index]) : fx::Values{};
             };
-            ops::Choice by{input(1), input(2), input(3), input(4), step.shift, step.groups, step.skipped};
+            ops::Choice by{input(1), input(2), input(3), input(4), step.shift, step.groups, step.skipped, step.lowest};
             if (program.channels[step.inputs[1]] == 1) by.steps.channel_step = 0;  // all channels have the same steps,
             if (plan.extents[step.inputs[1]] == Extent{1, 1}) by.steps.position_step = 0;  // all positions
             return by;

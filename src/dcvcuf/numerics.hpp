@@ -30,6 +30,9 @@ inline constexpr std::string_view normative_program_subdirectory = "normative";
 inline constexpr std::string_view fx_entropy_file = "fx_entropy.json";
 // The entropy index of a skipped element (scale at or below the threshold).
 inline constexpr std::int32_t skipped_index = 255;
+// An nvcr.fx.v1 sequence whose intra unit says so leaves out the elements with a lower entropy index too, whose scale is
+// below 0.15, the threshold upstream recommends. Part of the payload syntax.
+inline constexpr std::int32_t fx_lowest_coded_index = 8;
 
 // An I-frame spatial step takes the previous step's symbols and their means
 // (the active element of each channel group) and returns the next step's

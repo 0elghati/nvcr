@@ -32,11 +32,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from measurement_metrics import sequence_packets  # noqa: E402
+from measurement_metrics import compact_uf_payload, sequence_packets  # noqa: E402
 
 PINNED_REFERENCE_COMMIT = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 INTRA_MAGIC = b"UFI1"
 PREDICTED_MAGIC = b"UFP1"
+COMPACT_MARKER = b"\xc3"
 
 
 def sha256(path):
@@ -62,8 +63,10 @@ class Reader:
         return struct.unpack(fmt, self.take(struct.calcsize(fmt)))
 
 
-def access_unit(data):
-    """NVAU v1/v2 -> (codec id, frame kind, width, height, qp, codec payload)."""
+def access_unit(data, sequence):
+    """NVAU v1/v2, or a compact unit of the sequence -> (codec id, frame kind, width, height, qp, codec payload)."""
+    if data[:1] == COMPACT_MARKER:
+        return sequence["id"], 1, sequence["width"], sequence["height"], data[1], data[2:]
     r = Reader(data)
     if r.take(4) != b"NVAU":
         raise ValueError("missing NVAU")
@@ -87,11 +90,19 @@ def access_unit(data):
 
 def read_units(path):
     """Returns the upstream entropy units of a CLI .nvcr file."""
-    units = []
+    units, sequence = [], None
     for packet in sequence_packets(Path(path).read_bytes()):
-        identifier, kind, width, height, qp, payload = access_unit(packet["access_unit"])
+        data = packet["access_unit"]
+        identifier, kind, width, height, qp, payload = access_unit(data, sequence)
         if identifier != "dcvcuf-cvpr2026-hts":
             raise ValueError(f"not a DCVC-UF HT-S stream: {identifier}")
+        if data[:1] == COMPACT_MARKER:
+            fields = compact_uf_payload(payload)
+            units.append({"intra": False, "width": width, "height": height, "qp": qp, "frames": fields["frames"],
+                          "ec_part": fields["entropy_coders"], "reset": fields["reset"],
+                          "bit_stream": payload[fields["stream"]:]})
+            continue
+        sequence = {"id": identifier, "width": width, "height": height}
         p = Reader(payload)
         magic = p.take(4)
         frames, ec_part, flags, _reserved = p.unpack("<BBBB")

@@ -13,6 +13,7 @@ namespace nvcr::dcvcuf {
 struct Encoded final {
     std::vector<std::byte> bitstream;
     std::uint8_t entropy_parallel{1};
+    bool skips_latents{false};  // leaves out the elements with the lowest entropy indexes; the same for a whole sequence
 };
 
 // What the DCVC-UF adapter needs from an execution path: one intra frame or one
@@ -32,6 +33,8 @@ public:
         std::span<const Timestamp> timestamps, bool reset_feature_memory) = 0;
     [[nodiscard]] virtual Result<void> reset_encoder_state() = 0;
     [[nodiscard]] virtual Result<void> reset_decoder_state() = 0;
+    // Before the intra frame of a sequence: whether its units leave out elements like that. Native sessions never do.
+    virtual void set_decoder_skips_latents(bool skips) { static_cast<void>(skips); }
 };
 
 }  // namespace nvcr::dcvcuf

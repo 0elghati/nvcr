@@ -11,7 +11,8 @@ namespace nvcr::dcvcrt {
 
 // Upstream's recommended --force_zero_thres. A frame whose payload says
 // skips_latents codes only the latents with a larger predicted scale; the
-// others are zero residuals. The value is part of the payload syntax.
+// others are zero residuals. The value is part of the payload syntax. Under
+// nvcr.fx.v1 the limit is an entropy index instead (numerics.hpp).
 inline constexpr float latent_skip_threshold = 0.12F;
 
 struct IntraPayload final {

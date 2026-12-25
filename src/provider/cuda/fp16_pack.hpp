@@ -56,7 +56,8 @@ struct Fp16Step final {
     bool centered{false};           // picture, bytes: the pictures lie in [-1/2, 1/2] instead of [0, 1]
     int shift{0};                   // real, round, bytes, choose, update: the integers count 2^-shift
     std::array<int, 4> groups{};    // choose, update: the channel group for each parity of row and column
-    int skipped{0};                 // choose, update: the index of values that are not coded
+    int skipped{0};                 // choose, update: the index of values that are not coded,
+    int lowest{0};                  // like all below this one
     int kernel{1};                  // unfold
     int stride{1};
     int padding{0};

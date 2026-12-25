@@ -307,7 +307,7 @@ void edges(int height, int width, bool interleaved) {
     step(Fp16Step::Op::rows, {symbols, indexes}, rows, 1, 0, 0);
     step(Fp16Step::Op::bytes, {frame}, shown, 1, 0, 0);
     step(Fp16Step::Op::bytes, {frame}, colors, 2, 1, 0);
-    constexpr int skipped = 5;
+    constexpr int skipped = 5, lowest = 3;
     const std::array<std::array<int, 4>, 2> quarters{{{0, 1, 2, 3}, {3, 2, 1, 0}}};
     step(Fp16Step::Op::picture, {lumas, chromas}, frames, 1, 0, 0);
     program.steps.back().centered = true;
@@ -319,6 +319,7 @@ void edges(int height, int width, bool interleaved) {
     }
     step(Fp16Step::Op::choose, {y, even, means, indexes}, evenly, 1, 0, shift);
     program.steps.back().skipped = skipped;
+    program.steps.back().lowest = lowest;
     step(Fp16Step::Op::choose, {y, single, means}, singly, 1, 0, shift);
     step(Fp16Step::Op::update, {y, steps, means_64, indexes_64}, before, 1, 0, shift);
     program.steps.back().groups = quarters[0];
@@ -326,6 +327,7 @@ void edges(int height, int width, bool interleaved) {
     step(Fp16Step::Op::update, {y, steps, means_64, indexes_64, before}, after, 1, 0, shift);
     program.steps.back().groups = quarters[1];
     program.steps.back().skipped = skipped;
+    program.steps.back().lowest = lowest;
     pack.programs.push_back(program);
     pack.data.resize(64);
     cudaStream_t stream{};
@@ -366,7 +368,7 @@ void edges(int height, int width, bool interleaved) {
     for (int c = 0; c < 32; ++c) {
         for (int n = 0; n < plane; ++n) {
             const int from = groups[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 32 + c;
-            e_evenly.push_back(at(v_indexes, c, n) == skipped ? 0 : e_symbol(from, n, at(v_even, 0, n), at(v_means, c, n)));
+            e_evenly.push_back(at(v_indexes, c, n) == skipped || at(v_indexes, c, n) < lowest ? 0 : e_symbol(from, n, at(v_even, 0, n), at(v_means, c, n)));
             e_singly.push_back(e_symbol(from, n, 1 << shift, at(v_means, c, n)));
         }
     }
@@ -377,7 +379,8 @@ void edges(int height, int width, bool interleaved) {
             for (int n = 0; n < plane; ++n) {
                 const bool active = quarter[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] == c / 16;
                 next.push_back(!active ? (e_updates.empty() ? 0 : at(e_updates[0], c, n))
-                               : at(v_indexes_64, c, n) == skipped ? 0 : e_symbol(c, n, at(v_steps, c, n), at(v_means_64, c, n)));
+                               : at(v_indexes_64, c, n) == skipped || (!e_updates.empty() && at(v_indexes_64, c, n) < lowest)
+                                   ? 0 : e_symbol(c, n, at(v_steps, c, n), at(v_means_64, c, n)));
             }
         }
         e_updates.push_back(std::move(next));

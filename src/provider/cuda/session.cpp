@@ -144,6 +144,30 @@ session_api::TensorDataType data_type_of(Fp16Type type) {
 
 }  // namespace
 
+Result<session_api::ExecutableStage> Fp16Stage::without_indexes_below(int lowest) const {
+    auto program = std::make_shared<Fp16Program>(*program_);
+    auto& steps = program->steps;
+    bool chooses = false;
+    for (auto& step : steps) {
+        if (step.op != Fp16Step::Op::choose && step.op != Fp16Step::Op::update) continue;
+        if (step.inputs.size() < 4U) {  // a pack can leave that to the indexes the symbols are coded with
+            const auto coded = std::find_if(steps.begin(), steps.end(), [&](const auto& other) {
+                return other.op == Fp16Step::Op::rows && other.inputs[0] == step.output;
+            });
+            if (coded == steps.end()) break;
+            step.inputs.push_back(coded->inputs[1]);
+            step.skipped = -1;
+        }
+        step.lowest = lowest;
+        chooses = true;
+    }
+    if (!chooses) {
+        return Error(ErrorCode::invalid_argument, program->name + " chooses no symbols with entropy indexes", "cuda");
+    }
+    return std::static_pointer_cast<const session_api::IExecutableStage>(
+        std::make_shared<const Fp16Stage>(descriptor_, owner_id_, executor_, std::move(program)));
+}
+
 ProgramSession::ProgramSession(std::string provider) : provider_(std::move(provider)) {
     static std::atomic<std::uint64_t> next_session_id{1U};
     owner_id_ = provider_ + "-session-" +
@@ -315,7 +339,7 @@ Result<std::vector<session_api::ExecutableStage>> ProgramSession::load_fp16_pack
         descriptor.stage_id = program.name + ".plan";
         descriptor.artifact.component_id = filename;
         stages.push_back(std::make_shared<const Fp16Stage>(
-            std::move(descriptor), owner_id_, executor, program));
+            std::move(descriptor), owner_id_, executor, std::shared_ptr<const Fp16Program>(executor, &program)));
     }
     has_fp16_stages_ = !stages.empty();
     return stages;
@@ -337,7 +361,8 @@ Result<session_api::ExecutableStage> ProgramSession::find_program(
     }
     const auto found = pack_programs_->find(descriptor.artifact.component_id);
     if (found == pack_programs_->end()) return session_api::ExecutableStage{};
-    const auto& program = std::dynamic_pointer_cast<const Fp16Stage>(found->second)->program();
+    const auto stage = std::dynamic_pointer_cast<const Fp16Stage>(found->second);
+    const auto& program = stage->program();
     for (const auto& contract : descriptor.tensors) {
         const auto id = program.find(contract.name);
         if (id == program.types.size() || data_type_of(program.types[id]) != contract.data_type) {
@@ -346,6 +371,8 @@ Result<session_api::ExecutableStage> ProgramSession::find_program(
                          provider_);
         }
     }
+    const auto lowest = descriptor.provider_options.find(session_api::lowest_index_option);
+    if (lowest != descriptor.provider_options.end()) return stage->without_indexes_below(std::atoi(lowest->second.c_str()));
     return found->second;
 }
 

@@ -27,6 +27,7 @@
 #include "nvcr/provider/experimental/session.hpp"
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string_view>
@@ -72,6 +73,9 @@ inline constexpr std::array<codec::fx::StageTensors, 11> fx_stage_tensors{{
 }};
 // Index edges and skip threshold of the nvcr.fx.v1 stages, next to the programs.
 inline constexpr std::string_view fx_entropy_file = "fx_entropy.json";
+// An nvcr.fx.v1 frame whose payload says skips_latents leaves out the latents with a lower entropy index, whose scale is
+// below 0.119. Indexes are exact, so every decoder leaves out the same ones. Part of the payload syntax.
+inline constexpr std::uint8_t fx_lowest_coded_index = 2;
 
 // The identity is over the components above, in order; one descriptor per
 // normative stage, bound by stage id like any other DCVC-RT stage.

@@ -3,7 +3,7 @@
 
 Variants are written as NVCS v1, whatever version was read. They keep NVCR's
 framing consistent where the point is to reach the UF entropy decoder (record,
-packet and NVAU v1 lengths are rewritten), and break it where the point is the
+packet and unit lengths are rewritten), and break it where the point is the
 container parser. Each variant is listed in variants.json with what was
 changed; decode them with the sanitizer build of nvcr_dcvcuf_entropy_trace or
 the CLI.
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from measurement_metrics import sequence_packets  # noqa: E402
+from measurement_metrics import compact_uf_payload, sequence_packets  # noqa: E402
 
 HEADER = b"NVCS\x01\x00\x00\x00"
 
@@ -37,7 +37,7 @@ def join(records):
 
 
 def locate(record):
-    """Offsets inside a packet record: NVAU start, payload start/size, UF stream start."""
+    """Offsets inside a packet record: the lengths that cover the UF stream, payload start, UF stream start and end."""
     if record[:4] != b"NVCR":
         raise ValueError("missing packet magic")
     count = struct.unpack_from("<H", record, 16)[0]
@@ -47,22 +47,36 @@ def locate(record):
         position += 4 + key + value
     au_size_at = position
     au = position + 8
-    if record[au:au + 4] != b"NVAU" or struct.unpack_from("<H", record, au + 4)[0] != 1:
-        raise ValueError("expected NVAU v1")
+    if record[au] == 0xC3:
+        return {"lengths_at": (au_size_at,), "payload": au + 2, "compact": True, "end": len(record),
+                "uf": au + 2 + compact_uf_payload(bytes(record[au + 2:]))["stream"]}
+    if record[au:au + 4] != b"NVAU":
+        raise ValueError("expected an access unit")
+    if struct.unpack_from("<H", record, au + 4)[0] == 2:  # exact streams: sections
+        dependencies, sections, *ids = struct.unpack_from("<5H", record, au + 44)
+        table = au + 64 + sum(ids) + 8 * dependencies
+        payload = table + 16 * sections
+        for entry in range(table, payload, 16):
+            kind, _version, _flags, size = struct.unpack_from("<HHIQ", record, entry)
+            if kind == 1:
+                return {"lengths_at": (au_size_at, au + 56, entry + 8), "payload": payload, "compact": False,
+                        "uf": payload + 8 + 8 * record[payload + 4], "end": payload + size}
+            payload += size
+        raise ValueError("no codec payload section")
     ids = struct.unpack_from("<H", record, au + 8)[0]
     payload_size_at = au + 24
     payload = au + 32 + ids
     frames = record[payload + 4]
     uf = payload + 8 + 8 * frames
-    return {"au_size_at": au_size_at, "payload_size_at": payload_size_at,
-            "payload": payload, "uf": uf}
+    return {"lengths_at": (au_size_at, payload_size_at), "payload": payload, "compact": False, "uf": uf,
+            "end": len(record)}
 
 
 def shorten_uf(record, cut):
     """Removes `cut` bytes from the end of the UF stream, fixing every length."""
     where = locate(record)
-    del record[len(record) - cut:]
-    for at in (where["au_size_at"], where["payload_size_at"]):
+    del record[where["end"] - cut:where["end"]]
+    for at in where["lengths_at"]:
         (value,) = struct.unpack_from("<Q", record, at)
         struct.pack_into("<Q", record, at, value - cut)
     return record
@@ -95,7 +109,7 @@ def main():
                        ("file_last_byte_removed", len(data) - 1)):
         emit(name, data[:size], f"file truncated to {size} of {len(data)} bytes")
     for label, unit in units.items():
-        uf_size = len(records[unit]) - locate(records[unit])["uf"]
+        uf_size = locate(records[unit])["end"] - locate(records[unit])["uf"]
         # UF entropy stream shortened with consistent framing.
         for cut in (1, 4, uf_size // 2, uf_size - 4, uf_size - 1):
             if cut <= 0 or cut >= uf_size:
@@ -115,17 +129,19 @@ def main():
                  f"unit {unit}: bit {bit} of UF byte {offset}/{uf_size} flipped")
         # Random bytes in place of the UF stream.
         copy = [bytearray(r) for r in records]
-        copy[unit][start:] = bytes(rng.randrange(256) for _ in range(uf_size))
+        copy[unit][start:start + uf_size] = bytes(rng.randrange(256) for _ in range(uf_size))
         emit(f"{label}_random_uf", join(copy), f"unit {unit}: UF stream replaced by random bytes")
         # Zeroed UF stream.
         copy = [bytearray(r) for r in records]
-        copy[unit][start:] = bytes(uf_size)
+        copy[unit][start:start + uf_size] = bytes(uf_size)
         emit(f"{label}_zero_uf", join(copy), f"unit {unit}: UF stream zeroed")
         # Header fields of the UF payload.
         payload = locate(records[unit])["payload"]
-        for field, offset, values in (("parallel", 5, (0, 2, 3, 7, 8, 9, 255)),
-                                      ("flags", 6, (1, 2, 0x80)),
-                                      ("frames", 4, (0, 2, 9))):
+        head = records[unit][payload]  # of a compact unit: frames, coders, reset, uneven times
+        fields = (("head", 0, tuple(head ^ bit for bit in (0x01, 0x08, 0x10, 0x40, 0x80, 0xFF))),) \
+            if locate(records[unit])["compact"] else (("parallel", 5, (0, 2, 3, 7, 8, 9, 255)),
+                                                      ("flags", 6, (1, 2, 0x80)), ("frames", 4, (0, 2, 9)))
+        for field, offset, values in fields:
             for value in values:
                 copy = [bytearray(r) for r in records]
                 if copy[unit][payload + offset] == value:
