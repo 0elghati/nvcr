@@ -382,9 +382,36 @@ void sequence_file() {
     expect(!writer.write(tagged), "packet metadata is refused, not dropped");
 }
 
+// The bytes that stand in files: they must stay as they are.
+void stream_header() {
+    nvcr::StreamHeader header{"dcvc-rt", "dcvc-rt.v1", "dcvcrt", {"nvcr.fx.v1", {}}};
+    header.numerics.program_set_digest.fill(std::byte{0xAB});
+    const std::string text = std::string("\1\7dcvc-rt\12dcvc-rt.v1\6dcvcrt\12nvcr.fx.v1") + std::string(32, '\xAB');
+    const auto written = nvcr::StreamHeaderIO::serialize(header);
+    expect(written && std::ranges::equal(written.value(), std::as_bytes(std::span(text))), "the stream header keeps its bytes");
+    if (!written) return;
+    auto bytes = written.value();
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        const auto cut = nvcr::StreamHeaderIO::deserialize(std::span(bytes).first(size));
+        expect(!cut && cut.error().code() == nvcr::ErrorCode::malformed_bitstream, "a cut stream header is malformed");
+    }
+    bytes.push_back(std::byte{7});
+    const auto extended = nvcr::StreamHeaderIO::deserialize(bytes);
+    expect(extended && extended.value() == header, "a reader ignores what a later version adds");
+    bytes.front() = std::byte{2};
+    const auto newer = nvcr::StreamHeaderIO::deserialize(bytes);
+    expect(!newer && newer.error().code() == nvcr::ErrorCode::unsupported_format, "another version is not damage");
+
+    auto unit = golden_v1_access_unit();
+    unit[4] = std::byte{3};
+    const auto later = nvcr::AccessUnitIO::deserialize(unit);
+    expect(!later && later.error().code() == nvcr::ErrorCode::unsupported_format, "nor is a later access-unit version");
+}
+
 }  // namespace
 
 int main() {
+    stream_header();
     v1_roundtrip_and_prefix();
     v2_roundtrip_and_prefix();
     malformed_and_bounds();

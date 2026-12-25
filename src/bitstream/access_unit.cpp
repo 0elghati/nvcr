@@ -335,7 +335,7 @@ Result<AccessUnit> deserialize_v2(
         }
         if (!known_section_type(type.value()) &&
             (section_flags.value() & AccessUnitIO::required_section_flag) != 0U) {
-            return malformed("unknown required NVAU v2 section");
+            return Error(ErrorCode::unsupported_format, "unknown required access-unit section", "access-unit");
         }
         if (aggregate_section_bytes >
             std::numeric_limits<std::uint64_t>::max() - section_size.value()) {
@@ -535,7 +535,8 @@ Result<AccessUnit> AccessUnitIO::deserialize(
     if (version.value() == sectioned_format_version) {
         return deserialize_v2(reader, bytes, maximum_access_unit_bytes);
     }
-    return malformed("unsupported access-unit version");
+    return Error(ErrorCode::unsupported_format,
+                 "access-unit version " + std::to_string(version.value()), "access-unit");
 }
 
 std::uint32_t kept_states(const AccessUnit& random_access) noexcept {

@@ -199,6 +199,16 @@ jobs:
       - name: Test what needs no GPU
         run: ctest --test-dir build-cuda --output-on-failure -E 'fp16_steps|fx_cuda'
 
+      # Needs the runner's GPU. The model files (260 MB) are fetched once per runner; NVCR checks their digests.
+      - name: Play the stored streams of the frozen format
+        run: |
+          set -euo pipefail
+          export NVCR_ENGINE_ROOT="$HOME/.cache/nvcr-ci-engines"
+          bundle="$NVCR_ENGINE_ROOT/profiles/dcvcrt/any"
+          [[ -e "$bundle/cuda_manifest.json" ]] ||
+            python3 scripts/nvcr_artifacts.py install --provider cuda --backend dcvcrt
+          timeout 300 ./build-cuda/tests/nvcr_stream_format_tests "$bundle" tests/streams/dcvc-rt-v1
+
       - name: Package it, which checks that it needs nothing of NVIDIA's but the driver
         run: |
           set -euo pipefail

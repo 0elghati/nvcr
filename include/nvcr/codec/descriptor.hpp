@@ -32,6 +32,9 @@ struct CodecCapabilities {
     std::uint32_t max_qp{71};
     // Numerics profiles (nvcr/numerics/profiles.hpp) the codec runs under; the first is its default.
     std::vector<std::string_view> numerics_profiles{nvcr::numerics::native};
+    // The syntax of its exact streams, for example "dcvc-rt.v1"; empty if it has none. A change that an earlier decoder
+    // cannot read needs another name.
+    std::string_view stream_profile{};
 };
 
 // A single namespaced option declaration.  The namespace prefix identifies the

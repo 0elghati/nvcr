@@ -8,8 +8,10 @@
 #include "nvcr/runtime/packet.hpp"
 #include "nvcr/statistics/statistics.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace nvcr {
 
@@ -71,6 +73,9 @@ public:
     // Set it again whenever the link changes. Frames need timestamps in
     // microseconds.
     [[nodiscard]] Result<void> set_bit_rate(std::uint64_t bits_per_second);
+
+    // For the container of a stream whose format no longer changes; else empty.
+    [[nodiscard]] Result<std::vector<std::byte>> stream_header() const override;
 
     // Compatibility aliases — thin wrappers over send+receive; preserved so
     // existing CLI and test call-sites compile without change.

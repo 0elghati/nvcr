@@ -84,3 +84,4 @@ venv
 
 # Local portability streams, original logs and archive candidates.
 /evidence/portability-*/
+!tests/streams/**

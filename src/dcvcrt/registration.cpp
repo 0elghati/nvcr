@@ -1,6 +1,8 @@
 #include "nvcr/dcvcrt/backend.hpp"
 #include "nvcr/dcvcrt/adapter.hpp"
 
+#include "numerics.hpp"
+
 #include <utility>
 
 #if defined(NVCR_HAS_CUDA)
@@ -37,6 +39,7 @@ void register_codec() {
             .min_qp = 0,
             .max_qp = 63,
             .numerics_profiles = {nvcr::numerics::native, nvcr::numerics::intconv_v1, nvcr::numerics::fx_v1},
+            .stream_profile = payload_profile,
         },
         // Encoder option schema (namespaced dcvc_rt.*).
         OptionSchema{{

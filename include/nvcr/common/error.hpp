@@ -32,6 +32,7 @@ enum class ErrorCode {
     digest_mismatch,
     license_restricted,
     missing_reference,    // the unit is fine, but the decoder lost the one it builds on
+    unsupported_format,   // the stream has a syntax this version does not know; a newer one may
 };
 
 class Error final {

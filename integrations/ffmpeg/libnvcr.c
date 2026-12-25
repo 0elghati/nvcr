@@ -33,6 +33,7 @@
 #include "libavutil/common.h"
 #include "libavutil/imgutils.h"
 #include "libavutil/mathematics.h"
+#include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
 
@@ -79,6 +80,7 @@ static int nvcr_error(AVCodecContext *avctx, nvcr_status status, const char *mes
     case NVCR_ERROR_INVALID_DATA:     return AVERROR_INVALIDDATA;
     case NVCR_ERROR_NO_MEMORY:        return AVERROR(ENOMEM);
     case NVCR_ERROR_NOT_FOUND:        return AVERROR(ENOENT);
+    case NVCR_ERROR_UNSUPPORTED_FORMAT:
     case NVCR_ERROR_INCOMPATIBLE:     return AVERROR(ENOSYS);
     case NVCR_ERROR_EXTERNAL:         return AVERROR_EXTERNAL;
     default:                          return AVERROR_BUG;
@@ -86,7 +88,7 @@ static int nvcr_error(AVCodecContext *avctx, nvcr_status status, const char *mes
 }
 
 static int nvcr_open_context(AVCodecContext *avctx, const char *codec,
-                             const char *numerics, int width, int height)
+                             const char *numerics, int width, int height, int kept_states)
 {
     NVCRContext *s = avctx->priv_data;
     nvcr_options options;
@@ -100,6 +102,7 @@ static int nvcr_open_context(AVCodecContext *avctx, const char *codec,
     options.numerics   = numerics;
     options.width      = width;
     options.height     = height;
+    options.kept_states = kept_states;
     if (av_codec_is_encoder(avctx->codec)) {
         options.qp = s->qp;
         if (avctx->gop_size >= 0)
@@ -134,6 +137,12 @@ static av_cold int nvcr_close_codec(AVCodecContext *avctx)
 static av_cold int nvcr_encode_init(AVCodecContext *avctx)
 {
     NVCRContext *s = avctx->priv_data;
+    /* Only its files play with every later NVCR, and on every device with the profile. */
+    const char *numerics = s->numerics ? s->numerics : !strcmp(s->codec, "dcvc-rt") ? "nvcr.fx.v1" : NULL;
+    const uint8_t *header;
+    size_t size;
+    nvcr_status status;
+    int ret;
 
     if (avctx->width & 1 || avctx->height & 1) {
         av_log(avctx, AV_LOG_ERROR, "Width and height must be even, not %dx%d.\n",
@@ -143,7 +152,24 @@ static av_cold int nvcr_encode_init(AVCodecContext *avctx)
     s->frame = av_frame_alloc();
     if (!s->frame)
         return AVERROR(ENOMEM);
-    return nvcr_open_context(avctx, s->codec, s->numerics, avctx->width, avctx->height);
+    if ((ret = nvcr_open_context(avctx, s->codec, numerics, avctx->width, avctx->height, 0)) < 0) {
+        if (numerics && !s->numerics)
+            av_log(avctx, AV_LOG_ERROR, "The default is numerics %s. An engine for this GPU alone needs "
+                   "-numerics native.\n", numerics);
+        return ret;
+    }
+    if ((status = nvcr_stream_header(s->nvcr, &header, &size)) != NVCR_OK)
+        return nvcr_error(avctx, status, nvcr_last_error(s->nvcr));
+    if (!size) {
+        av_log(avctx, AV_LOG_WARNING, "The format of this stream can still change. It may not play with "
+               "another NVCR version%s.\n", numerics && numerics[0] && strcmp(numerics, "native") ? "" : " or GPU model");
+        return 0;
+    }
+    if (!(avctx->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE)))
+        return AVERROR(ENOMEM);
+    memcpy(avctx->extradata, header, size);
+    avctx->extradata_size = size;
+    return 0;
 }
 
 static nvcr_status nvcr_send_frame(AVCodecContext *avctx, const AVFrame *frame)
@@ -235,8 +261,8 @@ static const AVOption encoder_options[] = {
       AV_OPT_TYPE_STRING, { .str = "dcvc-rt" }, 0, 0, VE },
     { "qp", "Quantization parameter; higher means better quality", OFFSET(qp),
       AV_OPT_TYPE_INT, { .i64 = 32 }, 0, 63, VE },
-    { "numerics", "Exact numerics profile, for streams that decode alike on every supported "
-      "device (e.g. nvcr.fx.v1)", OFFSET(numerics), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
+    { "numerics", "nvcr.fx.v1: exact, for every supported device (default for dcvc-rt); "
+      "native: for this GPU model and engine alone", OFFSET(numerics), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
     COMMON_OPTIONS(VE),
     { NULL },
 };
@@ -278,7 +304,12 @@ const FFCodec ff_libnvcr_encoder = {
 static av_cold int nvcr_decode_init(AVCodecContext *avctx)
 {
     NVCRContext *s = avctx->priv_data;
+    nvcr_stream_info info;
 
+    /* Every keyframe repeats what it says, so damage here does not matter. */
+    if (avctx->extradata_size > 0 &&
+        nvcr_probe_header(avctx->extradata, avctx->extradata_size, &info) == NVCR_ERROR_UNSUPPORTED_FORMAT)
+        return nvcr_error(avctx, NVCR_ERROR_UNSUPPORTED_FORMAT, NULL);
     /* The engines load with the first keyframe, so probing a file stays cheap. */
     avctx->pix_fmt       = AV_PIX_FMT_YUV420P;
     s->wait_for_keyframe = 1;
@@ -310,7 +341,7 @@ static int nvcr_decode_packet(AVCodecContext *avctx, const AVPacket *avpkt)
         return 0;
     }
     if (!s->nvcr && (ret = nvcr_open_context(avctx, info.model_id, info.numerics,
-                                             info.width, info.height)) < 0)
+                                             info.width, info.height, info.kept_states)) < 0)
         return ret;
     s->wait_for_keyframe = 0;
 

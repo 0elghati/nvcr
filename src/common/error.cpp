@@ -39,6 +39,7 @@ std::string_view to_string(ErrorCode code) noexcept {
     case ErrorCode::digest_mismatch: return "digest mismatch";
     case ErrorCode::license_restricted: return "license restricted";
     case ErrorCode::missing_reference: return "missing reference";
+    case ErrorCode::unsupported_format: return "unsupported format";
     }
     return "unknown error";
 }

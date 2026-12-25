@@ -11,6 +11,7 @@
 
 #include "nvcr/bitstream/access_unit.hpp"
 #include "nvcr/bitstream/numerics_identity.hpp"
+#include "nvcr/bitstream/stream_header.hpp"
 #include "nvcr/common/error.hpp"
 #include "nvcr/provider/experimental/session.hpp"
 
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nvcr::codec {
@@ -45,6 +47,11 @@ public:
     [[nodiscard]] Result<std::vector<std::byte>> serialize_random_access(
         AccessUnit access_unit, std::string codec_id, std::uint64_t index, std::uint32_t kept_states,
         std::size_t max_bytes) const;
+
+    // What a container can say about the whole stream.
+    [[nodiscard]] StreamHeader header(std::string codec_id, std::string model_id) const {
+        return {std::move(codec_id), payload_profile_, std::move(model_id), identity_.value_or(NumericsIdentity{})};
+    }
 
     // Whether this decoder may decode the unit; called before decoding it.
     [[nodiscard]] Result<void> check(const AccessUnit& access_unit);
