@@ -71,8 +71,8 @@ Result<std::optional<Packet>> SequenceReader::read() {
     auto packet = read_record();
     if (packet && packet.value() && place.offset == known_.offset) {
         known_ = next_;
-        known_until_ = packet.value()->timestamp();
-        if (packet.value()->frame_type() == FrameType::intra) keyframes_.push_back({place, known_until_});
+        latest_ = std::max(latest_, packet.value()->timestamp());
+        if (packet.value()->frame_type() == FrameType::intra) keyframes_.push_back({place, latest_});
     }
     return packet;
 }
@@ -81,13 +81,13 @@ void SequenceReader::rewind() { go_to({}); }
 
 bool SequenceReader::seek(Timestamp time) {
     go_to(known_);
-    while (known_until_ <= time || keyframes_.empty()) {
+    while (latest_ <= time || keyframes_.empty()) {
         const auto packet = read();
         if (!packet || !packet.value()) break;
     }
     if (keyframes_.empty()) return false;
     const auto last = std::find_if(keyframes_.rbegin(), keyframes_.rend(),
-                                   [&](const Keyframe& keyframe) { return keyframe.time <= time; });
+                                   [&](const Keyframe& keyframe) { return keyframe.latest <= time; });
     go_to(last == keyframes_.rend() ? keyframes_.front().place : last->place);
     return static_cast<bool>(input_);
 }

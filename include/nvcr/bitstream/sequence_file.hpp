@@ -65,9 +65,10 @@ public:
     // Back to the first packet.
     void rewind();
     // Continues with the last keyframe that is not after this time, or with the
-    // first one if all are. A decoder can start there after a reset. False if
-    // there is no keyframe, or if the stream cannot seek. The file is read only as
-    // far as that takes, and only once.
+    // first one if all are. A decoder can start there after a reset. Should the
+    // times of a file go back, what counts is where they first pass this one. False
+    // if there is no keyframe, or if the stream cannot seek. The file is read only
+    // as far as that takes, and only once.
     [[nodiscard]] bool seek(Timestamp time);
 
 private:
@@ -78,7 +79,7 @@ private:
     };
     struct Keyframe final {
         Place place;
-        Timestamp time;
+        Timestamp latest;  // of all packets up to it
     };
 
     void go_to(const Place& place);
@@ -90,10 +91,10 @@ private:
     std::istream& input_;
     char version_{};
     Place next_;
-    // The part of the file that was read so far: where it ends, the time of its
-    // last packet, and its keyframes.
+    // The part of the file that was read so far: where it ends, the latest time in
+    // it, and its keyframes.
     Place known_;
-    Timestamp known_until_{Timestamp::min()};
+    Timestamp latest_{Timestamp::min()};
     std::vector<Keyframe> keyframes_;
 };
 
