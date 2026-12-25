@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.11.0](https://github.com/0elghati/nvcr/compare/v1.10.0...v1.11.0) (2026-12-25)
+
+
+### Features
+
+* **dcvcrt:** freeze the exact stream format, and say so in the file ([#347](https://github.com/0elghati/nvcr/issues/347)) ([adb9744](https://github.com/0elghati/nvcr/commit/adb97440d5860060a083a9ac11adf5f1952583c4))
+* **dcvcuf:** freeze the exact stream format ([#349](https://github.com/0elghati/nvcr/issues/349)) ([07b818d](https://github.com/0elghati/nvcr/commit/07b818d8225be74915f158bd9792a092b1b8fce1))
+* **ffmpeg:** ship FFmpeg in the driver-only package, and test it in CI ([#348](https://github.com/0elghati/nvcr/issues/348)) ([faef429](https://github.com/0elghati/nvcr/commit/faef429fa27f9b5211270709cd9efff6a42858fd))
+
 ## [1.10.0](https://github.com/0elghati/nvcr/compare/v1.9.3...v1.10.0) (2026-12-25)
 
 
