@@ -166,7 +166,7 @@ Result<CodecPayload> parse_compact_payload(std::span<const std::byte> payload, T
     return parsed;
 }
 
-// The payload of a full unit. NVCR up to 1.10 wrote every group like this.
+// The payload of a full unit. NVCR up to 1.9.3 wrote every group like this.
 Result<CodecPayload> parse_payload(
     FrameType type, std::span<const std::byte> payload) {
     const auto& magic = type == FrameType::intra ? intra_magic : predicted_magic;
@@ -322,6 +322,13 @@ public:
     Result<void> set_qp(std::uint32_t qp) override {
         configuration_.codec.intra_qp = qp;
         return {};
+    }
+
+    // docs/spec/dcvc-uf-v1.md is about streams under nvcr.fx.v1 only.
+    Result<std::vector<std::byte>> stream_header() const override {
+        if (!numerics_.exact()) return std::vector<std::byte>{};
+        return StreamHeaderIO::serialize(
+            numerics_.header(configuration_.codec.id, configuration_.stream.bitstream_model_id));
     }
 
     // Frames that wait for their group to be complete stay in it.

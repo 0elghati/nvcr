@@ -20,7 +20,8 @@ says which pairs of devices have been tested.
 - **A stream in a newer format** is refused with an error of its own:
   `ErrorCode::unsupported_format`, `NVCR_ERROR_UNSUPPORTED_FORMAT`.
 
-Not covered: native numerics, `nvcr.intconv.v1`, DCVC-UF, and MLVC. NVCR 1.6.0 to 1.9.3
+DCVC-UF has [a page of its own](dcvc-uf-v1.md). Not covered: native numerics,
+`nvcr.intconv.v1`, and MLVC. NVCR 1.6.0 to 1.9.3
 already wrote the name `dcvc-rt.v1` for a part of this format. Their exact streams play
 ([checked with 1.7.0](../../evidence/stable-dcvcrt-format-rtx4070-20261225.md)), but they cannot play
 all of today's.

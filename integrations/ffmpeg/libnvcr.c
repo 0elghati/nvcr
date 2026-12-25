@@ -137,8 +137,8 @@ static av_cold int nvcr_close_codec(AVCodecContext *avctx)
 static av_cold int nvcr_encode_init(AVCodecContext *avctx)
 {
     NVCRContext *s = avctx->priv_data;
-    /* Only its files play with every later NVCR, and on every device with the profile. */
-    const char *numerics = s->numerics ? s->numerics : !strcmp(s->codec, "dcvc-rt") ? "nvcr.fx.v1" : NULL;
+    /* Only its files play with every later NVCR, and on every device with the profile. MLVC does not have it. */
+    const char *numerics = s->numerics ? s->numerics : !strncmp(s->codec, "dcvc-", 5) ? "nvcr.fx.v1" : NULL;
     const uint8_t *header;
     size_t size;
     nvcr_status status;

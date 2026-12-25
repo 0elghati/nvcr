@@ -22,7 +22,7 @@ from pathlib import Path
 
 FRAMES = 47  # leaves DCVC-UF an unfinished group
 GOP = 16
-STREAMS = Path(__file__).resolve().parents[2] / "tests/streams/dcvc-rt-v1"
+STREAMS = Path(__file__).resolve().parents[2] / "tests/streams"
 ARGS: argparse.Namespace
 
 
@@ -112,27 +112,26 @@ class FFmpegTests(unittest.TestCase):
 
     def test_pictures_equal_the_nvcr_command(self) -> None:
         self.assertEqual(len(self.pictures), FRAMES)
-        default = ["--numerics", "nvcr.fx.v1"] if ARGS.codec == "dcvc-rt" else []
+        default = ["--numerics", "nvcr.fx.v1"] if ARGS.codec != "mlvc" else []
         self.assertEqual([digest for digest, _ in self.pictures.values()], self.cli_pictures(*default))
 
     def test_native_numerics_on_request(self) -> None:
-        if ARGS.codec != "dcvc-rt" or ARGS.provider == "cuda":
+        if ARGS.codec == "mlvc" or ARGS.provider == "cuda":
             self.skipTest("native is the default, or there is none")
         clip = self.root / "native.mkv"
         self.assertIn("can still change", ffmpeg(*raw_input(), *encoder("-numerics", "native"), clip).stderr)
-        self.assertNotIn(b"dcvc-rt.v1", clip.read_bytes())
+        self.assertNotIn(f"{ARGS.codec}.v1".encode(), clip.read_bytes())
         self.assertEqual([digest for digest, _ in decode(clip)[0].values()], self.cli_pictures())
 
     def test_a_stable_file_says_so_and_a_newer_one_is_refused(self) -> None:
+        if ARGS.codec == "mlvc":
+            self.skipTest("MLVC has no stable format")
         content = self.clip.read_bytes()
-        if ARGS.codec != "dcvc-rt":
-            self.assertNotIn(b"dcvc-rt.v1", content)
-            self.skipTest("only DCVC-RT has a stable format")
-        self.assertEqual(content.count(b"dcvc-rt.v1"), 1 + len(keyframes()))  # in the header and every keyframe
+        this, later = f"{ARGS.codec}.v1".encode(), f"{ARGS.codec}.v2".encode()
+        self.assertEqual(content.count(this), 1 + len(keyframes()))  # in the header and every keyframe
         newer = self.root / "newer.mkv"
-        for name, changed in (("header", content.replace(b"dcvc-rt.v1", b"dcvc-rt.v2", 1)),
-                              ("keyframes", content.replace(b"dcvc-rt.v1", b"dcvc-rt.v2").replace(
-                                  b"dcvc-rt.v2", b"dcvc-rt.v1", 1))):
+        for name, changed in (("header", content.replace(this, later, 1)),
+                              ("keyframes", content.replace(this, later).replace(later, this, 1))):
             with self.subTest(name):
                 newer.write_bytes(changed)
                 pictures, log = decode(newer, ok=False)
@@ -140,12 +139,13 @@ class FFmpegTests(unittest.TestCase):
                 self.assertIn("needs a newer NVCR" if name == "header" else "unsupported format", log)
 
     def test_a_stored_file_still_plays(self) -> None:
-        if ARGS.codec != "dcvc-rt":
-            self.skipTest("only DCVC-RT has a stable format")
-        name, count, expected = next(line.split() for line in (STREAMS / "pictures.txt").read_text().splitlines()
+        if ARGS.codec == "mlvc":
+            self.skipTest("MLVC has no stable format")
+        streams = STREAMS / f"{ARGS.codec}-v1"
+        name, count, expected = next(line.split() for line in (streams / "pictures.txt").read_text().splitlines()
                                      if line.startswith("matroska.mkv"))
         shown = self.root / "stored.yuv"
-        ffmpeg(*engine(), "-i", STREAMS / name, "-fps_mode", "passthrough", "-f", "rawvideo", shown)
+        ffmpeg(*engine(), "-i", streams / name, "-fps_mode", "passthrough", "-f", "rawvideo", shown)
         self.assertEqual(shown.stat().st_size, int(count) * 176 * 144 * 3 // 2)
         self.assertEqual(hashlib.sha256(shown.read_bytes()).hexdigest(), expected)
 

@@ -205,7 +205,8 @@ A receiver sees a lost packet as `NVCR_ERROR_MISSING_REFERENCE` at the next one,
 handing packets to its decoder. The C++ `Runtime` has the same functions.
 
 `nvcr_stream_header` gives a container what to store about the whole stream, if later NVCR
-versions will go on reading it ([format](spec/dcvc-rt-v1.md)). `NVCR_ERROR_UNSUPPORTED_FORMAT`
+versions will go on reading it: exact [DCVC-RT](spec/dcvc-rt-v1.md) and
+[DCVC-UF](spec/dcvc-uf-v1.md). `NVCR_ERROR_UNSUPPORTED_FORMAT`
 says that a stream needs a newer NVCR; damaged data is `NVCR_ERROR_INVALID_DATA`.
 
 The C interface changes incompatibly only together with `NVCR_C_API_VERSION`. Its

@@ -5,6 +5,7 @@
 #endif
 
 #include "../provider/bundle.hpp"
+#include "numerics.hpp"
 #include "nvcr/dcvcuf/adapter.hpp"
 #include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
@@ -41,6 +42,7 @@ void register_codec() {
             .min_qp = 0,
             .max_qp = 63,
             .numerics_profiles = {numerics::native, numerics::fx_v1},
+            .stream_profile = payload_profile,
         },
         codec::OptionSchema{{
             {"dcvc_uf.quality_index", "uint",

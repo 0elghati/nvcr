@@ -388,7 +388,8 @@ if(NVCR_ENABLE_CUDA)
         set_tests_properties(nvcr_cuda_provider_roundtrip PROPERTIES LABELS "gpu")
     endif()
 
-    # Stored streams in the frozen format, with DCVC-RT's bundle in NVCR_DCVCRT_CUDA_BUNDLE (optional) on the GPU.
+    # Stored streams in the frozen formats, on the GPU, for each codec whose bundle is in NVCR_DCVCRT_CUDA_BUNDLE or
+    # NVCR_DCVCUF_CUDA_BUNDLE (optional).
     add_executable(nvcr_stream_format_tests stream_format_tests.cpp)
     target_include_directories(nvcr_stream_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(nvcr_stream_format_tests PRIVATE NVCR::nvcr)
@@ -397,6 +398,11 @@ if(NVCR_ENABLE_CUDA)
         add_test(NAME nvcr_stream_format
             COMMAND nvcr_stream_format_tests "${NVCR_DCVCRT_CUDA_BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}/streams/dcvc-rt-v1")
         set_tests_properties(nvcr_stream_format PROPERTIES LABELS "gpu")
+    endif()
+    if(NVCR_DCVCUF_CUDA_BUNDLE)
+        add_test(NAME nvcr_stream_format_dcvcuf
+            COMMAND nvcr_stream_format_tests "${NVCR_DCVCUF_CUDA_BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}/streams/dcvc-uf-v1")
+        set_tests_properties(nvcr_stream_format_dcvcuf PROPERTIES LABELS "gpu")
     endif()
 endif()
 
