@@ -40,9 +40,11 @@ public:
     [[nodiscard]] bool exact() const noexcept { return identity_.has_value(); }
 
     // A random-access unit of an exact stream: the codec payload and the
-    // identity, both required sections, at the given decode index.
+    // identity, both required sections, at the given decode index. If the
+    // encoder keeps earlier states, an optional section says how many.
     [[nodiscard]] Result<std::vector<std::byte>> serialize_random_access(
-        AccessUnit access_unit, std::string codec_id, std::uint64_t index, std::size_t max_bytes) const;
+        AccessUnit access_unit, std::string codec_id, std::uint64_t index, std::uint32_t kept_states,
+        std::size_t max_bytes) const;
 
     // Whether this decoder may decode the unit; called before decoding it.
     [[nodiscard]] Result<void> check(const AccessUnit& access_unit);

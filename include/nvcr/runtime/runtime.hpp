@@ -60,6 +60,11 @@ public:
     // for a receiver that joins late or lost a unit. What the codec still holds
     // back comes out before it.
     [[nodiscard]] Result<void> request_keyframe();
+    // For a receiver that lost a unit: the next one builds on the state after the
+    // picture of this time, the last that the receiver decoded. False if the
+    // encoder no longer has that state (codec.kept_states says how many it
+    // keeps), and then it is as after request_keyframe().
+    [[nodiscard]] Result<bool> recover(Timestamp last_decoded);
     // Ends rate control.
     [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override;
     // Chooses the QP of every unit from now on so that the units keep to a rate.

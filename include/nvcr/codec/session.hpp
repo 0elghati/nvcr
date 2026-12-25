@@ -61,6 +61,14 @@ public:
     // Whether the next frame starts a sequence with an intra unit, if the codec
     // can tell.
     [[nodiscard]] virtual bool starts_sequence() const { return false; }
+
+    // Goes back to the state after the unit with the picture of this time, the
+    // last one that a receiver decoded, so that the next unit builds on that.
+    // False, with nothing changed, if the encoder no longer has that state.
+    [[nodiscard]] virtual Result<bool> return_to(Timestamp last_decoded) {
+        static_cast<void>(last_decoded);
+        return false;
+    }
 };
 
 class IDecoderSession {

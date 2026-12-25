@@ -163,10 +163,24 @@ compatibility, while breaking changes require a major release. Applications
 should be rebuilt when upgrading; cross-release ABI compatibility is not
 guaranteed.
 
-A live sender can steer a running encoder: `nvcr_set_bit_rate` whenever the link changes,
-`nvcr_request_keyframe` when a receiver joins or reports a lost packet, which it sees as
-`NVCR_ERROR_INVALID_DATA`. Both take effect with the next packet. The C++ `Runtime` has the
-same three functions, with `set_qp`.
+A live sender can steer a running encoder, always with effect on the next packet:
+
+- `nvcr_set_bit_rate` whenever the link changes, or `nvcr_set_qp`.
+- `nvcr_request_keyframe` when a receiver joins.
+- `nvcr_recover` when a receiver lost a packet, with the time of the last picture it
+  decoded. The next packet then builds on that picture's state, which takes far fewer bits
+  than a keyframe ([evidence](../evidence/recovery-rtx4070-20261225.md)). It needs exact
+  numerics, `nvcr.fx.v1`, and an encoder that keeps enough earlier states: set
+  `kept_states` to the pictures, or for DCVC-UF the groups of eight, that pass from a loss
+  until the sender hears of it, a round trip and a little more. Without that, or if the
+  state is gone, the next packet is a keyframe.
+
+A recording of all packets that such an encoder sent plays if the decoder's `kept_states`
+is what `nvcr_probe` reports; `nvcr decode` sets it. The decoder of a live stream needs none.
+
+A receiver sees a lost packet as `NVCR_ERROR_MISSING_REFERENCE` at the next one, or as
+`NVCR_ERROR_INVALID_DATA` if the packets have no numbers, and until the sender reacts it can go on
+handing packets to its decoder. The C++ `Runtime` has the same functions.
 
 The C interface changes incompatibly only together with `NVCR_C_API_VERSION`. Its
 functions are additive between releases, but binaries should still be rebuilt when

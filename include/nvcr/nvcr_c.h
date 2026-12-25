@@ -35,7 +35,8 @@ typedef enum nvcr_status {
     NVCR_ERROR_INCOMPATIBLE = -5,    /* the stream, engine or device do not fit together */
     NVCR_ERROR_NO_MEMORY = -6,
     NVCR_ERROR_EXTERNAL = -7,        /* the inference runtime or device failed */
-    NVCR_ERROR_INTERNAL = -8
+    NVCR_ERROR_INTERNAL = -8,
+    NVCR_ERROR_MISSING_REFERENCE = -9 /* the packet builds on one that was not decoded */
 } nvcr_status;
 
 /* Set with nvcr_options_init, then change what you need. */
@@ -50,6 +51,12 @@ typedef struct nvcr_options {
     uint32_t height;
     uint32_t qp;              /* 0 to 63, encoder only */
     uint32_t gop_size;        /* 0: the codec's default, encoder only */
+    /*
+     * How many earlier states to keep, at most 64. An encoder can go back so many
+     * packets in nvcr_recover. A decoder of a live stream needs none; one of a
+     * recording of all that was sent needs what nvcr_probe says.
+     */
+    uint32_t kept_states;
 } nvcr_options;
 
 /* YUV 4:2:0, 8 bits, planes Y, U, V. A stride may be negative. */
@@ -73,6 +80,7 @@ typedef struct nvcr_stream_info {
     uint32_t height;
     char model_id[129];
     char numerics[129];       /* empty: native */
+    uint8_t kept_states;      /* of the encoder; for the decoder of a recording */
 } nvcr_stream_info;
 
 /* The library version, for example "1.8.0". */
@@ -109,6 +117,15 @@ nvcr_status nvcr_reset_encoder(nvcr_context* context);
  * ends that and sets a QP, 0 to 63.
  */
 nvcr_status nvcr_request_keyframe(nvcr_context* context);
+/*
+ * For a receiver that lost a packet. last_pts is that of the last picture it
+ * decoded: the next packet builds on the state from there, and the receiver can
+ * decode it. That takes far fewer bits than a keyframe. It needs numerics
+ * "nvcr.fx.v1" and kept_states in the options; if the encoder does not go back
+ * that far, it is as after nvcr_request_keyframe. Until then the receiver gets
+ * NVCR_ERROR_MISSING_REFERENCE for each packet, which leaves its state as it was.
+ */
+nvcr_status nvcr_recover(nvcr_context* context, int64_t last_pts);
 nvcr_status nvcr_set_bit_rate(nvcr_context* context, uint64_t bits_per_second);
 nvcr_status nvcr_set_qp(nvcr_context* context, uint32_t qp);
 

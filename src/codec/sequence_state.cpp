@@ -1,5 +1,6 @@
 #include "nvcr/codec/sequence_state.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace nvcr::codec {
@@ -60,6 +61,8 @@ Result<void> SequenceState::commit(
     ++frame_index_;
     return {};
 }
+
+void SequenceState::rewind(std::uint64_t frames) noexcept { frame_index_ -= std::min(frames, frame_index_); }
 
 void SequenceState::reset() noexcept {
     reference_frame_.reset();

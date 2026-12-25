@@ -29,6 +29,9 @@ struct nvcr_context {
 
 namespace {
 
+// A program built with an earlier header gives these structures only so much room.
+static_assert(sizeof(void*) != 8 || (sizeof(nvcr_options) == 64 && sizeof(nvcr_stream_info) == 268));
+
 nvcr_status status_of(nvcr::ErrorCode code) noexcept {
     using nvcr::ErrorCode;
     switch (code) {
@@ -37,6 +40,7 @@ nvcr_status status_of(nvcr::ErrorCode code) noexcept {
     case ErrorCode::invalid_argument: return NVCR_ERROR_INVALID_ARGUMENT;
     case ErrorCode::invalid_state: return NVCR_ERROR_INVALID_STATE;
     case ErrorCode::malformed_bitstream: return NVCR_ERROR_INVALID_DATA;
+    case ErrorCode::missing_reference: return NVCR_ERROR_MISSING_REFERENCE;
     case ErrorCode::dependency_unavailable:
     case ErrorCode::missing_artifact:
     case ErrorCode::missing_codec:
@@ -123,6 +127,7 @@ const char* nvcr_status_string(nvcr_status status) {
     case NVCR_ERROR_NO_MEMORY: return "out of memory";
     case NVCR_ERROR_EXTERNAL: return "inference runtime or device error";
     case NVCR_ERROR_INTERNAL: return "internal error";
+    case NVCR_ERROR_MISSING_REFERENCE: return "missing reference";
     }
     return "unknown status";
 }
@@ -156,6 +161,7 @@ nvcr_status nvcr_open(
         selected.provider.device_id = options->device_id;
         selected.codec.intra_qp = options->qp;
         if (options->gop_size != 0) selected.codec.gop_size = options->gop_size;
+        selected.codec.kept_states = options->kept_states;
         if (const auto numerics = text(options->numerics); !numerics.empty()) {
             selected.codec.numerics_profile = numerics;
         }
@@ -236,6 +242,15 @@ nvcr_status nvcr_request_keyframe(nvcr_context* context) {
     return guarded(context->error, [&] { return context->runtime.request_keyframe(); });
 }
 
+nvcr_status nvcr_recover(nvcr_context* context, int64_t last_pts) {
+    if (context == nullptr) return NVCR_ERROR_INVALID_ARGUMENT;
+    return guarded(context->error, [&]() -> nvcr::Result<void> {
+        auto recovered = context->runtime.recover(nvcr::Timestamp(last_pts));
+        if (!recovered) return recovered.error();
+        return {};
+    });
+}
+
 nvcr_status nvcr_set_bit_rate(nvcr_context* context, uint64_t bits_per_second) {
     if (context == nullptr) return NVCR_ERROR_INVALID_ARGUMENT;
     return guarded(context->error, [&] { return context->runtime.set_bit_rate(bits_per_second); });
@@ -269,6 +284,7 @@ nvcr_status nvcr_probe(const uint8_t* data, size_t size, nvcr_stream_info* info)
         }
         info->width = unit.value().width;
         info->height = unit.value().height;
+        info->kept_states = static_cast<uint8_t>(nvcr::kept_states(unit.value()));
         return copy_text(unit.value().model_id, info->model_id);
     });
 }

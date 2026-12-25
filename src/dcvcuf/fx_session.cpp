@@ -1,5 +1,6 @@
 #include "fx_session.hpp"
 
+#include "../codec/earlier_states.hpp"
 #include "../codec/fx_stages.hpp"
 #include "entropy/uf_rans_codec.hpp"
 #include "numerics.hpp"
@@ -165,6 +166,8 @@ public:
             }
             if (auto loaded = codec::fx::load(*session_, configuration, "dcvc-uf", needed, stages_); !loaded) return loaded.error();
             std::tie(image_, video_) = read_tables(configuration.artifacts.intra_engine_path / "tables.bin");
+            encoder_before_.keep(configuration.codec.kept_states);
+            decoder_before_.keep(configuration.codec.kept_states);
             return {};
         } catch (const std::exception& exception) {
             return fail(std::string("fx session initialization failed: ") + exception.what());
@@ -185,12 +188,16 @@ public:
     Result<void> reset() override { return session_->reset(); }
     Result<void> reset_encoder_state() override {
         encoder_ = {};
+        encoder_before_.clear();
         return queue_.finish();
     }
     Result<void> reset_decoder_state() override {
         decoder_ = {};
+        decoder_before_.clear();
         return {};
     }
+    Result<void> rewind_encoder(std::size_t units) override { return encoder_before_.restore(units, encoder_); }
+    Result<void> rewind_decoder(std::size_t units) override { return decoder_before_.restore(units, decoder_); }
 
     void set_decoder_skips_latents(bool skips) override { decoder_lowest_ = skips ? fx_lowest_coded_index : 0; }
 
@@ -609,6 +616,7 @@ private:
             encoded = finish(true, unit, z, g, qp);
         }
         encoder_ = {};
+        encoder_before_.clear();
         encoder_.frame = std::move(unit.reference);
         encoder_cadence_.intra();
         return encoded;
@@ -631,6 +639,7 @@ private:
             return shown(luma, chroma, 0, g, timestamp);
         }();
         decoder_ = {};
+        decoder_before_.clear();
         decoder_.frame = std::move(unit.reference);
         decoder_cadence_.intra();
         return shown_frame;
@@ -641,7 +650,10 @@ private:
     // after a reset, or of the last memory and feature. And its context, unless the provider can do that separately and
     // nothing needs it soon: a decoder leaves it to the time in which the host decodes symbols.
     void refer(Reference& reference, const Geometry& g, bool with_context) {
-        if (reference.ready) return;
+        if (reference.ready) {
+            if (with_context) add_context(reference, g);
+            return;
+        }
         Reference next;
         std::vector<Bind> in;
         next.stage = "p_reference_frame";
@@ -667,6 +679,12 @@ private:
         submit(next.stage, in, out);
         next.ready = true;
         reference = std::move(next);
+    }
+
+    void add_context(Reference& reference, const Geometry& g) {
+        if (reference.context) return;
+        reference.context = take(g.feature(ch_feature), false);
+        submit(reference.stage, {{reference.memory_name, &*reference.memory}}, {{"context", &*reference.context}});
     }
 
     // What a chunk leaves: its feature becomes the reference, and what the next chunk needs of it is submitted right
@@ -696,10 +714,7 @@ private:
         auto last = submit("p_prior",
                            {{"z_fixed", &z}, {"memory", &*reference.memory}, {"qp", &qp_t}, {"latent_ref", &ref}},
                            {{"q_dec", &q_dec}, {"indexes", &indexes}, {"means", &means}, {"reduced", &reduced}});
-        if (!reference.context) {
-            reference.context = take(g.feature(ch_feature), false);
-            submit(reference.stage, {{reference.memory_name, &*reference.memory}}, {{"context", &*reference.context}});
-        }
+        add_context(reference, g);
         Coded result;
         auto symbols = ahead ? take(latent, false) : take(latent, true, for_symbols);
         if (y != nullptr) result.rows.push_back(take(latent, true, api::TensorDataType::int16));
@@ -768,6 +783,12 @@ private:
         }
     }
 
+    // Before the state is replaced. Where a stage can compute the context alone, that is done again if it is needed.
+    void keep(Reference state, codec::EarlierStates<Reference>& before) {
+        if (session_->splits_stages()) state.context.reset();
+        before.add(std::move(state));
+    }
+
     Result<Encoded> encode_p(std::span<const Frame> frames, std::uint32_t qp, bool reset) {
         const auto g = Geometry::of(frames.front().width(), frames.front().height());
         refer(encoder_, g, true);
@@ -777,6 +798,7 @@ private:
         if (whole_units_) {
             const auto analysed = analyse("p_encode", in, g);
             const auto unit = chunk(encoder_, g, qp, analysed.z, &analysed.y, nullptr);
+            keep(encoder_, encoder_before_);
             advance(encoder_, encoder_cadence_, unit.reference, reset, g, true);
             return finish(false, unit, analysed, g, qp);
         }
@@ -784,6 +806,7 @@ private:
         run("p_encode", in, {{"y", &y}});
         const auto z = hyper(y, g, "p_hyper_analysis");
         const auto unit = chunk(encoder_, g, qp, z_fixed(z, g), &y, nullptr);
+        keep(encoder_, encoder_before_);
         advance(encoder_, encoder_cadence_, unit.reference, reset, g, true);
         return finish(false, unit, z, g, qp);
     }
@@ -799,6 +822,7 @@ private:
         auto luma = take({1, static_cast<std::int64_t>(group), g.ph, g.pw}, true, api::TensorDataType::uint8);
         auto chroma = take({1, 2 * static_cast<std::int64_t>(group), g.ph / 2, g.pw / 2}, true, api::TensorDataType::uint8);
         const auto done = submit("p_display", {{"feature", &unit.reference}}, {{"luma", &luma}, {"chroma", &chroma}});
+        keep(decoder_, decoder_before_);
         advance(decoder_, decoder_cadence_, unit.reference, reset, g, false);
         check(queue_.wait(done));
         std::vector<Frame> frames;
@@ -837,6 +861,8 @@ private:
     std::array<std::array<std::array<std::optional<UfRansCodec>, static_cast<std::size_t>(max_entropy_parallel)>, 2>, 2> coders_;
     Reference encoder_;
     Reference decoder_;
+    codec::EarlierStates<Reference> encoder_before_;
+    codec::EarlierStates<Reference> decoder_before_;
     Cadence encoder_cadence_;
     Cadence decoder_cadence_;
     int decoder_lowest_{0};  // the entropy index from which on the decoded sequence codes its elements

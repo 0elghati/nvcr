@@ -107,6 +107,10 @@ Result<void> apply_setting(
         auto parsed = parse_integer<std::uint32_t>(value, key);
         if (!parsed) return parsed.error();
         configuration.codec.gop_size = parsed.value();
+    } else if (key == "kept_states") {
+        auto parsed = parse_integer<std::uint32_t>(value, key);
+        if (!parsed) return parsed.error();
+        configuration.codec.kept_states = parsed.value();
     } else if (key == "memory_pool_bytes") {
         auto parsed = parse_integer<std::size_t>(value, key);
         if (!parsed) return parsed.error();
@@ -289,6 +293,9 @@ Result<void> ConfigurationLoader::validate(const RuntimeConfiguration& configura
     }
     if (normalized.codec.gop_size == 0) {
         return Error(ErrorCode::invalid_argument, "gop_size must be greater than zero", "configuration");
+    }
+    if (normalized.codec.kept_states > CodecConfiguration::maximum_kept_states) {
+        return Error(ErrorCode::invalid_argument, "kept_states must be in [0, 64]", "configuration");
     }
     if (normalized.codec.intra_qp >= 64) {
         return Error(ErrorCode::invalid_argument, "intra_qp must be in [0, 63]", "configuration");

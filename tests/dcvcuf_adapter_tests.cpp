@@ -44,6 +44,8 @@ class StandInSession final : public dcvcuf::ExecutionSession {
 public:
     std::vector<bool> resets;  // the reset flag of every encoded group,
     std::vector<std::uint32_t> qps;  // and the QP of every unit
+    std::vector<std::size_t> rewound;  // how far the encoder went back each time,
+    std::vector<std::size_t> followed;  // and the decoder
 
     Result<dcvcuf::Encoded> encode_intra(const Frame&, std::uint32_t qp) override {
         qps.push_back(qp);
@@ -65,6 +67,14 @@ public:
         std::vector<Frame> frames;
         for (const auto timestamp : timestamps) frames.push_back(picture(timestamp.count()));
         return frames;
+    }
+    Result<void> rewind_encoder(std::size_t units) override {
+        rewound.push_back(units);
+        return {};
+    }
+    Result<void> rewind_decoder(std::size_t units) override {
+        followed.push_back(units);
+        return {};
     }
     Result<void> reset_encoder_state() override { return {}; }
     Result<void> reset_decoder_state() override { return {}; }
@@ -91,9 +101,10 @@ struct Run {
     std::vector<Packet> packets;
 };
 
-codec::Sessions open(std::uint32_t gop, std::shared_ptr<StandInSession> engine) {
+codec::Sessions open(std::uint32_t gop, std::shared_ptr<StandInSession> engine, std::uint32_t kept_states = 0) {
     RuntimeConfiguration configuration;
     configuration.codec.gop_size = gop;
+    configuration.codec.kept_states = kept_states;
     auto adapter = dcvcuf::make_adapter();
     return std::move(adapter.value()->create_sessions(configuration, std::move(engine)).value());
 }
@@ -250,11 +261,112 @@ void live_control() {
     check(refused_requests == 0 && refused_frames == 0, "requests from another thread do not disturb encoding");
 }
 
+// A receiver that lost groups: which ones it refuses, and from where the encoder goes on.
+void recovery() {
+    auto engine = std::make_shared<StandInSession>();
+    auto sender = open(65528, engine, 3);
+    auto receiver = open(65528, std::make_shared<StandInSession>());
+    std::vector<Packet> sent;
+    std::int64_t time = 0;
+    const auto next = [&](int pictures = 8) {
+        for (int index = 0; index < pictures; ++index, time += 10) {
+            check(static_cast<bool>(sender.encoder->send_frame(picture(time))), "a frame is accepted");
+        }
+        sent.push_back(sender.encoder->receive_access_unit().value());
+        return sent.back();
+    };
+    const auto decoded = [&](const Packet& packet) {
+        auto taken = receiver.decoder->send_access_unit(packet);
+        while (receiver.decoder->receive_frame()) {}
+        if (!taken) check(taken.error().code() == ErrorCode::missing_reference, "a group after a lost one names the reason");
+        return static_cast<bool>(taken);
+    };
+    check(decoded(next(1)), "the intra unit arrives");
+    next();  // and the first group does not
+    check(!decoded(next()) && !decoded(next()), "nothing after a lost group decodes");
+    check(sender.encoder->return_to(Timestamp(5)).value() && engine->rewound == std::vector<std::size_t>{3},
+          "the encoder goes back to the last picture decoded");
+    const auto repair = next();
+    check(decoded(repair) && !decoded(repair) && decoded(next()), "and the receiver goes on from there, with each group once");
+    check(sender.encoder->return_to(Timestamp(time - 10)).value() && engine->rewound.size() == 1U,
+          "with nothing lost there is nothing to do");
+    const auto last = time - 10;
+    for (int group = 0; group < 4; ++group) next();
+    check(!sender.encoder->return_to(Timestamp(last)).value() && engine->rewound.size() == 1U,
+          "a state that is too old is gone, and nothing changes");
+    check(!sender.encoder->return_to(Timestamp(-1)).value(), "nor is there one from before the first picture");
+    check(!decoded(next()), "so the receiver needs a keyframe");
+    // A recording of all that was sent, with the groups that the receiver lost, plays with as many kept states.
+    auto playing = std::make_shared<StandInSession>();
+    auto player = open(65528, playing, 3);
+    std::size_t pictures = 0;
+    for (const auto& unit : sent) {
+        check(static_cast<bool>(player.decoder->send_access_unit(unit)), "a recording plays");
+        while (player.decoder->receive_frame()) ++pictures;
+    }
+    check(pictures == static_cast<std::size_t>(time / 10) && playing->followed == engine->rewound,
+          "without a gap, and goes back where the encoder did");
+
+    // However many groups are lost, 256 as well, the next one is not taken for the one after the last decoded.
+    check(static_cast<bool>(sender.encoder->reset()), "a reset starts a new sequence");
+    check(decoded(next(1)), "with an intra unit");
+    next();
+    bool none = true;
+    for (int group = 0; group < 300; ++group) none = !decoded(next()) && none;
+    check(none, "a group never passes for another one");
+    // Numbers go up to 65535 and start over.
+    check(static_cast<bool>(sender.encoder->reset()), "a reset starts a new sequence");
+    check(decoded(next(1)), "with an intra unit");
+    bool all = true;
+    for (int group = 0; group < 65600; ++group) {
+        all = decoded(next()) && all;
+        sent.clear();
+    }
+    check(all, "a sequence can be longer than the numbers");
+    next();
+    check(!decoded(next()), "a lost group shows there as well");
+
+    // Groups end at pictures 8, 16, ... The one that ends at 128 resets the memory. If it is lost, the next one does.
+    check(static_cast<bool>(sender.encoder->reset()), "a reset starts a new sequence");
+    next(1);
+    engine->resets.clear();
+    for (int group = 0; group < 17; ++group) next();
+    check(sender.encoder->return_to(Timestamp(time - 17 * 10)).value(), "the encoder goes back two groups");
+    for (int group = 0; group < 17; ++group) next();
+    std::vector<bool> resets(34);
+    resets[15] = resets[17] = resets[33] = true;
+    check(engine->resets == resets, "and resets the memory when the receiver needs it");
+
+    check(!open(8, engine).encoder->return_to(Timestamp(0)).value(), "an encoder that keeps no states never goes back");
+
+    // Through the runtime a state that is gone becomes a keyframe, after the open group.
+    RuntimeConfiguration configuration;
+    configuration.codec.gop_size = 65528;
+    configuration.codec.kept_states = 1;
+    auto runtime = Runtime::create(
+        configuration, std::move(dcvcuf::make_adapter().value()->create_sessions(configuration, engine).value()));
+    if (!runtime) return check(false, runtime.error().describe());
+    std::vector<std::pair<FrameType, std::int64_t>> units;
+    for (int index = 0; index < 29; ++index) {
+        if (index == 9) check(runtime.value().recover(Timestamp(0)).value(), "the runtime goes back");
+        if (index == 28) check(!runtime.value().recover(Timestamp(0)).value(), "or starts over");
+        check(static_cast<bool>(runtime.value().send_frame(picture(index * 10))), "a frame is accepted");
+        while (auto unit = runtime.value().receive_access_unit()) {
+            units.emplace_back(unit.value().frame_type(), unit.value().timestamp().count());
+        }
+    }
+    using enum FrameType;
+    check(units == std::vector<std::pair<FrameType, std::int64_t>>{
+                       {intra, 0}, {predicted, 10}, {predicted, 90}, {predicted, 170}, {predicted, 250}, {intra, 280}},
+          "with a keyframe only when it has to");
+}
+
 }  // namespace
 
 int main() {
     native_picture_sizes();
     compact_units();
+    recovery();
 
     const auto repeated = run(32, 100);
     check(repeated.keyframes == std::vector<int>{0, 33, 66, 99}, "GOP 32 repeats: a keyframe, then 32 pictures");

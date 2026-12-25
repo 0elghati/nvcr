@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -206,6 +207,49 @@ void check_round_trips(const fs::path& bundle, const std::string& codec) {
     }
 }
 
+// A viewer loses packets twice, the second time also the one that resets the codec's memory, and asks the sender to
+// recover. A recorder gets them all. Both must show the same pictures, bit for bit.
+void check_recovery(const fs::path& bundle, const std::string& codec) {
+    const bool groups = codec == "dcvc-uf";
+    const std::uint32_t reset = groups ? 16 : 65, span = groups ? 8 : 1, units = reset + 12;
+    auto configuration = value(nvcr::configuration_for(options(codec, bundle, 0, 0)));
+    auto viewer = value(nvcr::Runtime::create(configuration));
+    configuration.codec.gop_size = 65528;
+    configuration.codec.kept_states = 4;  // three lost packets and the one that shows it
+    auto sender = value(nvcr::Runtime::create(configuration));
+    auto recorder = value(nvcr::Runtime::create(configuration));
+    std::map<std::int64_t, nvcr::Frame> recorded;
+    std::uint32_t unit = 0, shown = 0, refused = 0, different = 0;
+    std::int64_t last = 0;
+    for (std::uint32_t index = 0; index < 1 + (units - 1) * span; ++index) {
+        value(sender.send_frame(picture(320, 192, index)));
+        for (auto packet = sender.receive_access_unit(); packet; packet = sender.receive_access_unit()) {
+            expect((packet.value().frame_type() == nvcr::FrameType::intra) == (unit == 0), codec + ": one keyframe is enough");
+            value(recorder.send_access_unit(packet.value()));
+            for (auto frame = recorder.receive_frame(); frame; frame = recorder.receive_frame()) {
+                recorded.emplace(frame.value().timestamp().count(), std::move(frame.value()));
+            }
+            const bool lost = (unit >= 3 && unit < 6) || (unit >= reset - 1 && unit < reset + 2);
+            ++unit;
+            if (lost) continue;
+            if (const auto taken = viewer.send_access_unit(packet.value()); !taken) {
+                expect(taken.error().code() == nvcr::ErrorCode::missing_reference, codec + ": " + taken.error().describe());
+                ++refused;
+                expect(value(sender.recover(nvcr::Timestamp(last))), codec + ": the sender goes back");
+                continue;
+            }
+            for (auto frame = viewer.receive_frame(); frame; frame = viewer.receive_frame()) {
+                last = frame.value().timestamp().count();
+                ++shown;
+                different += std::ranges::equal(frame.value().data(), recorded.at(last).data()) ? 0U : 1U;
+            }
+        }
+    }
+    expect(refused == 2 && recorded.size() == 1 + (units - 1) * span && shown == recorded.size() - 8U * span,
+           codec + ": the viewer misses the lost packets and one more each time, the recorder none");
+    expect(different == 0, codec + ": " + std::to_string(different) + " pictures differ after a recovery");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -219,7 +263,9 @@ int main(int argc, char* argv[]) {
         }
         for (int index = 1; index < argc; ++index) {
             const fs::path bundle = argv[index];
-            check_round_trips(bundle, fs::exists(bundle / "tables.bin") ? "dcvc-uf" : "dcvc-rt");
+            const auto codec = fs::exists(bundle / "tables.bin") ? "dcvc-uf" : "dcvc-rt";
+            check_round_trips(bundle, codec);
+            check_recovery(bundle, codec);
         }
     } catch (const std::exception& exception) {
         expect(false, exception.what());

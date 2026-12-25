@@ -450,6 +450,14 @@ void numerics_profile_contract() {
 
     configuration.codec.numerics_profile = std::string(nvcr::numerics::native);
     expect(nvcr::Runtime::create(configuration).has_value(), "a declared native profile is accepted");
+    configuration.codec.kept_states = 1;
+    auto keeping = nvcr::Runtime::create(configuration);
+    expect(!keeping && keeping.error().code() == nvcr::ErrorCode::incompatible_precision,
+           "native arithmetic keeps no earlier states");
+    configuration.codec.kept_states = nvcr::CodecConfiguration::maximum_kept_states + 1U;
+    keeping = nvcr::Runtime::create(configuration);
+    expect(!keeping && keeping.error().code() == nvcr::ErrorCode::invalid_argument, "and their number is limited");
+    configuration.codec.kept_states = 0;
 
     configuration.codec.numerics_profile = "nvcr.undeclared.v1";
     auto undeclared = nvcr::Runtime::create(configuration);

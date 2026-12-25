@@ -18,7 +18,8 @@ Result<void> StreamNumerics::set(std::optional<NumericsIdentity> identity) {
 }
 
 Result<std::vector<std::byte>> StreamNumerics::serialize_random_access(
-    AccessUnit access_unit, std::string codec_id, std::uint64_t index, std::size_t max_bytes) const {
+    AccessUnit access_unit, std::string codec_id, std::uint64_t index, std::uint32_t kept_states,
+    std::size_t max_bytes) const {
     access_unit.codec_id = std::move(codec_id);
     access_unit.codec_profile_id = payload_profile_;
     access_unit.decode_order_index = index;
@@ -29,6 +30,10 @@ Result<std::vector<std::byte>> StreamNumerics::serialize_random_access(
                           AccessUnitIO::required_section_flag, access_unit.payload},
         AccessUnitSection{static_cast<std::uint16_t>(AccessUnitSectionType::numerics_identity),
                           NumericsIdentityIO::format_version, AccessUnitIO::required_section_flag, section_}};
+    if (kept_states > 0) {
+        access_unit.sections.push_back({static_cast<std::uint16_t>(AccessUnitSectionType::codec_configuration), 1, 0,
+                                        {static_cast<std::byte>(kept_states)}});
+    }
     return AccessUnitIO::serialize_sectioned(access_unit, max_bytes);
 }
 

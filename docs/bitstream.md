@@ -72,13 +72,27 @@ states only what that unit does not:
 | Field | Size | Meaning |
 |---|---:|---|
 | Marker | 1 | `0xC3`; a full unit starts with `N` |
-| Effective QP | `u8` | 0–71 |
+| Effective QP | `u8` | 0–71 in bits 0–6; bit 7 says that a number and a distance follow |
+| Number | `u16` | only with bit 7: the unit's place in its sequence, modulo 65536; its random-access unit has 0 |
+| Distance | `u8` | only with bit 7: how many units back, 1–255, the one is that this unit builds on |
 | Payload | variable | codec payload, to the end of the unit |
 
 The model ID and dimensions are those of the last random-access unit, and the
 length comes from the container. A compact unit without a random-access unit
 before it is malformed. In a compact DCVC-RT unit the 20-byte `NVP1` header
 becomes one byte holding its flags. The three bytes replace 58.
+
+An encoder numbers its units if it keeps earlier states (`kept_states`, only under
+`nvcr.fx.v1`). Usually a unit builds on the one before it. After a receiver has lost
+units, `nvcr_recover` makes the next one build on the last that the receiver decoded.
+A decoder refuses a unit that builds on another state than its own, before it decodes
+anything and with an error of its own, and keeps its state. Readers from before numbers
+were added reject numbered units as malformed.
+
+The random-access unit of such a sequence has a codec configuration section, version 1:
+one byte with the number of states that the encoder keeps. A decoder that gets every unit
+that was sent, as from a recording, meets units that go back, and needs as many states
+to follow. A live receiver never does, because the sender goes back only to its last state.
 
 The payload of a compact DCVC-UF unit, a group of up to eight frames, has a head byte,
 the times of its frames, and the entropy stream:

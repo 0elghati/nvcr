@@ -48,6 +48,19 @@ struct Runtime::Impl final {
         }
         return packet;
     }
+
+    // Ends the sequence. What the codec still held back comes out before the next one.
+    Result<void> start_over() {
+        if (auto flushed = encoder->flush(); !flushed) return flushed;
+        for (;;) {
+            auto packet = receive_unit();
+            if (!packet) {
+                if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
+                return encoder->reset();
+            }
+            earlier.push_back(std::move(packet.value()));
+        }
+    }
 };
 
 Runtime::Runtime(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -74,6 +87,11 @@ Result<Runtime> Runtime::create(RuntimeConfiguration configuration) {
                      "runtime");
     }
     const bool exact = profile != nvcr::numerics::native;
+    if (configuration.codec.kept_states > 0 && profile != nvcr::numerics::fx_v1) {
+        return Error(ErrorCode::incompatible_precision,
+                     "an encoder can keep earlier states under " + std::string(nvcr::numerics::fx_v1) + " only",
+                     "runtime");
+    }
 
     if (!registry.compatible(configuration.codec.id, configuration.provider.id)) {
         return Error(
@@ -204,15 +222,27 @@ Result<void> Runtime::request_keyframe() {
         return Error(ErrorCode::invalid_state, "runtime is not ready", "runtime");
     }
     try {
-        if (auto flushed = impl_->encoder->flush(); !flushed) return flushed;
-        for (;;) {
-            auto packet = impl_->receive_unit();
-            if (!packet) {
-                if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
-                return impl_->encoder->reset();
-            }
-            impl_->earlier.push_back(std::move(packet.value()));
-        }
+        return impl_->start_over();
+    } catch (const std::exception& e) {
+        return Error(ErrorCode::backend_error, e.what(), "runtime");
+    } catch (...) {
+        return Error(ErrorCode::backend_error, "unknown backend failure", "runtime");
+    }
+}
+
+Result<bool> Runtime::recover(Timestamp last_decoded) {
+    if (!impl_) {
+        return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    if (impl_->state != RuntimeState::ready) {
+        return Error(ErrorCode::invalid_state, "runtime is not ready", "runtime");
+    }
+    try {
+        auto returned = impl_->encoder->return_to(last_decoded);
+        if (!returned || returned.value()) return returned;
+        if (auto started = impl_->start_over(); !started) return started.error();
+        return false;
     } catch (const std::exception& e) {
         return Error(ErrorCode::backend_error, e.what(), "runtime");
     } catch (...) {

@@ -1,5 +1,6 @@
 #include "fx_backend.hpp"
 
+#include "../codec/earlier_states.hpp"
 #include "../codec/fx_stages.hpp"
 #include "../common/json.hpp"
 #include "../deterministic/fx_program.hpp"
@@ -197,6 +198,8 @@ public:
             qp_ = configuration.codec.intra_qp;
             verify_ = configuration.codec.verify_encoder_reconstruction;
             gop_size_ = configuration.codec.gop_size;
+            encoder_before_.keep(configuration.codec.kept_states);
+            decoder_before_.keep(configuration.codec.kept_states);
             return {};
         } catch (const std::exception& exception) {
             return fail(std::string("fx backend initialization failed: ") + exception.what());
@@ -228,15 +231,23 @@ public:
         return session_->reset();
     }
     void reset() noexcept override {
-        encoder_.clear();
-        decoder_.clear();
+        reset_encoder();
+        reset_decoder();
     }
-    void reset_encoder() noexcept override { encoder_.clear(); }
-    void reset_decoder() noexcept override { decoder_.clear(); }
+    void reset_encoder() noexcept override {
+        encoder_.clear();
+        encoder_before_.clear();
+    }
+    void reset_decoder() noexcept override {
+        decoder_.clear();
+        decoder_before_.clear();
+    }
     Result<void> set_qp(std::uint32_t qp) override {
         qp_ = qp;
         return {};
     }
+    Result<void> rewind_encoder(std::size_t units) override { return encoder_before_.restore(units, encoder_); }
+    Result<void> rewind_decoder(std::size_t units) override { return decoder_before_.restore(units, decoder_); }
 
 private:
     using Tensors = std::vector<Bind>;
@@ -699,7 +710,7 @@ private:
             if (!picture) return picture.error();
             shown = std::move(picture.value());
         }
-        encoder_.clear();
+        reset_encoder();
         encoder_.frame = std::move(coded.value().picture);
         encoder_.semantics.commit(state, false);
         return CodecEncodeResult{std::move(payload.value()), std::move(shown), {}, qp_};
@@ -727,7 +738,7 @@ private:
         if (!ended) return ended.error();
         auto shown = display(decoded.value(), g, timestamp);
         if (!shown) return shown.error();
-        decoder_.clear();
+        reset_decoder();
         decoder_.frame = std::move(decoded.value().picture);
         decoder_.semantics.commit(state, false);
         return CodecDecodeResult{std::move(shown.value()), {}};
@@ -765,6 +776,13 @@ private:
         reference.shared = std::move(shared.value());
         reference.context = std::move(context);
         return {};
+    }
+
+    static void replace(Reference& current, codec::EarlierStates<Reference>& before, Reference next) {
+        std::swap(current, next);
+        next.shared.reset();  // can be computed again
+        next.context.reset();
+        before.add(std::move(next));
     }
 
     // Submits the next part of the context, if there is any left.
@@ -979,9 +997,9 @@ private:
             if (!picture) return picture.error();
             shown = std::move(picture.value());
         }
-        next.semantics = std::move(encoder_.semantics);
+        next.semantics = encoder_.semantics;
         next.semantics.commit(state, true);
-        encoder_ = std::move(next);
+        replace(encoder_, encoder_before_, std::move(next));
         return CodecEncodeResult{std::move(payload.value()), std::move(shown), {}, qp};
     }
 
@@ -1018,9 +1036,9 @@ private:
         if (auto done = queue_.wait(decoded.value().done); !done) return done.error();
         auto shown = display(decoded.value().luma, decoded.value().chroma, g, timestamp);
         if (!shown) return shown.error();
-        next.semantics = std::move(decoder_.semantics);
+        next.semantics = decoder_.semantics;
         next.semantics.commit(state, true);
-        decoder_ = std::move(next);
+        replace(decoder_, decoder_before_, std::move(next));
         return CodecDecodeResult{std::move(shown.value()), {}};
     }
 
@@ -1045,6 +1063,8 @@ private:
     PredictedOrchestration predicted_;
     Reference encoder_;
     Reference decoder_;
+    codec::EarlierStates<Reference> encoder_before_;
+    codec::EarlierStates<Reference> decoder_before_;
     std::uint32_t qp_{};
     std::uint32_t gop_size_{};
     bool verify_{};
