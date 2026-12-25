@@ -1,5 +1,3 @@
-#include "../cli/sequence_file.hpp"
-
 #include <nvcr/nvcr.hpp>
 
 #include <algorithm>
@@ -42,9 +40,10 @@ int main() {
         std::istringstream file(
             std::string(iteration % 2U == 0U ? "NVCS\1\0\0\0" : "NVCS\2\0\0\0", 8) +
             std::string(reinterpret_cast<const char*>(input.data()), input.size()));
-        nvcr::cli::SequenceReader reader(file);
+        nvcr::SequenceReader reader(file);
         static_cast<void>(reader.read_header());
         for (auto packet = reader.read(); packet && packet.value(); packet = reader.read()) {}
+        static_cast<void>(reader.seek(nvcr::Timestamp{static_cast<std::int64_t>(random())}));
     }
 
     nvcr::Packet packet(

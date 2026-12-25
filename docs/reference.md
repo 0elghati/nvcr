@@ -63,6 +63,28 @@ available to callers that require exactly one immediate output. The CLI uses
 the session lifecycle above so it can drive delayed and multi-output codecs.
 Calls are serialized per runtime because codec state is mutable.
 
+## Recordings
+
+`SequenceWriter` and `SequenceReader` handle the [`.nvcr` files](bitstream.md#development-sequence-file-nvcs-version-2)
+of the CLI, so an application needs no parser of its own and reads files from earlier
+versions too:
+
+```cpp
+std::ifstream file("clip.nvcr", std::ios::binary);
+nvcr::SequenceReader reader(file);
+if (!reader.read_header()) return not_a_recording();
+for (;;) {
+    auto packet = reader.read();
+    if (!packet) return report(packet.error());  // damaged, or cut off
+    if (!packet.value()) break;                  // the end
+    play(*packet.value());
+}
+```
+
+To play from another time, reset the decoder and call `reader.seek(time)`. The next packet is
+then the last keyframe that is not after that time; decode from there and show the pictures
+from `time` on.
+
 ## Construction and registration
 
 `nvcr/open.hpp` covers the common case: `register_builtin_components()`, then

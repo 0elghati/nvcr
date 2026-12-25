@@ -1,5 +1,4 @@
 #include <nvcr/nvcr.hpp>
-#include "../cli/sequence_file.hpp"
 #include "payload.hpp"
 #include <filesystem>
 #include <fstream>
@@ -46,7 +45,7 @@ int main(int argc, char** argv) {
         nvcr::dcvcrt::compact_predicted_payload(
             nvcr::dcvcrt::make_predicted_payload(64, 64, 29, false, true, entropy))});
     std::ofstream out(std::filesystem::path(argv[1]) / "compact.nvcr", std::ios::binary);
-    nvcr::cli::SequenceWriter writer(out);
+    nvcr::SequenceWriter writer(out);
     if (!intra || !predicted || !writer.write_header() ||
         !writer.write({intra.value(), nvcr::Timestamp{0}, nvcr::FrameType::intra}) ||
         !writer.write({predicted.value(), nvcr::Timestamp{40'000}, nvcr::FrameType::predicted})) return 1;

@@ -120,6 +120,7 @@ target_sources(
         src/bitstream/access_unit.cpp
         src/bitstream/numerics_identity.cpp
         src/bitstream/packet_io.cpp
+        src/bitstream/sequence_file.cpp
         src/artifacts/catalog.cpp
         src/artifacts/resolver.cpp
         src/codec/sequence_state.cpp

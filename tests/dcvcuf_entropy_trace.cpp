@@ -22,8 +22,6 @@
 
 #include "diagnostics.hpp"
 
-#include "../cli/sequence_file.hpp"
-
 #include <nvcr/dcvcrt/backend.hpp>
 #include <nvcr/dcvcuf/backend.hpp>
 #include <nvcr/nvcr.hpp>
@@ -183,7 +181,7 @@ int run(char** argv) {
 
     std::ifstream stream(input, std::ios::binary);
     if (!stream) fail("cannot open " + input.string());
-    nvcr::cli::SequenceReader reader(stream);
+    nvcr::SequenceReader reader(stream);
     if (!reader.read_header()) fail("unsupported NVCR sequence header");
     std::ofstream yuv(decoded, std::ios::binary | std::ios::trunc);
     if (!yuv) fail("cannot create " + decoded.string());
