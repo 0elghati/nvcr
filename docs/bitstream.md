@@ -73,7 +73,7 @@ states only what that unit does not:
 |---|---:|---|
 | Marker | 1 | `0xC3`; a full unit starts with `N` |
 | Effective QP | `u8` | 0–71 in bits 0–6; bit 7 says that a number and a distance follow |
-| Number | `u8` | only with bit 7: the unit's place in its sequence, modulo 256; its random-access unit has 0 |
+| Number | `u16` | only with bit 7: the unit's place in its sequence, modulo 65536; its random-access unit has 0 |
 | Distance | `u8` | only with bit 7: how many units back, 1–255, the one is that this unit builds on |
 | Payload | variable | codec payload, to the end of the unit |
 

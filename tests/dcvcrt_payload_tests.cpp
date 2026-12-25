@@ -139,7 +139,7 @@ int recovery_test() {
         packets.push_back(std::move(encoder.receive_access_unit().value()));
     }
     // Marker, QP, number, distance and flags replace the 20-byte payload header.
-    if (packets[1].size() != encoded[1].size() - 20 + 5) return fail("a numbered unit has unexpected overhead");
+    if (packets[1].size() != encoded[1].size() - 20 + 6) return fail("a numbered unit has unexpected overhead");
     for (const auto& [index, decodes] : {std::pair{0, true}, {1, true}, {4, false}, {5, true}, {4, false}, {6, true}}) {
         auto sent = decoder.send_access_unit(packets[static_cast<std::size_t>(index)]);
         if (static_cast<bool>(sent) != decodes) return fail("a receiver took the wrong unit, or refused the right one");

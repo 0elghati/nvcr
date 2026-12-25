@@ -88,7 +88,8 @@ private:
     std::deque<Unit> units_;  // the newest first
 };
 
-// The units whose states a decoder has, likewise. Their numbers are modulo 256.
+// The units whose states a decoder has, likewise. Their numbers are modulo 65536: more units than that would have to be
+// lost, with nobody noticing, before a number could stand for another unit.
 class DecodedUnits final {
 public:
     explicit DecodedUnits(std::size_t kept) : kept_(kept) {}

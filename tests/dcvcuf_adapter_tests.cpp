@@ -307,11 +307,21 @@ void recovery() {
     check(pictures == static_cast<std::size_t>(time / 10) && playing->followed == engine->rewound,
           "without a gap, and goes back where the encoder did");
 
-    // Numbers go up to 255 and start over.
+    // However many groups are lost, 256 as well, the next one is not taken for the one after the last decoded.
+    check(static_cast<bool>(sender.encoder->reset()), "a reset starts a new sequence");
+    check(decoded(next(1)), "with an intra unit");
+    next();
+    bool none = true;
+    for (int group = 0; group < 300; ++group) none = !decoded(next()) && none;
+    check(none, "a group never passes for another one");
+    // Numbers go up to 65535 and start over.
     check(static_cast<bool>(sender.encoder->reset()), "a reset starts a new sequence");
     check(decoded(next(1)), "with an intra unit");
     bool all = true;
-    for (int group = 0; group < 300; ++group) all = decoded(next()) && all;
+    for (int group = 0; group < 65600; ++group) {
+        all = decoded(next()) && all;
+        sent.clear();
+    }
     check(all, "a sequence can be longer than the numbers");
     next();
     check(!decoded(next()), "a lost group shows there as well");

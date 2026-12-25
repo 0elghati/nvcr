@@ -111,8 +111,8 @@ public:
     // Compact predicted unit: the marker, the effective QP (u8) and the payload.
     // Its model identity and dimensions are those of the random-access unit that
     // opened the sequence, which the reader supplies. With a dependency it also
-    // carries decode_order_index and the distance to that one, a byte each; read
-    // back, both indexes are modulo 256.
+    // carries decode_order_index (u16) and the distance to that one (u8); read
+    // back, both indexes are modulo 65536.
     [[nodiscard]] static bool is_compact(std::span<const std::byte> bytes) noexcept;
     [[nodiscard]] static Result<std::vector<std::byte>> serialize_compact(
         const AccessUnit& access_unit,

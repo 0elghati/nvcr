@@ -23,10 +23,10 @@ constexpr std::uint32_t supported_v2_flags =
     v2_reset_state_flag | v2_random_access_flag | v2_discontinuity_flag;
 constexpr std::size_t fixed_header_bytes_v1 = 32U;
 constexpr std::size_t compact_header_bytes = 2;
-// In a compact unit's QP byte: two more bytes follow it, the unit's number and how many units back the one is that it
-// builds on.
+// In a compact unit's QP byte: three more bytes follow it, the unit's number (u16) and how many units back the one is
+// that it builds on (u8).
 constexpr std::uint8_t numbered_flag = 0x80U;
-constexpr std::size_t number_bytes = 2;
+constexpr std::size_t number_bytes = 3;
 constexpr std::size_t fixed_header_bytes_v2 = 64U;
 constexpr std::size_t section_table_entry_bytes_v2 = 16U;
 constexpr std::uint16_t codec_payload_section_type =
@@ -577,7 +577,7 @@ Result<std::vector<std::byte>> AccessUnitIO::serialize_compact(
         writer.write_u8(std::to_integer<std::uint8_t>(compact_marker));
         writer.write_u8(static_cast<std::uint8_t>(access_unit.qp | (numbered ? numbered_flag : 0U)));
         if (numbered) {
-            writer.write_u8(static_cast<std::uint8_t>(access_unit.decode_order_index));
+            writer.write_u16(static_cast<std::uint16_t>(access_unit.decode_order_index));
             writer.write_u8(static_cast<std::uint8_t>(distance));
         }
         writer.write_bytes(access_unit.payload);
@@ -607,10 +607,11 @@ Result<AccessUnit> AccessUnitIO::deserialize_compact(
             std::to_integer<std::uint32_t>(bytes[1]) & ~std::uint32_t{numbered_flag}, FrameType::predicted, false,
             {payload.begin(), payload.end()}};
         if (numbered) {
-            const auto distance = std::to_integer<std::uint8_t>(bytes[3]);
+            const auto distance = std::to_integer<std::uint32_t>(bytes[4]);
             if (distance == 0U) return malformed("compact access unit builds on itself");
-            output.decode_order_index = std::to_integer<std::uint8_t>(bytes[2]);
-            output.dependencies = {static_cast<std::uint8_t>(output.decode_order_index - distance)};
+            output.decode_order_index =
+                std::to_integer<std::uint32_t>(bytes[2]) | std::to_integer<std::uint32_t>(bytes[3]) << 8U;
+            output.dependencies = {static_cast<std::uint16_t>(output.decode_order_index - distance)};
         }
         auto valid = validate_v1_fields(output);
         if (!valid) return malformed(std::string(valid.error().message()));
