@@ -207,8 +207,8 @@ before large allocation.
 
 ## Development sequence file: `NVCS` version 2
 
-The CLI writes a streaming sequence header, `NVCS`, version `2` (`u16`) and zero
-flags (`u16`), followed by one record per access unit:
+A recording, `.nvcr`. It starts with a streaming sequence header, `NVCS`, version `2`
+(`u16`) and zero flags (`u16`), followed by one record per access unit:
 
 | Field | Size | Meaning |
 |---|---:|---|
@@ -220,7 +220,12 @@ flags (`u16`), followed by one record per access unit:
 Varints are little-endian base 128 with at most 64 bits. The period is the
 difference between consecutive timestamps; both start at zero, so a constant
 frame rate costs one byte per record. Records carry no packet metadata, and the
-writer refuses a packet that has some. The CLI reads versions 1 and 2.
+writer refuses a packet that has some.
+
+Applications don't need to parse this. `SequenceWriter` and `SequenceReader` in
+[`nvcr/bitstream/sequence_file.hpp`](../include/nvcr/bitstream/sequence_file.hpp), which the
+CLI uses too, write version 2 and read versions 1 and 2. See
+[Recordings](reference.md#recordings).
 
 ### `NVCS` version 1
 

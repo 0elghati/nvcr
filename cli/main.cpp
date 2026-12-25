@@ -4,7 +4,6 @@
 #include <cuda_runtime_api.h>
 #endif
 
-#include "sequence_file.hpp"
 #include "session_driver.hpp"
 
 #include <algorithm>
@@ -706,7 +705,7 @@ bool warm_encoder(const Options& options, nvcr::Runtime& runtime, std::ifstream&
 }
 
 bool warm_decoder(const Options& options, nvcr::Runtime& runtime,
-                  nvcr::cli::SequenceReader& reader, std::optional<nvcr::Packet>& packet) {
+                  nvcr::SequenceReader& reader, std::optional<nvcr::Packet>& packet) {
     if (options.warmup_frames == 0) return true;
     // Count decoded frames, not access units: one grouped access unit may
     // carry several frames.
@@ -764,7 +763,7 @@ int encode(const Options& options) {
         return 1;
     }
     std::ofstream output(options.output, std::ios::binary | std::ios::trunc);
-    nvcr::cli::SequenceWriter writer(output);
+    nvcr::SequenceWriter writer(output);
     if (!output || !writer.write_header()) {
         std::cerr << "nvcr: cannot create output: " << options.output << '\n';
         return 1;
@@ -870,7 +869,7 @@ int decode(const Options& options) {
         std::cerr << "nvcr: cannot open input: " << options.input << '\n';
         return 1;
     }
-    nvcr::cli::SequenceReader reader(input);
+    nvcr::SequenceReader reader(input);
     if (!reader.read_header()) {
         std::cerr << "nvcr: invalid or unsupported NVCR sequence header\n";
         return 1;

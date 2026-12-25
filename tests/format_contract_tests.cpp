@@ -1,5 +1,3 @@
-#include "../cli/sequence_file.hpp"
-
 #include <nvcr/nvcr.hpp>
 
 #include <algorithm>
@@ -11,6 +9,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -248,6 +247,74 @@ std::string file_v1(const std::vector<nvcr::Packet>& packets) {
     return file;
 }
 
+void sequence_seek() {
+    // 40 packets 10 ms apart, of growing size, with keyframes at 50, 120 and 300 ms.
+    std::vector<nvcr::Packet> packets;
+    std::ostringstream output;
+    nvcr::SequenceWriter writer(output);
+    expect(writer.write_header(), "sequence header is written");
+    for (std::size_t index = 0; index < 40; ++index) {
+        const bool keyframe = index == 5 || index == 12 || index == 30;
+        packets.emplace_back(
+            std::vector<std::byte>(1 + index * 20, static_cast<std::byte>(index)),
+            nvcr::Timestamp{static_cast<std::int64_t>(index) * 10'000},
+            keyframe ? nvcr::FrameType::intra : nvcr::FrameType::predicted);
+        expect(writer.write(packets.back()).has_value(), "sequence record is written");
+    }
+    const auto v2 = output.str();
+    // Forwards, backwards, before the first keyframe, on one, just before one, and after the end.
+    constexpr std::array<std::pair<std::int64_t, std::size_t>, 6> seeks{
+        {{130'000, 12}, {60'000, 5}, {0, 5}, {300'000, 30}, {299'999, 12}, {900'000, 30}}};
+    for (const auto& file : {v2, file_v1(packets)}) {
+        std::istringstream input(file);
+        nvcr::SequenceReader reader(input);
+        expect(reader.read_header(), "sequence header is accepted");
+        for (const auto& [time, first] : seeks) {
+            expect(reader.seek(nvcr::Timestamp{time}), "a recording with keyframes can seek");
+            for (std::size_t index = first; index < packets.size(); ++index) {
+                auto read = reader.read();
+                expect(read && read.value() && read.value()->timestamp() == packets[index].timestamp() &&
+                           std::ranges::equal(read.value()->data(), packets[index].data()),
+                       "packets go on in order after a seek");
+            }
+            auto end = reader.read();
+            expect(end && !end.value(), "the end stays clean after a seek");
+        }
+        reader.rewind();
+        auto read = reader.read();
+        expect(read && read.value() && read.value()->timestamp() == nvcr::Timestamp{0},
+               "rewind goes to the first packet");
+    }
+
+    // Times that go back: the answer does not depend on how much was read before.
+    std::ostringstream back;
+    nvcr::SequenceWriter again(back);
+    expect(again.write_header(), "sequence header is written");
+    for (const auto& [time, type] : {std::pair{0, nvcr::FrameType::intra}, {200, nvcr::FrameType::predicted},
+                                     {100, nvcr::FrameType::intra}, {300, nvcr::FrameType::predicted}}) {
+        expect(again.write({{std::byte{1}}, nvcr::Timestamp{time}, type}).has_value(), "sequence record is written");
+    }
+    std::istringstream steps(back.str());
+    nvcr::SequenceReader jumpy(steps);
+    expect(jumpy.read_header(), "sequence header is accepted");
+    for (const auto& [time, first] : {std::pair{150, 0}, {250, 100}, {150, 0}}) {
+        expect(jumpy.seek(nvcr::Timestamp{time}), "a recording with keyframes can seek");
+        auto packet = jumpy.read();
+        expect(packet && packet.value() && packet.value()->timestamp() == nvcr::Timestamp{first},
+               "a seek finds where the times first pass");
+    }
+
+    std::istringstream cut(v2.substr(0, v2.size() - 1));
+    nvcr::SequenceReader reader(cut);
+    expect(reader.read_header() && reader.seek(nvcr::Timestamp{900'000}), "a recording that was cut off can seek");
+    auto read = reader.read();
+    expect(read && read.value() && read.value()->timestamp() == nvcr::Timestamp{300'000},
+           "the last whole keyframe of a cut recording is found");
+    std::istringstream empty(v2.substr(0, 8));
+    nvcr::SequenceReader none(empty);
+    expect(none.read_header() && !none.seek(nvcr::Timestamp{0}), "without a keyframe there is nowhere to seek");
+}
+
 void sequence_file() {
     // Regular and irregular periods, a step back, and the extremes of the type.
     std::vector<nvcr::Packet> packets;
@@ -261,7 +328,7 @@ void sequence_file() {
             packets.empty() ? nvcr::FrameType::intra : nvcr::FrameType::predicted);
     }
     std::ostringstream output;
-    nvcr::cli::SequenceWriter writer(output);
+    nvcr::SequenceWriter writer(output);
     expect(writer.write_header(), "sequence header is written");
     std::vector<std::size_t> ends;
     for (const auto& packet : packets) {
@@ -274,7 +341,7 @@ void sequence_file() {
 
     for (const auto& file : {v2, file_v1(packets)}) {
         std::istringstream input(file);
-        nvcr::cli::SequenceReader reader(input);
+        nvcr::SequenceReader reader(input);
         expect(reader.read_header(), "sequence header is accepted");
         for (int pass = 0; pass < 2; ++pass) {
             for (const auto& packet : packets) {
@@ -291,7 +358,7 @@ void sequence_file() {
     }
     for (std::size_t size = 9; size < ends[1]; ++size) {
         std::istringstream input(v2.substr(0, size));
-        nvcr::cli::SequenceReader reader(input);
+        nvcr::SequenceReader reader(input);
         expect(reader.read_header(), "truncated file keeps its header");
         auto read = reader.read();
         if (size > ends[0]) read = reader.read();
@@ -300,7 +367,7 @@ void sequence_file() {
     for (const auto& bad : {std::string("NVCS\3\0\0\0", 8), std::string("NVCS\2\0\1\0", 8),
                             std::string("NVCS\2", 5)}) {
         std::istringstream input(bad);
-        expect(!nvcr::cli::SequenceReader(input).read_header(), "unknown sequence header is rejected");
+        expect(!nvcr::SequenceReader(input).read_header(), "unknown sequence header is rejected");
     }
     const std::string header("NVCS\2\0\0\0", 8);
     for (const auto& bad : {header + std::string(10, '\xff') + '\1',       // size over 64 bits
@@ -308,7 +375,7 @@ void sequence_file() {
                             header + std::string("\0\0\0", 3),             // empty packet
                             header + "\xff\xff\xff\xff\x7f" + std::string(8, '\0')}) {  // over the limit
         std::istringstream input(bad);
-        nvcr::cli::SequenceReader reader(input);
+        nvcr::SequenceReader reader(input);
         expect(reader.read_header() && !reader.read(), "malformed record is rejected");
     }
     nvcr::Packet tagged({std::byte{1}}, nvcr::Timestamp{0}, nvcr::FrameType::intra, {{"key", "value"}});
@@ -322,6 +389,7 @@ int main() {
     v2_roundtrip_and_prefix();
     malformed_and_bounds();
     compact_unit();
+    sequence_seek();
     sequence_file();
     if (failures == 0) {
         std::cout << "NVCR format contract tests passed\n";

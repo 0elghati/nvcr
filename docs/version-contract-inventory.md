@@ -38,7 +38,7 @@ boundary that must enforce it.
 
 | Identity | Owner and current location | Current rule and consumers | Finding |
 |---|---|---|---|
-| `.nvcr` sequence wrapper | CLI-local `NVCS` header, written as version 2, flags 0 | Versions 1 and 2 are read; followed by length-delimited records | Keep separate from the codec stream. It is a development/application wrapper, not a media container contract. |
+| `.nvcr` sequence wrapper | `SequenceWriter` and `SequenceReader`, `NVCS` header, written as version 2, flags 0 | Versions 1 and 2 are read; followed by length-delimited records | Keep separate from the codec stream. It is a development/application wrapper, not a media container contract. |
 | Packet envelope | `PacketIO`, `NVCR` magic, version 1 | Exact version match | Keep separate from NVAU. It carries packet metadata and an opaque data blob. |
 | Common access unit | `AccessUnitIO`, `NVAU` wire versions 1 and 2, and the compact predicted unit | Exact dispatch to the v1 or sectioned-v2 parser; unknown versions fail. A compact unit has its own first byte and reader, and inherits from its sequence | This is the real common stream-format version. It should be the only common envelope version used for parser dispatch. |
 | Configured stream version | `StreamFormatVersion{major, minor}` in `RuntimeConfiguration` and `AccessUnit` | Reconciled with legacy configuration fields, but not parsed from config files, validated, serialized, or used to select the NVAU writer | Deprecate the inert representation or connect it to an explicit writer/parser policy. Do not keep two stream-version systems. |

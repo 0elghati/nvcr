@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvcr/bitstream/access_unit.hpp"
+#include "nvcr/bitstream/sequence_file.hpp"
 #include "nvcr/bitstream/packet_io.hpp"
 #include "nvcr/artifacts/resolver.hpp"
 #include "nvcr/artifacts/catalog.hpp"
