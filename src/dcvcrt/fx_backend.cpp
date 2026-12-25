@@ -529,8 +529,10 @@ private:
         const auto height = static_cast<std::size_t>(g.height);
         const auto stride = static_cast<std::size_t>(g.padded_width);
         const auto plane = static_cast<std::size_t>(g.padded_height) / 2 * (stride / 2);
-        std::vector<std::byte> bytes(width * height * 3 / 2);
-        auto* out = bytes.data();
+        auto frame = Frame::create(static_cast<std::uint32_t>(g.width), static_cast<std::uint32_t>(g.height),
+                                   PixelFormat::yuv420p8, timestamp);
+        if (!frame) return frame;
+        auto* out = frame.value().data().data();
         const auto* y = luma.handle->host_bytes().data();
         for (std::size_t row = 0; row < height; ++row, out += width) std::copy_n(y + row * stride, width, out);
         const auto* c = chroma.handle->host_bytes().data();
@@ -539,8 +541,7 @@ private:
                 std::copy_n(c + part * plane + row * (stride / 2), width / 2, out);
             }
         }
-        return Frame::copy_from(static_cast<std::uint32_t>(g.width), static_cast<std::uint32_t>(g.height),
-                                PixelFormat::yuv420p8, bytes, timestamp);
+        return frame;
     }
 
     // Only its size matters (stages crop to it); zeros keep it inside the profile's range.
