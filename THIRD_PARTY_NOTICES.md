@@ -52,10 +52,20 @@ relies on from `common_cu.h`, `common_cutlass.h` and `def_const.h`.
 CUDA and TensorRT are external NVIDIA components discovered by CMake. Their
 licenses and redistribution terms are not replaced by NVCR documentation.
 NVCR binary packaging does not include CUDA, TensorRT, checkpoints, ONNX graphs,
-or TensorRT plans. One exception: `nvcr` in the `linux-x86_64-cuda` package contains
+or TensorRT plans. One exception: `libnvcr.so` in the `linux-x86_64-cuda` package contains
 NVIDIA's CUDA runtime library (`libcudart_static.a`, Copyright (c) NVIDIA
 Corporation), which Attachment A of the CUDA toolkit's licence lists as
 distributable. NVIDIA's terms apply to it.
+
+## FFmpeg
+
+`nvcr-ffmpeg` and `nvcr-ffprobe` in the `linux-x86_64-cuda` package are FFmpeg 8.1.2,
+Copyright (c) the FFmpeg developers, under the GNU Lesser General Public License, version
+2.1 or later (`third_party/ffmpeg/COPYING.LGPLv2.1` in the package). They are built without
+FFmpeg's GPL and nonfree parts. The source is `ffmpeg-8.1.2.tar.xz` on the package's release
+page and at <https://ffmpeg.org/releases/>. NVCR's changes, under the same license, and the
+script that builds the binaries from it are in the package's `share/nvcr/ffmpeg` and in
+`integrations/ffmpeg` here. NVIDIA's codec headers (MIT License) are used in the build.
 
 ## Test sequences and datasets
 

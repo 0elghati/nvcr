@@ -1,6 +1,6 @@
 # DCVC-RT stream format 1 (`dcvc-rt.v1`)
 
-Status: frozen with NVCR 1.10.0, for streams under `nvcr.fx.v1`.
+Status: frozen with NVCR 1.11.0, for streams under `nvcr.fx.v1`.
 
 ## The promise
 
@@ -90,7 +90,7 @@ memory; bit 2: skipped latents. Other bits are zero in both.
   upstream DCVC-RT, and it ends in the state it began with. A decoder reports any other
   end as damage.
 
-The order of the symbols and the coder itself are defined by the sources of NVCR 1.10.0,
+The order of the symbols and the coder itself are defined by the sources of NVCR 1.11.0,
 `src/dcvcrt/fx_backend.cpp` and the pinned upstream coder that `RansCodec` wraps. This page does not
 replace them for someone who writes an independent decoder.
 

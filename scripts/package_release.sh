@@ -95,6 +95,18 @@ required_files=(
     share/doc/nvcr/third_party/dcvc_rans/LICENSE.MIT
     share/doc/nvcr/third_party/dcvc_rans/NOTICE.txt
 )
+if [[ "$platform" == linux-x86_64-cuda ]]; then
+    required_files+=(
+        bin/nvcr-ffmpeg
+        bin/nvcr-ffprobe
+        lib/libnvcr.so
+        lib/pkgconfig/nvcr.pc
+        share/nvcr/ffmpeg/build.sh
+        share/nvcr/ffmpeg/libnvcr.c
+        share/nvcr/ffmpeg/register.patch
+        share/doc/nvcr/third_party/ffmpeg/COPYING.LGPLv2.1
+    )
+fi
 for required in "${required_files[@]}"; do
     if [[ ! -f "$package_root/$required" ]]; then
         echo "release install is missing required file: $required" >&2
@@ -123,11 +135,18 @@ if [[ "$elf_machine" != "$expected_machine" ]]; then
     exit 1
 fi
 if [[ "$platform" == linux-x86_64-cuda ]]; then
-    # This package promises to need nothing of NVIDIA's but the driver.
-    needed="$(readelf -d "$package_root/bin/nvcr" | grep NEEDED)"
-    if ! grep -q 'libcuda\.so' <<<"$needed" || grep -Eq 'libcudart|libnvinfer' <<<"$needed"; then
+    # This package promises to need nothing but the NVIDIA driver and what every Ubuntu has.
+    needed="$(readelf -d "$package_root"/bin/nvcr{,-ffmpeg,-ffprobe} "$package_root/lib/libnvcr.so" |
+        sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u)"
+    allowed='lib(nvcr|cuda|stdc\+\+|gcc_s|m|c|z|dl|rt|pthread)\.so\.[0-9]+|ld-linux-x86-64\.so\.2'
+    if ! grep -qx 'libcuda\.so\.1' <<<"$needed" || grep -Evxq "$allowed" <<<"$needed"; then
         echo "release nvcr is not a build with the cuda provider alone; it needs:" >&2
         echo "$needed" >&2
+        exit 1
+    fi
+    ffmpeg_reported="$("$package_root/bin/nvcr-ffmpeg" -version; "$package_root/bin/nvcr-ffmpeg" -v error -encoders)"
+    if [[ "$ffmpeg_reported" != *" libnvcr "* || "$ffmpeg_reported" =~ --enable-(gpl|nonfree) ]]; then
+        echo "release nvcr-ffmpeg lacks the libnvcr encoder, or has parts that must not be passed on" >&2
         exit 1
     fi
 fi
