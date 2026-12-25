@@ -30,7 +30,7 @@ A file says which codec it needs, so decoding takes only the engine options.
 
 On Ubuntu 24.04 with an NVIDIA GPU from the RTX 30 series on and its driver, the
 [package for the driver alone](installation.md#package-without-cuda-and-tensorrt) has everything,
-from NVCR 1.10.0 on:
+from NVCR 1.11.0 on:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/0elghati/nvcr/main/scripts/install.sh

@@ -11,7 +11,6 @@
 //
 // With --write it makes the other files. Never do that for files that a release could play: add new ones.
 
-#include "../cli/sequence_file.hpp"
 #include "common/sha256.hpp"
 
 #include <nvcr/nvcr.hpp>
@@ -73,7 +72,7 @@ struct Decoded final {
 
 Decoded decode(const fs::path& bundle, const fs::path& file) {
     std::ifstream input(file, std::ios::binary);
-    nvcr::cli::SequenceReader reader(input);
+    nvcr::SequenceReader reader(input);
     if (!reader.read_header()) throw std::runtime_error("missing, or not a sequence file");
     std::optional<nvcr::Runtime> decoder;
     Decoded result;
@@ -100,7 +99,7 @@ void write_file(const fs::path& bundle, const fs::path& file, std::uint32_t widt
                 std::uint32_t pictures, std::uint32_t kept_states, void (*before)(nvcr::Runtime&, std::uint32_t)) {
     auto encoder = value(nvcr::Runtime::create(configuration(bundle, kept_states)));
     std::ofstream output(file, std::ios::binary);
-    nvcr::cli::SequenceWriter writer(output);
+    nvcr::SequenceWriter writer(output);
     if (!writer.write_header()) throw std::runtime_error("cannot write " + file.string());
     for (std::uint32_t index = 0; index < pictures; ++index) {
         before(encoder, index);
