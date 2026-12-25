@@ -60,16 +60,16 @@ Integers count 2^-`shift`.
 | `op` | Inputs | Result | Fields |
 |---|---|---|---|
 | `picture` | the luma of `n` pictures, and `2n` chroma planes of half its size, `uint8` | three channels per picture from 0 to 1, each chroma value repeated 2x2 | `centered` |
-| `bytes` | pictures of three channels each, numbers or `int32` | `uint8`: from channel `first` of each picture on, clamped to [0, 1], the means of `factor`x`factor` cells, times 255, rounded | `first`, `factor` 1 or 2, `centered`, `nearest`; for `int32` also `shift` |
+| `bytes` | pictures of three channels each, numbers or `int32` | `uint8`: from channel `first` of each picture on, clamped to [0, 1], the means of `factor`x`factor` cells, times 255, rounded to the nearest number | `first`, `factor` 1 or 2, `centered`; for `int32` also `shift` |
 | `real` | `int32` | the numbers they stand for | `shift` |
 | `round` | numbers | `int32`: the nearest whole numbers from -128 to 127 | `shift` |
 | `choose` | an encoder's values, their steps and means, and optionally their entropy indexes, all but the first `int32` | `int32`: `value / max(step, 1/2) - mean`, rounded, from -128 to 127 | `shift`, `groups`; with indexes also `skipped` |
 | `update` | the same with indexes, and optionally an earlier result | `int32`: the same, for all channels | `shift`, `groups`, `skipped` |
 | `rows` | symbols and entropy indexes, `int32` | `int16`: `symbol << 8 \| index` | |
 
-`centered` moves a picture's range to [-1/2, 1/2]; without the field it is 0 to 1. `nearest`
-rounds to the nearest number instead of down, and is the default for `factor` 1. Pictures
-of `int32` are converted exactly.
+`centered` moves a picture's range to [-1/2, 1/2]; without the field it is 0 to 1. Pictures of
+`int32` are converted exactly. NVCR up to 1.9.3 rounds `bytes` of `factor` 2 down unless the
+step has `nearest` 1, so packs keep that field; newer versions ignore it.
 
 `choose` and `update` code one spatial step. At a position in row `y` and column `x`, group
 `groups[2 (y mod 2) + x mod 2]` of the values' channels is active. The result of `choose`

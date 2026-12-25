@@ -38,12 +38,11 @@ struct View final {
 [[nodiscard]] cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out,
                                   cudaStream_t stream);
 [[nodiscard]] cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream);
-// The channels of each picture from `first` on, or the means of their 2x2 cells, rounded down or to the nearest.
+// The channels of each picture from `first` on, or the means of their 2x2 cells, rounded to the nearest.
 struct Bytes final {
     int first{0};
     int factor{1};
     bool centered{false};
-    bool nearest{false};
 };
 [[nodiscard]] cudaError_t bytes(View in, const Bytes& how, View out, cudaStream_t stream);
 // The same, exactly, from integers that count 2^-shift.

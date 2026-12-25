@@ -56,8 +56,8 @@ def i_symbols(p, net, step):
 
 def i_display(p, net):
     frame = p.input("frame", 3, "int32")
-    p.output(p.bytes(frame, 0, 1, 1, centered=True, nearest=True, shift=FA), "luma")
-    p.output(p.bytes(frame, 1, 2, 2, centered=True, nearest=True, shift=FA), "chroma")
+    p.output(p.bytes(frame, 0, 1, 1, centered=True, shift=FA), "luma")
+    p.output(p.bytes(frame, 1, 2, 2, centered=True, shift=FA), "chroma")
 
 
 def p_encode(p, net):
@@ -86,8 +86,8 @@ def p_display(p, net):
             common = p.run(head.conv1[i // 2], feature)
         pictures.append(p.shuffle(p.run(head.conv2[i], common), 8))
     frames = p.concat(*pictures)
-    p.output(p.bytes(frames, 0, FRAMES, 1, centered=True, nearest=True), "luma")
-    p.output(p.bytes(frames, 1, 2 * FRAMES, 2, centered=True, nearest=True), "chroma")
+    p.output(p.bytes(frames, 0, FRAMES, 1, centered=True), "luma")
+    p.output(p.bytes(frames, 1, 2 * FRAMES, 2, centered=True), "chroma")
 
 
 def load(path: Path, expected: str, net):

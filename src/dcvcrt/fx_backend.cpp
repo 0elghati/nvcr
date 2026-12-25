@@ -465,7 +465,7 @@ private:
         return {};
     }
 
-    // YUV 4:2:0 8-bit from the exact picture: luma round(255 v), chroma floor(255 mean of 2x2), clamped to [0, 255].
+    // YUV 4:2:0 8-bit from the exact picture: luma round(255 v), chroma round(255 mean of 2x2), clamped to [0, 255].
     Result<Frame> display(const Buffer& picture, const Geometry& g, Timestamp timestamp) {
         const auto v = picture.ints();
         const auto stride = static_cast<std::size_t>(g.padded_width);
@@ -485,7 +485,7 @@ private:
                 for (std::size_t x = 0; x < width; x += 2) {
                     const auto* q = &v[c * plane + y * stride + x];
                     const std::int64_t sum = std::int64_t{q[0]} + q[1] + q[stride] + q[stride + 1];
-                    *out++ = static_cast<std::uint8_t>(std::clamp<std::int64_t>((sum * 255) >> (fa + 2), 0, 255));
+                    *out++ = static_cast<std::uint8_t>(std::clamp<std::int64_t>((sum * 255 + 2 * one) >> (fa + 2), 0, 255));
                 }
             }
         }

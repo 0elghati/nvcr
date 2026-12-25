@@ -249,7 +249,6 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
         step.first = static_cast<int>(read.integer(json, "first", 0, 2));
         step.factor = static_cast<int>(read.integer(json, "factor", 1, 2));
         step.centered = read.flag(json, "centered", false);
-        step.nearest = read.flag(json, "nearest", step.factor == 1);
         if (whole) step.shift = static_cast<int>(read.integer(json, "shift", 1, 20));
         read.require(in % 3 == 0 && 3 * out % in == 0 && step.first + 3 * out / in <= 3, "bytes of channels that do not exist");
         break;
