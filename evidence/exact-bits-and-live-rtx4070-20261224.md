@@ -50,6 +50,8 @@ Median time from picture to packet, pictures arriving at 30 per second, QP 24:
 |---|---:|---:|
 | DCVC-RT 1080p | 16.1 ms | 7.0 ms |
 | DCVC-RT 720p | 5.3 ms | 3.6 ms |
+| DCVC-RT 1080p, keyframe | 53.6 ms | 23.5 ms |
+| DCVC-RT 720p, keyframe | 23.9 ms | 11.5 ms |
 | DCVC-UF 1080p, group of eight | 44.5 ms | 33.0 ms |
 | DCVC-UF 720p, group of eight | 19.9 ms | 14.8 ms |
 
@@ -109,6 +111,7 @@ picture less.
 |---|---|
 | Rounding symbols towards zero where that saves more bits than it costs, as in classic encoders | Every setting loses: 1 to 6 % for DCVC-RT, 3 to 19 % for DCVC-UF. Later pictures pay for the coarser reference |
 | Another QP for keyframes than for predicted pictures | Nothing to gain: from -0.1 to +3 % for offsets of -6, +6 and +12 |
+| Another QP pattern for DCVC-RT's predicted pictures than 0, 8 and 4 above the base | Nothing to gain: from +0.1 to +5 % |
 | 8-bit weights in every exact layer, half the products | An upper bound of 17 % faster encoding and 13 % faster decoding for DCVC-RT, 20 and 13 % for DCVC-UF, before any loss of quality is repaired. Products are no longer what limits the kernels |
 
 ## Not measured
