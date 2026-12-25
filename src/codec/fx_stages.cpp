@@ -59,7 +59,8 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
             return Error(ErrorCode::missing_artifact,
                          "the engine bundle has no " + std::string(numerics::fx_v1) + " program " +
                              std::string(component) + " in " + directory.string() +
-                             "; install a bundle for exact numerics (docs/cross-target-decode.md)",
+                             "; install a bundle for exact numerics (docs/cross-target-decode.md), or encode with "
+                             "numerics native, for this GPU model alone",
                          "codec.fx");
         }
         auto bytes = detail::sha256_bytes(digest.value());

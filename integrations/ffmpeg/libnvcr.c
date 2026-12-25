@@ -152,12 +152,8 @@ static av_cold int nvcr_encode_init(AVCodecContext *avctx)
     s->frame = av_frame_alloc();
     if (!s->frame)
         return AVERROR(ENOMEM);
-    if ((ret = nvcr_open_context(avctx, s->codec, numerics, avctx->width, avctx->height, 0)) < 0) {
-        if (numerics && !s->numerics)
-            av_log(avctx, AV_LOG_ERROR, "The default is numerics %s. An engine for this GPU alone needs "
-                   "-numerics native.\n", numerics);
+    if ((ret = nvcr_open_context(avctx, s->codec, numerics, avctx->width, avctx->height, 0)) < 0)
         return ret;
-    }
     if ((status = nvcr_stream_header(s->nvcr, &header, &size)) != NVCR_OK)
         return nvcr_error(avctx, status, nvcr_last_error(s->nvcr));
     if (!size) {

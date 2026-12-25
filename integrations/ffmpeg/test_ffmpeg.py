@@ -261,6 +261,7 @@ class FFmpegTests(unittest.TestCase):
                 result = ffmpeg(*raw_input(2), *arguments, output, ok=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+                self.assertNotIn("numerics native", result.stderr)  # advice for engines without exact programs
 
 
 if __name__ == "__main__":

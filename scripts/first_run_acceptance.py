@@ -518,14 +518,14 @@ class Check:
         """A case that must stop with a clear message and without partial output."""
         status, output, seconds = self.user(f"set -o pipefail\nmkdir -p {CASES}\n" + script, container)
         problems = []
-        if status in (0, 124) or status > 128:
+        if status in (0, 124) or 128 < status < 160:  # a signal; FFmpeg ends with 254 for a missing file
             problems.append(f"exit status {status}")
         problems += [f"message lacks '{message}'" for message in messages if message not in output]
         problems += [f"output has '{word}'" for word in ("Traceback", "terminate called", "core dumped", "unbound")
                      if word in output]
         if self.user(f"test ! -e {absent}", container)[0]:
             problems.append(f"left {absent} behind")
-        lines = [line for line in output.splitlines() if re.match(r"nvcr|curl|sha256sum|.*FAILED", line)]
+        lines = [line for line in output.splitlines() if re.match(r"nvcr|\[libnvcr|curl|sha256sum|.*FAILED", line)]
         return {"name": name, "passed": not problems, "problems": problems, "exit_status": status,
                 "seconds": seconds, "message": (lines or [output.strip()])[-1][:600]}
 

@@ -10,6 +10,8 @@ Setup: RTX 4070, driver 580.178.04, Ubuntu 24.04, FFmpeg 8.1.2, model files
 | Libraries that the commands need | The driver, zlib, and the C and C++ runtime of Ubuntu |
 | Lifecycle through libavcodec (`api_tests.c`) | DCVC-RT and DCVC-UF pass |
 | Files (`test_ffmpeg.py`) | DCVC-RT 15 pass, 1 does not apply; DCVC-UF 13 pass, 3 do not apply |
+| The same in CI, on the package that CI built | Pass, on RTX 4070 |
+| Clean Ubuntu 24.04 container with the driver alone (`scripts/first_run_acceptance.py`) | Pass. The README's commands install the package and the model files and run as written, `h264_nvenc` included. Without a network, FFmpeg encodes and decodes the same pictures as `nvcr`. 13 cases that must fail do so with a clear message |
 | Size of the package | 27 MB, 10 MB without FFmpeg |
 
 The tests use a generated clip, 176x144. Its sharp edges are blurred: at a low bit rate, the encoder
