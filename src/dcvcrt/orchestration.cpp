@@ -538,6 +538,7 @@ Result<std::vector<std::byte>> PredictedOrchestration::finish_encode(
     bool use_frame_reference) {
     auto stream = rans_.finish_encode();
     if (!stream) return stream.error();
+    last_payload_bytes_ = stream.value().size();
     return make_predicted_payload(
         width, height, qp, use_two_coders, use_frame_reference, stream.value(), skip_latents_);
 }

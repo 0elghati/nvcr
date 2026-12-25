@@ -205,6 +205,12 @@ public:
         return skip_latents_ ? latent_skip_threshold : 0.0F;
     }
 
+    // Large pictures share the work between two entropy coders. The second one costs about four bytes, too much for
+    // small frames. The last frame's size tells what to expect, except after an I-frame or a reference reset.
+    [[nodiscard]] bool needs_two_coders(
+        std::uint32_t width, std::uint32_t height, bool use_frame_reference) const noexcept {
+        return std::uint64_t{width} * height >= 1280U * 720U && (use_frame_reference || last_payload_bytes_ >= 4096U);
+    }
     [[nodiscard]] Result<void> begin_encode(bool use_two_coders);
     [[nodiscard]] Result<void> encode_z(
         std::span<const std::int8_t> symbols,
@@ -237,6 +243,7 @@ private:
     RansCodec rans_;
     bool exact_indexes_{false};
     bool skip_latents_{false};
+    std::size_t last_payload_bytes_{0};
     std::size_t video_z_group_{static_cast<std::size_t>(-1)};
     std::size_t gaussian_y_group_{static_cast<std::size_t>(-1)};
     std::vector<float> q_encoder_;

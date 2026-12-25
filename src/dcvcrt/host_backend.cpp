@@ -677,8 +677,7 @@ Result<CodecEncodeResult> encode_predicted(
         {{"frame_hat", &frame_hat.value()}, {"feature", &feature.value()}});
     if (!ran) return ran.error();
 
-    const bool two_coders =
-        static_cast<std::uint64_t>(frame.width()) * frame.height() >= 1280ULL * 720ULL;
+    const bool two_coders = orchestration.needs_two_coders(frame.width(), frame.height(), use_frame_reference);
     auto mode = orchestration.begin_encode(two_coders);
     if (!mode) return mode.error();
     const auto per_channel = static_cast<std::size_t>(z.value().shape[2] * z.value().shape[3]);

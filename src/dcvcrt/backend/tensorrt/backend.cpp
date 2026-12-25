@@ -1319,8 +1319,7 @@ Result<CodecEncodeResult> encode_predicted(
     if (status != cudaSuccess) return cuda_error("cudaEventSynchronize entropy", status);
 
     const auto entropy_start = std::chrono::steady_clock::now();
-    const bool two_coders =
-        static_cast<std::uint64_t>(frame.width()) * frame.height() >= 1280ULL * 720ULL;
+    const bool two_coders = orchestration.needs_two_coders(frame.width(), frame.height(), use_frame_reference);
     auto mode = orchestration.begin_encode(two_coders);
     if (!mode) return mode.error();
     const auto per_channel = static_cast<std::size_t>(z_device.shape.d[2] * z_device.shape.d[3]);
