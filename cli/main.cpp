@@ -4,6 +4,7 @@
 #include <cuda_runtime_api.h>
 #endif
 
+#include "live.hpp"
 #include "sequence_file.hpp"
 #include "session_driver.hpp"
 
@@ -83,6 +84,7 @@ void usage(std::ostream& out) {
         << "              [--codec ID] [--provider ID] [--backend NAME] [--engine-profile NAME] [--frames N]\n"
         << "              [--device-id N] [--engine-dir DIR]\n"
         << "  Measurement options: --measurement-json FILE --warmup-frames N\n"
+        << "  nvcr send, nvcr receive   A live stream over UDP; see nvcr send --help\n"
         << "  nvcr codec list\n"
         << "  nvcr codec describe CODEC_ID\n"
         << "  nvcr provider list\n"
@@ -1104,6 +1106,9 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::cout << "nvcr " << nvcr::current_software_version_string << '\n';
         return 0;
+    }
+    if (argc > 1 && (std::string_view(argv[1]) == "send" || std::string_view(argv[1]) == "receive")) {
+        return nvcr::cli::live(argc, argv);
     }
     Options options;
     if (!parse_options(argc, argv, options)) {

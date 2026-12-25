@@ -148,7 +148,9 @@ python3 test_ffmpeg.py --ffmpeg-dir "$FFMPEG_PREFIX/bin" --nvcr NVCR \
 
 ## Live over a network
 
-Matroska over TCP carries a live stream. The receiver listens first:
+[`nvcr send` and `nvcr receive`](live.md) stream over UDP, repair losses and follow the link. FFmpeg can feed the one and
+play what the other writes. Where the link is good and FFmpeg has to do it alone, Matroska over TCP carries a live stream.
+The receiver listens first:
 
 ```bash
 ffmpeg -c:v libnvcr -i "tcp://0.0.0.0:5000?listen=1" -fps_mode passthrough -f rawvideo out.yuv

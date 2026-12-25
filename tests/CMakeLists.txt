@@ -273,6 +273,12 @@ endif()
 nvcr_set_project_warnings(nvcr_dcvcuf_rans_conformance_tests)
 add_test(NAME nvcr_dcvcuf_rans_conformance COMMAND nvcr_dcvcuf_rans_conformance_tests)
 
+add_executable(nvcr_live_tests live_tests.cpp)
+target_include_directories(nvcr_live_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(nvcr_live_tests PRIVATE NVCR::nvcr)
+nvcr_set_project_warnings(nvcr_live_tests)
+add_test(NAME nvcr_live COMMAND nvcr_live_tests)
+
 add_executable(nvcr_rate_control_tests rate_control_tests.cpp "${PROJECT_SOURCE_DIR}/src/runtime/rate_control.cpp")
 target_include_directories(nvcr_rate_control_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime")
 target_link_libraries(nvcr_rate_control_tests PRIVATE NVCR::nvcr)

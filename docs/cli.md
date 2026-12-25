@@ -191,6 +191,15 @@ writes the requested outputs and stops without reading more input. With
 consumes that unit; receive-side `try_again` requests another unit. Decode then
 flushes only the decoder and receives through `end_of_stream`.
 
+## Send and receive live
+
+```bash
+nvcr receive --listen 5004 -o received.yuv
+nvcr send -i nvcr-example/input.yuv -s 176x144 -r 30 --to 127.0.0.1:5004
+```
+
+`nvcr send --help` lists the options. [Live streaming](live.md) explains them, and how to connect a camera and a player.
+
 ## Diagnostics and timing boundary
 
 `--verbose` prints the chosen TensorRT bundle before backend initialization,

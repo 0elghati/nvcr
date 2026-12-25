@@ -18,6 +18,7 @@ what it is for before asking you to run commands.
 
 - [Command line](cli.md)
 - [FFmpeg and Matroska](ffmpeg.md) (experimental)
+- [Live streaming](live.md) (experimental)
 - [Docker overview](docker.md)
 - [Docker on Linux x86_64](docker-x86_64.md)
 - [Docker from Windows](docker-windows.md)

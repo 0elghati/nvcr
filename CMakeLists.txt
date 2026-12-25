@@ -140,6 +140,10 @@ target_sources(
         src/dcvcrt/rans_codec.cpp
         src/dcvcrt/registration.cpp
         src/dcvcrt/session.cpp
+        src/live/receiver.cpp
+        src/live/redundancy.cpp
+        src/live/rtp.cpp
+        src/live/sender.cpp
         src/logging/logger.cpp
         src/memory/memory_pool.cpp
         src/mlvc/bundle.cpp
