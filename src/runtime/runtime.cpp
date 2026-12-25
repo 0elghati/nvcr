@@ -198,15 +198,25 @@ Result<void> Runtime::request_keyframe() {
     if (!impl_) {
         return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
     }
-    if (auto flushed = flush_encoder(); !flushed) return flushed;
+    // All under one lock: a frame that another thread sends comes before the request or after it.
     std::scoped_lock lock(impl_->mutex);
-    for (;;) {
-        auto packet = impl_->receive_unit();
-        if (!packet) {
-            if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
-            return impl_->encoder->reset();
+    if (impl_->state != RuntimeState::ready) {
+        return Error(ErrorCode::invalid_state, "runtime is not ready", "runtime");
+    }
+    try {
+        if (auto flushed = impl_->encoder->flush(); !flushed) return flushed;
+        for (;;) {
+            auto packet = impl_->receive_unit();
+            if (!packet) {
+                if (packet.error().code() != ErrorCode::end_of_stream) return packet.error();
+                return impl_->encoder->reset();
+            }
+            impl_->earlier.push_back(std::move(packet.value()));
         }
-        impl_->earlier.push_back(std::move(packet.value()));
+    } catch (const std::exception& e) {
+        return Error(ErrorCode::backend_error, e.what(), "runtime");
+    } catch (...) {
+        return Error(ErrorCode::backend_error, "unknown backend failure", "runtime");
     }
 }
 

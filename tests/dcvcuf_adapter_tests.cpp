@@ -13,6 +13,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -163,6 +164,18 @@ void live_control() {
     check(times.size() == 13U && times.back() == 120, "and no picture is lost or added");
     check(engine->qps == std::vector<std::uint32_t>{30, 20, 20, 20}, "a group has the QP of its last picture");
     check(!live.set_qp(64), "a QP beyond 63 is refused");
+
+    // Requests from another thread, as when a receiver asks over the network, never get between a frame and its encoder.
+    int refused_requests = 0, refused_frames = 0;
+    std::thread receiver([&] {
+        for (int request = 0; request < 2000; ++request) refused_requests += live.request_keyframe() ? 0 : 1;
+    });
+    for (int index = 20; index < 20000; ++index) {
+        refused_frames += live.send_frame(picture(index * 10)) ? 0 : 1;
+        while (live.receive_access_unit()) {}
+    }
+    receiver.join();
+    check(refused_requests == 0 && refused_frames == 0, "requests from another thread do not disturb encoding");
 }
 
 }  // namespace
