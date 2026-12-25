@@ -35,6 +35,15 @@ public:
     [[nodiscard]] virtual Result<void> reset_decoder_state() = 0;
     // Before the intra frame of a sequence: whether its units leave out elements like that. Native sessions never do.
     virtual void set_decoder_skips_latents(bool skips) { static_cast<void>(skips); }
+    // Take a direction back to its state from before its last `units` groups, at most codec.kept_states of them and none
+    // from before an intra frame.
+    [[nodiscard]] virtual Result<void> rewind_encoder(std::size_t units) { return no_earlier_states(units); }
+    [[nodiscard]] virtual Result<void> rewind_decoder(std::size_t units) { return no_earlier_states(units); }
+
+private:
+    static Error no_earlier_states(std::size_t) {
+        return Error(ErrorCode::not_implemented, "native DCVC-UF keeps no earlier states", "dcvcuf");
+    }
 };
 
 }  // namespace nvcr::dcvcuf

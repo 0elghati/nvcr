@@ -60,6 +60,16 @@ public:
         static_cast<void>(qp);
         return Error(ErrorCode::not_implemented, "this backend cannot change its QP", "codec");
     }
+
+    // Take a direction back to its state from before its last `units` units, at most codec.kept_states of them and none
+    // from before an intra unit.
+    [[nodiscard]] virtual Result<void> rewind_encoder(std::size_t units) { return no_earlier_states(units); }
+    [[nodiscard]] virtual Result<void> rewind_decoder(std::size_t units) { return no_earlier_states(units); }
+
+private:
+    static Error no_earlier_states(std::size_t) {
+        return Error(ErrorCode::not_implemented, "this backend keeps no earlier states", "codec");
+    }
 };
 
 struct Components final {

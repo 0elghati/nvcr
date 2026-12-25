@@ -2,6 +2,7 @@
 
 #include "numerics.hpp"
 #include "payload.hpp"
+#include "../codec/earlier_states.hpp"
 #include "../codec/stream_numerics.hpp"
 
 #include "nvcr/bitstream/access_unit.hpp"
@@ -31,6 +32,8 @@ public:
           backend_(std::move(backend)),
           encoder_state_(configuration_.codec.gop_size),
           decoder_state_(configuration_.codec.gop_size),
+          sent_(configuration_.codec.kept_states),
+          decoded_(configuration_.codec.kept_states),
           logger_(std::move(logger)),
           statistics_(std::move(statistics)) {}
 
@@ -81,11 +84,13 @@ public:
         const bool compact = !intra && encoded_sequence_ &&
             encoded_sequence_->width == access_unit.width &&
             encoded_sequence_->height == access_unit.height;
+        if (intra) sent_.intra(frame.timestamp());
+        else sent_.predicted(access_unit, frame.timestamp());
         if (compact) access_unit.payload = compact_predicted_payload(access_unit.payload);
         auto serialized = compact ? AccessUnitIO::serialize_compact(access_unit, max_bytes)
             : numerics_.exact() && intra
             ? numerics_.serialize_random_access(std::move(access_unit), configuration_.codec.id, encoded_frames_,
-                                                max_bytes)
+                                                configuration_.codec.kept_states, max_bytes)
             : AccessUnitIO::serialize(access_unit, max_bytes);
         if (!serialized) return serialized.error();
         ++encoded_frames_;
@@ -147,6 +152,7 @@ public:
             access_unit = std::move(parsed.value());
             if (access_unit->reset_state) {
                 decoder_state_.reset();
+                decoded_.reset();
                 decoded_sequence_ = sequence_of(*access_unit);
             }
             codec_payload = access_unit->payload;
@@ -164,6 +170,14 @@ public:
         if (access_unit) {
             auto compatible = numerics_.check(*access_unit);
             if (!compatible) return compatible.error();
+        }
+        if (compact) {
+            const auto units = decoded_.go_back(*access_unit);
+            if (!units) return units.error();
+            if (units.value() > 0U) {
+                if (auto rewound = backend_->rewind_decoder(units.value()); !rewound) return rewound.error();
+                decoder_state_.rewind(units.value());
+            }
         }
         auto valid = decoder_state_.validate_packet(packet.frame_type());
         if (!valid) return valid.error();
@@ -185,6 +199,8 @@ public:
             std::move(decoded.value().latent_state),
             packet.frame_type());
         if (!committed) return committed.error();
+        if (packet.frame_type() == FrameType::intra) decoded_.intra();
+        else if (access_unit) decoded_.predicted(*access_unit, compact);
         statistics_->record_decode(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - started));
@@ -211,8 +227,19 @@ public:
         return next && next.value() == FrameType::intra;
     }
 
+    [[nodiscard]] Result<bool> return_to(Timestamp last_decoded) {
+        const auto units = sent_.go_back(last_decoded);
+        if (!units) return false;
+        if (*units > 0U) {
+            if (auto rewound = backend_->rewind_encoder(*units); !rewound) return rewound.error();
+            encoder_state_.rewind(*units);
+        }
+        return true;
+    }
+
     void reset_encoder() noexcept {
         encoder_state_.reset();
+        sent_.reset();
         encoded_sequence_.reset();
         encoded_frames_ = 0;
         backend_->reset_encoder();
@@ -221,6 +248,7 @@ public:
 
     void reset_decoder() noexcept {
         decoder_state_.reset();
+        decoded_.reset();
         decoded_sequence_.reset();
         numerics_.reset();
         backend_->reset_decoder();
@@ -241,6 +269,8 @@ private:
     std::uint64_t encoded_frames_{0};
     codec::SequenceState encoder_state_;
     codec::SequenceState decoder_state_;
+    codec::SentUnits sent_;
+    codec::DecodedUnits decoded_;
     std::shared_ptr<Logger> logger_;
     std::shared_ptr<Statistics> statistics_;
     bool initialized_{false};
@@ -289,6 +319,10 @@ public:
 
     [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override { return core_->set_qp(qp); }
     [[nodiscard]] bool starts_sequence() const override { return core_->starts_sequence(); }
+    [[nodiscard]] Result<bool> return_to(Timestamp last_decoded) override {
+        if (flushed_) return false;
+        return core_->return_to(last_decoded);
+    }
 
 private:
     std::shared_ptr<SessionCore> core_;

@@ -196,6 +196,42 @@ void compact_unit() {
     wire.value()[1] = std::byte{72};
     expect(!nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence),
            "compact unit QP is bounded");
+
+    // With the unit it builds on: two more bytes, both numbers modulo 256.
+    auto numbered = unit;
+    numbered.decode_order_index = 300;
+    numbered.dependencies = {298};
+    wire = nvcr::AccessUnitIO::serialize_compact(numbered);
+    const std::vector<std::byte> with_numbers{
+        std::byte{0xC3}, std::byte{0x80 | 40}, std::byte{44}, std::byte{2}, std::byte{0x02}, std::byte{0xAA}};
+    expect(wire && wire.value() == with_numbers, "numbered compact unit matches the fixed golden vector");
+    if (!wire) return;
+    parsed = nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence);
+    expect(parsed && parsed.value().qp == 40 && parsed.value().decode_order_index == 44 &&
+               parsed.value().dependencies == std::vector<std::uint64_t>{42} && parsed.value().payload == unit.payload,
+           "and is read back");
+    for (std::size_t size = 0; size <= 4; ++size) {
+        expect(!nvcr::AccessUnitIO::deserialize_compact(std::span(wire.value()).first(size), sequence),
+               "truncated numbered unit is rejected");
+    }
+    wire.value()[2] = std::byte{1};  // builds on unit 255 of the round before
+    parsed = nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence);
+    expect(parsed && parsed.value().dependencies == std::vector<std::uint64_t>{255}, "numbers start over after 255");
+    wire.value()[3] = std::byte{0};
+    expect(!nvcr::AccessUnitIO::deserialize_compact(wire.value(), sequence), "a unit cannot build on itself");
+    for (const std::uint64_t other : {300U, 44U, 301U}) {
+        numbered.dependencies = {other};
+        expect(!nvcr::AccessUnitIO::serialize_compact(numbered), "or on one more than 255 units back, or on a later one");
+    }
+    auto random_access = sequence;
+    expect(nvcr::kept_states(random_access) == 0, "a unit without a configuration keeps no states");
+    random_access.sections = {{2, 1, 0, {std::byte{16}}}};
+    expect(nvcr::kept_states(random_access) == 16, "the configuration says how many the encoder keeps");
+    random_access.sections[0].payload.push_back(std::byte{0});
+    expect(nvcr::kept_states(random_access) == 0, "another configuration is not read");
+
+    numbered.dependencies = {299, 298};
+    expect(!nvcr::AccessUnitIO::serialize_compact(numbered), "or on two");
 }
 
 std::string file_v1(const std::vector<nvcr::Packet>& packets) {

@@ -32,6 +32,9 @@ public:
         std::vector<std::byte> latent_state,
         FrameType frame_type);
 
+    // Forgets the last frames of the sequence, whose references the backend keeps: the frame types, QPs and resets that
+    // follow are as if those frames had never been coded.
+    void rewind(std::uint64_t frames) noexcept;
     void reset() noexcept;
     [[nodiscard]] std::uint64_t frame_index() const noexcept;
     [[nodiscard]] std::uint64_t generation() const noexcept;

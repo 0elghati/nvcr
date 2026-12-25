@@ -58,6 +58,7 @@ struct Options final {
     std::size_t frames{};
     std::uint32_t qp{32};
     std::uint64_t bit_rate{};  // 0: the QP decides
+    std::uint32_t kept_states{};  // of a recording of a live stream
     std::uint32_t gop_size{32};
     bool gop_size_set{};
     std::int64_t frame_period_us{16'667};
@@ -605,6 +606,7 @@ void apply_common_options(const Options& options, nvcr::RuntimeConfiguration& co
     if (options.gop_size_set) configuration.codec.gop_size = options.gop_size;
     configuration.provider.enable_profiling = options.profile;
     if (!options.numerics_profile.empty()) configuration.codec.numerics_profile = options.numerics_profile;
+    configuration.codec.kept_states = options.kept_states;
     configuration.runtime.log_level =
         options.verbose ? nvcr::LogLevel::info : nvcr::LogLevel::warning;
 }
@@ -892,6 +894,7 @@ int decode(const Options& options) {
         }
         encoded_width = access_unit.value().width;
         encoded_height = access_unit.value().height;
+        decode_options.kept_states = nvcr::kept_states(access_unit.value());
         // A stream with exact numerics names its profile; the decoder adopts it.
         for (const auto& section : access_unit.value().sections) {
             if (section.type != static_cast<std::uint16_t>(nvcr::AccessUnitSectionType::numerics_identity)) {

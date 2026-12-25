@@ -78,6 +78,10 @@ struct AccessUnit final {
     std::vector<AccessUnitSection> sections;
 };
 
+// How many earlier states a decoder of everything that was sent needs, from the
+// codec configuration of a sequence's random-access unit; 0 without one.
+[[nodiscard]] std::uint32_t kept_states(const AccessUnit& random_access) noexcept;
+
 class AccessUnitIO final {
 public:
     static constexpr std::uint16_t format_version = 1;
@@ -87,6 +91,7 @@ public:
     static constexpr std::size_t maximum_codec_id_bytes = 128;
     static constexpr std::size_t maximum_codec_profile_id_bytes = 128;
     static constexpr std::uint16_t maximum_dependencies = 32;
+    static constexpr std::uint64_t maximum_compact_distance = 255;
     static constexpr std::uint16_t maximum_sections = 64;
     static constexpr std::uint32_t required_section_flag = 1U;
     static constexpr std::uint32_t maximum_dimension = 16'384;
@@ -105,7 +110,9 @@ public:
 
     // Compact predicted unit: the marker, the effective QP (u8) and the payload.
     // Its model identity and dimensions are those of the random-access unit that
-    // opened the sequence, which the reader supplies.
+    // opened the sequence, which the reader supplies. With a dependency it also
+    // carries decode_order_index and the distance to that one, a byte each; read
+    // back, both indexes are modulo 256.
     [[nodiscard]] static bool is_compact(std::span<const std::byte> bytes) noexcept;
     [[nodiscard]] static Result<std::vector<std::byte>> serialize_compact(
         const AccessUnit& access_unit,

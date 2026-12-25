@@ -65,6 +65,17 @@ public:
     }
     nvcr::Result<void> flush() override { return {}; }
     void reset() noexcept override {}
+    nvcr::Result<void> rewind_encoder(std::size_t units) override {
+        rewound = units;
+        return {};
+    }
+    nvcr::Result<void> rewind_decoder(std::size_t units) override {
+        followed = units;
+        return {};
+    }
+
+    inline static std::size_t rewound{0};
+    inline static std::size_t followed{0};
 
 private:
     Payloads& encoded_;
@@ -104,6 +115,44 @@ int session_framing_test() {
     if (!decoder.reset() || decoder.send_access_unit(packets[1])) {
         return fail("compact access unit was accepted without its sequence");
     }
+    return 0;
+}
+
+// A receiver that lost units 2 and 3 goes on with one that builds on unit 1, and the others name what they need.
+int recovery_test() {
+    Payloads encoded;
+    Payloads decoded;
+    nvcr::RuntimeConfiguration configuration;
+    configuration.codec.kept_states = 3;
+    auto sessions = nvcr::dcvcrt::make_sessions(configuration, std::make_unique<RecordingBackend>(encoded, decoded));
+    if (!sessions) return fail("sessions were not created");
+    auto& encoder = *sessions.value().encoder;
+    auto& decoder = *sessions.value().decoder;
+    std::vector<nvcr::Packet> packets;
+    for (int index = 0; index < 7; ++index) {
+        if (index == 5) {
+            auto returned = encoder.return_to(nvcr::Timestamp(1000));
+            if (!returned || !returned.value() || RecordingBackend::rewound != 3U) return fail("the encoder did not go back");
+        }
+        auto frame = nvcr::Frame::create(176, 144, nvcr::PixelFormat::yuv420p8, nvcr::Timestamp(index * 1000));
+        if (!frame || !encoder.send_frame(frame.value())) return fail("frame was not encoded");
+        packets.push_back(std::move(encoder.receive_access_unit().value()));
+    }
+    // Marker, QP, number, distance and flags replace the 20-byte payload header.
+    if (packets[1].size() != encoded[1].size() - 20 + 5) return fail("a numbered unit has unexpected overhead");
+    for (const auto& [index, decodes] : {std::pair{0, true}, {1, true}, {4, false}, {5, true}, {4, false}, {6, true}}) {
+        auto sent = decoder.send_access_unit(packets[static_cast<std::size_t>(index)]);
+        if (static_cast<bool>(sent) != decodes) return fail("a receiver took the wrong unit, or refused the right one");
+        if (!decodes && sent.error().code() != nvcr::ErrorCode::missing_reference) return fail("a lost unit has no clear error");
+    }
+    auto player = nvcr::dcvcrt::make_sessions(configuration, std::make_unique<RecordingBackend>(encoded, decoded));
+    if (!player) return fail("sessions were not created");
+    for (const auto& packet : packets) {
+        if (!player.value().decoder->send_access_unit(packet)) return fail("a recording of all units does not play");
+    }
+    if (RecordingBackend::followed != 3U) return fail("its decoder did not go back");
+    if (encoder.return_to(nvcr::Timestamp(-1)).value()) return fail("the encoder went back to before its first unit");
+    if (!encoder.flush() || encoder.return_to(nvcr::Timestamp(6000)).value()) return fail("a flushed encoder kept its states");
     return 0;
 }
 
@@ -173,6 +222,7 @@ int dimension_limit_test() {
 
 int main() {
     if (session_framing_test() != 0) return 1;
+    if (recovery_test() != 0) return 1;
     if (dimension_limit_test() != 0) return 1;
 
     const std::vector<std::byte> rans{

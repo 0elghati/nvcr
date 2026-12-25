@@ -1,5 +1,6 @@
 #include "nvcr/dcvcuf/adapter.hpp"
 
+#include "../codec/earlier_states.hpp"
 #include "../codec/stream_numerics.hpp"
 #include "execution_session.hpp"
 #include "fx_session.hpp"
@@ -208,7 +209,7 @@ Result<CodecPayload> parse_payload(
 // intra unit does not.
 Result<Packet> wrap_access_unit(
     const RuntimeConfiguration& configuration, const codec::StreamNumerics& numerics,
-    std::uint64_t index, FrameType type, std::uint32_t width, std::uint32_t height,
+    codec::SentUnits& sent, std::uint64_t index, FrameType type, std::uint32_t width, std::uint32_t height,
     Timestamp timestamp, std::vector<std::byte> payload) {
     const auto max_bytes = configuration.runtime.max_packet_bytes;
     const bool intra = type == FrameType::intra;
@@ -220,9 +221,12 @@ Result<Packet> wrap_access_unit(
         type,
         intra,
         std::move(payload)};
+    if (intra) sent.intra(timestamp);
+    else sent.predicted(access_unit, timestamp);
     auto serialized = !intra ? AccessUnitIO::serialize_compact(access_unit, max_bytes)
         : numerics.exact()
-        ? numerics.serialize_random_access(std::move(access_unit), configuration.codec.id, index, max_bytes)
+        ? numerics.serialize_random_access(std::move(access_unit), configuration.codec.id, index,
+                                           configuration.codec.kept_states, max_bytes)
         : AccessUnitIO::serialize(access_unit, max_bytes);
     if (!serialized) return serialized.error();
     return Packet(std::move(serialized.value()), timestamp, type);
@@ -237,7 +241,8 @@ public:
         : configuration_(std::move(configuration)),
           provider_(std::move(provider)),
           statistics_(std::move(statistics)),
-          numerics_(std::move(numerics)) {}
+          numerics_(std::move(numerics)),
+          sent_(configuration_.codec.kept_states) {}
 
     Result<void> send_frame(const Frame& frame) override {
         if (flushed_)
@@ -251,7 +256,7 @@ public:
                 frame, configuration_.codec.intra_qp);
             if (!encoded) return encoded.error();
             auto packet = wrap_access_unit(
-                configuration_, numerics_, frame_index_, FrameType::intra, frame.width(), frame.height(),
+                configuration_, numerics_, sent_, frame_index_, FrameType::intra, frame.width(), frame.height(),
                 frame.timestamp(), make_intra_payload(encoded.value(), frame.timestamp()));
             if (!packet) return packet.error();
             statistics_->record_encode(
@@ -291,12 +296,14 @@ public:
             if (!emitted) return emitted.error();
         }
         flushed_ = true;
+        sent_.reset();
         return provider_->reset_encoder_state();
     }
 
     Result<void> reset() override {
         pending_.clear();
         outputs_.clear();
+        sent_.reset();
         frame_index_ = 0;
         step_index_ = 0;
         flushed_ = false;
@@ -315,6 +322,17 @@ public:
     Result<void> set_qp(std::uint32_t qp) override {
         configuration_.codec.intra_qp = qp;
         return {};
+    }
+
+    // Frames that wait for their group to be complete stay in it.
+    Result<bool> return_to(Timestamp last_decoded) override {
+        const auto units = sent_.go_back(last_decoded);
+        if (!units) return false;
+        if (*units > 0U) {
+            if (auto rewound = provider_->rewind_encoder(*units); !rewound) return rewound.error();
+            step_index_ -= *units * group_frames;  // the schedule goes on as if those groups had never been
+        }
+        return true;
     }
 
 private:
@@ -352,7 +370,7 @@ private:
         for (std::size_t index = 0; index < valid_count; ++index)
             timestamps.push_back(pending_[index].timestamp());
         auto packet = wrap_access_unit(
-            configuration_, numerics_, frame_index_, FrameType::predicted, width_, height_,
+            configuration_, numerics_, sent_, frame_index_, FrameType::predicted, width_, height_,
             timestamps.front(),
             make_compact_payload(encoded.value(), timestamps, reset_feature_memory));
         if (!packet) return packet.error();
@@ -370,6 +388,7 @@ private:
     std::shared_ptr<ExecutionSession> provider_;
     std::shared_ptr<Statistics> statistics_;
     codec::StreamNumerics numerics_;
+    codec::SentUnits sent_;
     std::vector<Frame> pending_;
     std::deque<Packet> outputs_;
     std::uint64_t frame_index_{};
@@ -388,7 +407,8 @@ public:
         : configuration_(std::move(configuration)),
           provider_(std::move(provider)),
           statistics_(std::move(statistics)),
-          numerics_(std::move(numerics)) {}
+          numerics_(std::move(numerics)),
+          decoded_(configuration_.codec.kept_states) {}
 
     Result<void> send_access_unit(const Packet& packet) override {
         if (flushed_)
@@ -432,6 +452,7 @@ public:
                 return codec_error(
                     ErrorCode::malformed_bitstream, "only exact DCVC-UF streams leave out latents");
             reference_valid_ = false;
+            decoded_.reset();
             const auto& unit = access_unit.value();
             sequence_ = AccessUnit{unit.model_id, unit.width, unit.height, unit.qp, unit.frame_type, true, {}};
             auto reset = provider_->reset_decoder_state();
@@ -444,6 +465,7 @@ public:
             if (!decoded) return decoded.error();
             outputs_.push_back(std::move(decoded.value()));
             reference_valid_ = true;
+            decoded_.intra();
         } else {
             // A failed unit leaves the reference state undefined; decoding a
             // later group from it could emit wrong frames.
@@ -452,16 +474,29 @@ public:
                     ErrorCode::malformed_bitstream,
                     "DCVC-UF HT-S group without a valid reference: no intra unit "
                     "decoded since the start, a reset or a failed unit");
+            if (compact) {
+                const auto units = decoded_.go_back(access_unit.value());
+                if (!units) return units.error();
+                if (units.value() > 0U) {
+                    if (auto rewound = provider_->rewind_decoder(units.value()); !rewound) return rewound.error();
+                }
+            }
             reference_valid_ = false;
             auto decoded = provider_->decode_predicted(
                 payload.value().bitstream, payload.value().entropy_parallel,
                 access_unit.value().qp, access_unit.value().width,
                 access_unit.value().height, payload.value().timestamps,
                 payload.value().reset_feature_memory);
-            if (!decoded) return decoded.error();
+            if (!decoded) {
+                // The exact state is still that from before a damaged group, and a later group that builds on it says so.
+                reference_valid_ = numerics_.exact() && compact && !access_unit.value().dependencies.empty() &&
+                    decoded.error().code() == ErrorCode::malformed_bitstream;
+                return decoded.error();
+            }
             for (auto& frame : decoded.value())
                 outputs_.push_back(std::move(frame));
             reference_valid_ = true;
+            decoded_.predicted(access_unit.value(), compact);
         }
         for (std::size_t index = 0; index < payload.value().timestamps.size(); ++index)
             statistics_->record_decode(
@@ -491,6 +526,7 @@ public:
         outputs_.clear();
         flushed_ = false;
         reference_valid_ = false;
+        decoded_.reset();
         sequence_.reset();
         numerics_.reset();
         return provider_->reset_decoder_state();
@@ -503,6 +539,7 @@ private:
     codec::StreamNumerics numerics_;
     std::deque<Frame> outputs_;
     std::optional<AccessUnit> sequence_;  // what compact units inherit from the last intra unit
+    codec::DecodedUnits decoded_;
     bool flushed_{};
     bool reference_valid_{};
 };

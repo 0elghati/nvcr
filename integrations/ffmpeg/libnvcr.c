@@ -75,6 +75,7 @@ static int nvcr_error(AVCodecContext *avctx, nvcr_status status, const char *mes
     switch (status) {
     case NVCR_ERROR_INVALID_ARGUMENT: return AVERROR(EINVAL);
     case NVCR_ERROR_INVALID_STATE:    /* a packet's reference was lost */
+    case NVCR_ERROR_MISSING_REFERENCE:
     case NVCR_ERROR_INVALID_DATA:     return AVERROR_INVALIDDATA;
     case NVCR_ERROR_NO_MEMORY:        return AVERROR(ENOMEM);
     case NVCR_ERROR_NOT_FOUND:        return AVERROR(ENOENT);

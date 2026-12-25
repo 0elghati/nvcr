@@ -31,6 +31,7 @@ enum class ErrorCode {
     incompatible_version,
     digest_mismatch,
     license_restricted,
+    missing_reference,    // the unit is fine, but the decoder lost the one it builds on
 };
 
 class Error final {
