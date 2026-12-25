@@ -180,15 +180,8 @@ public:
                 "decoded dimensions do not match the access unit",
                 "dcvcrt");
         }
-        auto reference = Frame::copy_from(
-            output.width(),
-            output.height(),
-            output.pixel_format(),
-            output.data(),
-            output.timestamp());
-        if (!reference) return reference.error();
         auto committed = decoder_state_.commit(
-            std::move(reference.value()),
+            {},  // the backend keeps the reference on its device
             std::move(decoded.value().latent_state),
             packet.frame_type());
         if (!committed) return committed.error();
@@ -212,9 +205,16 @@ public:
         return {};
     }
 
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) { return backend_->set_qp(qp); }
+    [[nodiscard]] bool starts_sequence() const {
+        const auto next = encoder_state_.next_frame_type();
+        return next && next.value() == FrameType::intra;
+    }
+
     void reset_encoder() noexcept {
         encoder_state_.reset();
         encoded_sequence_.reset();
+        encoded_frames_ = 0;
         backend_->reset_encoder();
         logger_->log(LogLevel::debug, "encoder sequence state reset");
     }
@@ -286,6 +286,9 @@ public:
         flushed_ = false;
         return {};
     }
+
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override { return core_->set_qp(qp); }
+    [[nodiscard]] bool starts_sequence() const override { return core_->starts_sequence(); }
 
 private:
     std::shared_ptr<SessionCore> core_;

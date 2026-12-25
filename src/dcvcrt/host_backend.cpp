@@ -1006,6 +1006,10 @@ public:
         static_cast<void>(session_->reset());
         decoder_dpb_.clear();
     }
+    Result<void> set_qp(std::uint32_t qp) override {
+        intra_qp_ = qp;
+        return {};
+    }
 
 private:
     std::shared_ptr<session_api::IProviderSession> session_;

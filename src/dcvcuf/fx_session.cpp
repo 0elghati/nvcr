@@ -11,6 +11,7 @@
 #include <exception>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -184,7 +185,7 @@ public:
     Result<void> reset() override { return session_->reset(); }
     Result<void> reset_encoder_state() override {
         encoder_ = {};
-        return {};
+        return queue_.finish();
     }
     Result<void> reset_decoder_state() override {
         decoder_ = {};
@@ -215,21 +216,28 @@ public:
     }
 
 private:
+    // An error on its way out of a call. Its code tells a damaged packet from a failing device.
+    struct Failure final : std::runtime_error {
+        explicit Failure(const Error& reason) : std::runtime_error(std::string(reason.message())), error(reason) {}
+        Error error;
+    };
     template <class T, class F>
     Result<T> guarded(F&& f) {
         try {
             return f();
+        } catch (const Failure& failure) {
+            return failure.error;
         } catch (const std::exception& exception) {
             return fail(exception.what());
         }
     }
 
     static void check(const Result<void>& done) {
-        if (!done) throw std::runtime_error(std::string(done.error().message()));
+        if (!done) throw Failure(done.error());
     }
     template <class T>
     static T check(Result<T> made) {
-        if (!made) throw std::runtime_error(std::string(made.error().message()));
+        if (!made) throw Failure(made.error());
         return std::move(made.value());
     }
 
@@ -495,9 +503,9 @@ private:
     }
     Encoded finish(bool image, const Coded& unit, std::span<const std::int8_t> z, const Geometry& g, std::uint32_t qp) {
         check(queue_.wait(unit.chosen));
-        auto encoded = entropy_encode(image, unit.rows, z, g, qp);
-        check(queue_.wait(unit.done));
-        return encoded;
+        // This does not depend on the stages still running, which prepare the next unit. Should one of them fail, the next
+        // call says so, or reset_encoder_state().
+        return entropy_encode(image, unit.rows, z, g, qp);
     }
 
     // ---- I-frame ------------------------------------------------------------------------------------------------

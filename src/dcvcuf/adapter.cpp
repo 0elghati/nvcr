@@ -245,13 +245,7 @@ public:
         auto valid = validate_frame(frame);
         if (!valid) return valid.error();
 
-        // Like upstream, only the first frame of a step can start an intra
-        // frame; frames inside an open HT-S group always join that group.
-        const auto period = static_cast<std::uint64_t>(configuration_.codec.gop_size);
-        const bool intra = pending_.empty() &&
-            (step_index_ == 0 || period == 1 ||
-             (period > 1 && step_index_ != 1 && step_index_ % period == 1));
-        if (intra) {
+        if (starts_sequence()) {
             const auto started = std::chrono::steady_clock::now();
             auto encoded = provider_->encode_intra(
                 frame, configuration_.codec.intra_qp);
@@ -297,7 +291,7 @@ public:
             if (!emitted) return emitted.error();
         }
         flushed_ = true;
-        return {};
+        return provider_->reset_encoder_state();
     }
 
     Result<void> reset() override {
@@ -307,6 +301,20 @@ public:
         step_index_ = 0;
         flushed_ = false;
         return provider_->reset_encoder_state();
+    }
+
+    // Like upstream, only the first frame of a step can start an intra
+    // frame; frames inside an open HT-S group always join that group.
+    bool starts_sequence() const override {
+        const auto period = static_cast<std::uint64_t>(configuration_.codec.gop_size);
+        return pending_.empty() &&
+            (step_index_ == 0 || period == 1 ||
+             (period > 1 && step_index_ != 1 && step_index_ % period == 1));
+    }
+
+    Result<void> set_qp(std::uint32_t qp) override {
+        configuration_.codec.intra_qp = qp;
+        return {};
     }
 
 private:

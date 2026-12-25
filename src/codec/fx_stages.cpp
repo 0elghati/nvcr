@@ -150,6 +150,8 @@ Result<void> Queue::wait(const api::Completion& last) {
     return {};
 }
 
+Result<void> Queue::finish() { return running_.empty() ? Result<void>{} : wait(running_.back()); }
+
 Result<api::Completion> Queue::submit(api::IProviderSession& session, const api::ExecutableStage& stage,
                                       const std::vector<Bind>& in, const std::vector<Bind>& out) {
     while (!running_.empty() && running_.front()->ready()) {

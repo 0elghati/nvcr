@@ -43,20 +43,17 @@ Result<void> SequenceState::commit(
     Frame reconstructed_frame,
     std::vector<std::byte> latent_state,
     FrameType frame_type) {
-    if (reconstructed_frame.size_bytes() == 0 && frame_type == FrameType::intra) {
-        return Error(
-            ErrorCode::backend_error,
-            "backend returned an empty reference frame",
-            "codec.state");
-    }
     if (frame_type == FrameType::predicted && !has_reference_) {
         return Error(
             ErrorCode::invalid_state,
             "cannot commit a predicted frame without a reference",
             "codec.state");
     }
+    // Empty when the backend keeps the reference itself.
     if (reconstructed_frame.size_bytes() != 0) {
         reference_frame_ = std::move(reconstructed_frame);
+    } else {
+        reference_frame_.reset();
     }
     latent_state_ = std::move(latent_state);
     has_reference_ = true;

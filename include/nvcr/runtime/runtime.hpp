@@ -8,6 +8,7 @@
 #include "nvcr/runtime/packet.hpp"
 #include "nvcr/statistics/statistics.hpp"
 
+#include <cstdint>
 #include <memory>
 
 namespace nvcr {
@@ -54,6 +55,17 @@ public:
     [[nodiscard]] Result<void> send_access_unit(const Packet& packet) override;
     [[nodiscard]] Result<Frame> receive_frame() override;
     // flush() and reset() are shared with the encoder direction above.
+
+    // Live encoding. The next frame starts a new sequence with an intra unit,
+    // for a receiver that joins late or lost a unit. What the codec still holds
+    // back comes out before it.
+    [[nodiscard]] Result<void> request_keyframe();
+    // Ends rate control.
+    [[nodiscard]] Result<void> set_qp(std::uint32_t qp) override;
+    // Chooses the QP of every unit from now on so that the units keep to a rate.
+    // Set it again whenever the link changes. Frames need timestamps in
+    // microseconds.
+    [[nodiscard]] Result<void> set_bit_rate(std::uint64_t bits_per_second);
 
     // Compatibility aliases — thin wrappers over send+receive; preserved so
     // existing CLI and test call-sites compile without change.

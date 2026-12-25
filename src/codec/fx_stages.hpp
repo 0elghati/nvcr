@@ -73,6 +73,8 @@ public:
                                                  const std::vector<Bind>& in, const std::vector<Bind>& out);
     // Until this stage and all before it are done.
     [[nodiscard]] Result<void> wait(const api::Completion& last);
+    // Until every stage is done.
+    [[nodiscard]] Result<void> finish();
 
 private:
     Result<void> finish_first();

@@ -155,6 +155,41 @@ static void lifecycle(void) {
     nvcr_close(context);
 }
 
+/* A keyframe asked for in the middle: nothing is lost, and decoding can start there. */
+static void live(void) {
+    enum { REQUESTED = 2 };
+    uint8_t store[3 * (WIDTH + PAD) * HEIGHT];
+    int count = 0;
+    nvcr_picture picture;
+    nvcr_packet packet;
+    nvcr_context* context = open_test_codec();
+    nvcr_context* viewer = open_test_codec();
+    if (context == NULL || viewer == NULL) return;
+    for (int frame = 0; frame <= FRAMES; ++frame) {
+        if (frame == REQUESTED) expect(nvcr_request_keyframe(context) == NVCR_OK, "a keyframe can be requested");
+        if (frame < FRAMES) {
+            fill(store, &picture, frame, 0);
+            expect(nvcr_send_picture(context, &picture) == NVCR_OK, "and encoding goes on");
+        } else {
+            expect(nvcr_flush_encoder(context) == NVCR_OK, "up to the end");
+        }
+        while (nvcr_receive_packet(context, &packet) == NVCR_OK) {
+            expect(packet.keyframe == (count == 0 || count == REQUESTED), "the next picture is the keyframe");
+            if (count >= REQUESTED) { /* a viewer that joins there */
+                expect(nvcr_send_packet(viewer, packet.data, packet.size, packet.pts) == NVCR_OK &&
+                           nvcr_receive_picture(viewer, &picture) == NVCR_OK && same(&picture, count),
+                       "a viewer can start at it");
+            }
+            ++count;
+        }
+    }
+    expect(count == FRAMES, "pictures held back come out before it");
+    expect(nvcr_request_keyframe(NULL) == NVCR_ERROR_INVALID_ARGUMENT, "a request needs a context");
+    expect(nvcr_set_qp(context, 64) == NVCR_ERROR_INVALID_ARGUMENT, "a QP beyond 63 is refused");
+    nvcr_close(viewer);
+    nvcr_close(context);
+}
+
 static void arguments(void) {
     uint8_t store[3 * (WIDTH + PAD) * HEIGHT];
     nvcr_options options;
@@ -295,6 +330,7 @@ int main(int argc, char** argv) {
     register_delayed_test_codec();
     arguments();
     lifecycle();
+    live();
     if (failures == 0) printf("NVCR C interface tests passed\n");
     return failures == 0 ? 0 : 1;
 }

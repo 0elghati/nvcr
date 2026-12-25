@@ -7,6 +7,7 @@
 #include "nvcr/runtime/packet.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <vector>
@@ -53,6 +54,12 @@ public:
     // backends retain their whole-backend reset behavior unless they override.
     virtual void reset_encoder() noexcept { reset(); }
     virtual void reset_decoder() noexcept { reset(); }
+
+    // The base QP, 0 to 63, of the frames encoded from now on.
+    [[nodiscard]] virtual Result<void> set_qp(std::uint32_t qp) {
+        static_cast<void>(qp);
+        return Error(ErrorCode::not_implemented, "this backend cannot change its QP", "codec");
+    }
 };
 
 struct Components final {

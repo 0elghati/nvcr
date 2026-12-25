@@ -46,9 +46,13 @@ typedef struct NVCRContext {
     const AVClass *class;
     nvcr_context *nvcr;
     /* encoder: the pictures since the last packet */
+    AVFrame *frame;
     int pending;
     int64_t start, end;
-    int warned_forced_keyframe;
+    /* and those of the packet that a forced keyframe completed */
+    int has_earlier;
+    int64_t earlier_start, earlier_end;
+    int64_t bit_rate;
     /* decoder: the next picture of the last packet */
     nvcr_picture picture;
     int has_picture;
@@ -114,6 +118,7 @@ static av_cold int nvcr_close_codec(AVCodecContext *avctx)
 
     nvcr_close(s->nvcr);
     s->nvcr = NULL;
+    av_frame_free(&s->frame);
     return 0;
 }
 
@@ -134,8 +139,9 @@ static av_cold int nvcr_encode_init(AVCodecContext *avctx)
                avctx->width, avctx->height);
         return AVERROR(EINVAL);
     }
-    if (avctx->bit_rate > 0)
-        av_log(avctx, AV_LOG_WARNING, "There is no rate control: -b:v is ignored, use -qp.\n");
+    s->frame = av_frame_alloc();
+    if (!s->frame)
+        return AVERROR(ENOMEM);
     return nvcr_open_context(avctx, s->codec, s->numerics, avctx->width, avctx->height);
 }
 
@@ -143,10 +149,21 @@ static nvcr_status nvcr_send_frame(AVCodecContext *avctx, const AVFrame *frame)
 {
     NVCRContext *s = avctx->priv_data;
     nvcr_picture picture = { .width = frame->width, .height = frame->height };
+    nvcr_status status;
 
-    if (frame->pict_type == AV_PICTURE_TYPE_I && !s->warned_forced_keyframe) {
-        av_log(avctx, AV_LOG_WARNING, "Keyframes cannot be forced; they follow -g.\n");
-        s->warned_forced_keyframe = 1;
+    /* A live application changes it whenever the link does. */
+    if (avctx->bit_rate > 0 && avctx->bit_rate != s->bit_rate) {
+        if ((status = nvcr_set_bit_rate(s->nvcr, avctx->bit_rate)) != NVCR_OK)
+            return status;
+        s->bit_rate = avctx->bit_rate;
+    }
+    if (frame->pict_type == AV_PICTURE_TYPE_I) {
+        if ((status = nvcr_request_keyframe(s->nvcr)) != NVCR_OK)
+            return status;
+        s->has_earlier   = s->pending > 0;
+        s->earlier_start = s->start;
+        s->earlier_end   = s->end;
+        s->pending       = 0;
     }
     for (int i = 0; i < 3; i++) {
         picture.planes[i]  = frame->data[i];
@@ -161,18 +178,24 @@ static nvcr_status nvcr_send_frame(AVCodecContext *avctx, const AVFrame *frame)
     return nvcr_send_picture(s->nvcr, &picture);
 }
 
-static int nvcr_encode_frame(AVCodecContext *avctx, AVPacket *pkt,
-                             const AVFrame *frame, int *got_packet)
+static int nvcr_encode_packet(AVCodecContext *avctx, AVPacket *pkt)
 {
     NVCRContext *s = avctx->priv_data;
     nvcr_packet packet;
-    nvcr_status status = frame ? nvcr_send_frame(avctx, frame) : nvcr_flush_encoder(s->nvcr);
+    nvcr_status status;
     int ret;
 
-    if (status == NVCR_OK)
-        status = nvcr_receive_packet(s->nvcr, &packet);
-    if (status == NVCR_TRY_AGAIN || status == NVCR_END_OF_STREAM)
-        return 0;
+    while ((status = nvcr_receive_packet(s->nvcr, &packet)) == NVCR_TRY_AGAIN) {
+        ret = ff_encode_get_frame(avctx, s->frame);
+        if (ret < 0 && ret != AVERROR_EOF)
+            return ret;
+        status = ret == AVERROR_EOF ? nvcr_flush_encoder(s->nvcr) : nvcr_send_frame(avctx, s->frame);
+        av_frame_unref(s->frame);
+        if (status != NVCR_OK)
+            break;
+    }
+    if (status == NVCR_END_OF_STREAM)
+        return AVERROR_EOF;
     if (status != NVCR_OK)
         return nvcr_error(avctx, status, nvcr_last_error(s->nvcr));
 
@@ -181,11 +204,18 @@ static int nvcr_encode_frame(AVCodecContext *avctx, AVPacket *pkt,
     memcpy(pkt->data, packet.data, packet.size);
     if (packet.keyframe)
         pkt->flags |= AV_PKT_FLAG_KEY;
-    pkt->pts = s->start;
-    if (s->end > s->start)
-        pkt->duration = s->end - s->start;
-    s->pending = 0;
-    *got_packet = 1;
+    if (s->has_earlier) {
+        pkt->pts = s->earlier_start;
+        if (s->earlier_end > s->earlier_start)
+            pkt->duration = s->earlier_end - s->earlier_start;
+        s->has_earlier = 0;
+    } else {
+        pkt->pts = s->start;
+        if (s->end > s->start)
+            pkt->duration = s->end - s->start;
+        s->pending = 0;
+    }
+    pkt->dts = pkt->pts;
     return 0;
 }
 
@@ -194,7 +224,8 @@ static void nvcr_encode_flush(AVCodecContext *avctx)
     NVCRContext *s = avctx->priv_data;
 
     nvcr_reset_encoder(s->nvcr);
-    s->pending = 0;
+    s->pending     = 0;
+    s->has_earlier = 0;
 }
 
 #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
@@ -233,7 +264,7 @@ const FFCodec ff_libnvcr_encoder = {
     .p.wrapper_name = "libnvcr",
     .priv_data_size = sizeof(NVCRContext),
     .init           = nvcr_encode_init,
-    FF_CODEC_ENCODE_CB(nvcr_encode_frame),
+    FF_CODEC_RECEIVE_PACKET_CB(nvcr_encode_packet),
     .flush          = nvcr_encode_flush,
     .close          = nvcr_close_codec,
     .defaults       = encoder_defaults,

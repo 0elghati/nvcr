@@ -273,6 +273,12 @@ endif()
 nvcr_set_project_warnings(nvcr_dcvcuf_rans_conformance_tests)
 add_test(NAME nvcr_dcvcuf_rans_conformance COMMAND nvcr_dcvcuf_rans_conformance_tests)
 
+add_executable(nvcr_rate_control_tests rate_control_tests.cpp "${PROJECT_SOURCE_DIR}/src/runtime/rate_control.cpp")
+target_include_directories(nvcr_rate_control_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/runtime")
+target_link_libraries(nvcr_rate_control_tests PRIVATE NVCR::nvcr)
+nvcr_set_project_warnings(nvcr_rate_control_tests)
+add_test(NAME nvcr_rate_control COMMAND nvcr_rate_control_tests)
+
 # The adapter's packet layout, on a stand-in engine that needs no GPU.
 add_executable(nvcr_dcvcuf_adapter_tests dcvcuf_adapter_tests.cpp)
 target_include_directories(

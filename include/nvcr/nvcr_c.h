@@ -101,6 +101,18 @@ nvcr_status nvcr_flush_encoder(nvcr_context* context);
 nvcr_status nvcr_reset_encoder(nvcr_context* context);
 
 /*
+ * Live encoding, between any two pictures. After nvcr_request_keyframe the next
+ * picture becomes a keyframe, for a receiver that joins late or lost a packet;
+ * packets the encoder still held back come out before it. nvcr_set_bit_rate
+ * chooses the QP of every packet from the next one on to keep to a rate; call it
+ * again when the link changes, and give each pts in microseconds. nvcr_set_qp
+ * ends that and sets a QP, 0 to 63.
+ */
+nvcr_status nvcr_request_keyframe(nvcr_context* context);
+nvcr_status nvcr_set_bit_rate(nvcr_context* context, uint64_t bits_per_second);
+nvcr_status nvcr_set_qp(nvcr_context* context, uint32_t qp);
+
+/*
  * Reads what a decoder needs from a keyframe packet, before nvcr_open. Returns
  * NVCR_TRY_AGAIN for a packet that is not a keyframe.
  */

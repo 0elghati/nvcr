@@ -129,6 +129,33 @@ class FFmpegTests(unittest.TestCase):
                          [(round(start / 25, 3), round((end - start) / 25, 3), start in keyframes())
                           for start, end in zip(starts, [*starts[1:], FRAMES])])
 
+    def test_forced_keyframes_start_a_gop(self) -> None:
+        clip, forced = self.root / "forced.mkv", 12  # inside DCVC-UF's second group
+        ffmpeg(*raw_input(), *encoder("-g", 80, "-force_key_frames", f"expr:eq(n,{forced})"), clip)
+        size = 8 if ARGS.codec == "dcvc-uf" else 1
+        starts = [first for key, end in ((0, forced), (forced, FRAMES)) for first in (key, *range(key + 1, end, size))]
+        self.assertEqual([(round(float(packet["pts_time"]), 3), round(float(packet["duration_time"]), 3),
+                           "K" in packet["flags"]) for packet in packets(clip)],
+                         [(round(start / 25, 3), round((end - start) / 25, 3), start in (0, forced))
+                          for start, end in zip(starts, [*starts[1:], FRAMES])])
+        pictures, _ = decode(clip)
+        self.assertEqual(len(pictures), FRAMES)
+        late, _ = decode(clip, "-ss", forced / 25)
+        self.assertEqual(late, {time: picture for time, picture in pictures.items() if time >= forced / 25})
+
+    def test_bit_rate(self) -> None:
+        width, height = map(int, ARGS.size.split("x"))
+        sizes = []
+        for bits_per_pixel in (0.02, 0.04):  # in reach of every clip
+            clip = self.root / "rate.mkv"
+            rate = bits_per_pixel * width * height * 25
+            ffmpeg(*raw_input(), *encoder("-b:v", round(rate), "-g", 80), clip)
+            coded = [8 * int(packet["size"]) for packet in packets(clip)]
+            self.assertLess(coded[0], 1.5 * 0.5 * rate)  # a keyframe takes half a second of the rate, by estimate
+            self.assertLess(abs(sum(coded) / (rate * FRAMES / 25) - 1), 0.35)  # two seconds, with a keyframe
+            sizes.append(sum(coded))
+        self.assertLess(1.4 * sizes[0], sizes[1])
+
     def test_irregular_timestamps_survive(self) -> None:
         clip = self.root / "vfr.mkv"
         ffmpeg(*raw_input(), "-vf", "select='not(eq(mod(n,5),3))'", "-fps_mode", "passthrough", *encoder(), clip)
@@ -183,7 +210,7 @@ class FFmpegTests(unittest.TestCase):
 
     def test_unsupported_requests_are_explained(self) -> None:
         output = self.root / "refused.mkv"
-        missing = ("needs an engine directory" if ARGS.codec == "dcvc-uf" else
+        missing = ("needs an engine directory" if ARGS.codec == "dcvc-uf" else "cuda_manifest.json" if ARGS.provider == "cuda" else
                    "bundle_manifest.json" if ARGS.codec == "mlvc" and ARGS.provider != "tensorrt" else
                    "no installed TensorRT engine bundle")
         for arguments, message in (
@@ -196,9 +223,6 @@ class FFmpegTests(unittest.TestCase):
                 result = ffmpeg(*raw_input(2), *arguments, output, ok=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
-        warned = ffmpeg(*raw_input(4), *encoder("-b:v", "1M", "-force_key_frames", "0.04"), output)
-        self.assertIn("no rate control", warned.stderr)
-        self.assertIn("Keyframes cannot be forced", warned.stderr)
 
 
 if __name__ == "__main__":

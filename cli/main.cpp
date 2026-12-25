@@ -57,6 +57,7 @@ struct Options final {
     std::uint32_t height{};
     std::size_t frames{};
     std::uint32_t qp{32};
+    std::uint64_t bit_rate{};  // 0: the QP decides
     std::uint32_t gop_size{32};
     bool gop_size_set{};
     std::int64_t frame_period_us{16'667};
@@ -75,7 +76,7 @@ void usage(std::ostream& out) {
         << "  nvcr --version\n"
         << "  nvcr encode -i INPUT.yuv -o OUTPUT.nvcr -s WIDTHxHEIGHT\n"
         << "              [--codec ID] [--provider ID] [--backend NAME] [--engine-profile NAME]\n"
-        << "              [--frames N] [--qp N]\n"
+        << "              [--frames N] [--qp N | --bitrate N]\n"
         << "              [--gop-size N] [-r FPS] [--engine-dir DIR]\n"
         << "  nvcr decode -i INPUT.nvcr -o OUTPUT.yuv [--quality-metrics REFERENCE.yuv]\n"
         << "              [--codec ID] [--provider ID] [--backend NAME] [--engine-profile NAME] [--frames N]\n"
@@ -106,6 +107,7 @@ void usage(std::ostream& out) {
         << "                            (overrides backend/profile selection)\n"
         << "      --frames N            Encode input/decode output frame limit; 0 means all\n"
         << "      --qp N                I-frame QP (default: 32)\n"
+        << "      --bitrate N           Bits per second to keep to instead of a QP, e.g. 800k or 2.5M\n"
         << "      --gop-size N          GOP size; 1 explicitly requests all-intra (default: 32;\n"
         << "                            mlvc: the bundle's own I period)\n"
         << "  -r, --fps FPS             Input frame rate (default: 60)\n"
@@ -135,6 +137,19 @@ bool parse_size(std::string_view text, std::uint32_t& width, std::uint32_t& heig
     return separator != std::string_view::npos &&
         parse_number(text.substr(0, separator), width) &&
         parse_number(text.substr(separator + 1), height);
+}
+
+// Bits per second, also as 800k or 2.5M.
+bool parse_bit_rate(std::string_view text, std::uint64_t& bits_per_second) {
+    double unit = 1.0;
+    if (text.ends_with('k')) unit = 1e3;
+    if (text.ends_with('M')) unit = 1e6;
+    if (unit != 1.0) text.remove_suffix(1);
+    double value = 0.0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || !(value * unit >= 1.0 && value * unit < 1e12)) return false;
+    bits_per_second = static_cast<std::uint64_t>(value * unit);
+    return true;
 }
 
 bool parse_fps(std::string_view text, std::int64_t& period_us) {
@@ -377,6 +392,12 @@ bool parse_options(int argc, char* argv[], Options& options) {
             const auto value = value_after(argument);
             if (value.empty() || !parse_number(value, options.qp)) {
                 std::cerr << "nvcr: invalid QP: " << value << '\n';
+                return false;
+            }
+        } else if (argument == "--bitrate") {
+            const auto value = value_after(argument);
+            if (!parse_bit_rate(value, options.bit_rate)) {
+                std::cerr << "nvcr: invalid bit rate: " << value << '\n';
                 return false;
             }
         } else if (argument == "--gop-size") {
@@ -760,6 +781,12 @@ int encode(const Options& options) {
         ++access_unit_index;
         return {};
     };
+    if (options.bit_rate != 0U) {
+        if (auto set = runtime.value().set_bit_rate(options.bit_rate); !set) {
+            std::cerr << "nvcr: " << set.error().describe() << '\n';
+            return 1;
+        }
+    }
     while (options.frames == 0 || frame_index < options.frames) {
         input.read(reinterpret_cast<char*>(yuv.data()), static_cast<std::streamsize>(yuv.size()));
         const auto read = static_cast<std::size_t>(input.gcount());
