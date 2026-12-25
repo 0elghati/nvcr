@@ -66,6 +66,7 @@ jobs:
               - 'tests/**'
               - 'benchmarks/**'
               - 'examples/**'
+              - 'integrations/**'
               - 'third_party/**'
               - 'tools/**'
               - 'docker/**'
@@ -89,17 +90,17 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s globstar
-          for f in scripts/**/*.sh; do
+          for f in scripts/**/*.sh integrations/**/*.sh; do
             echo "== $f =="
             bash -n "$f"
           done
-          find scripts -name '*.sh' -print0 | xargs -0 shellcheck
+          find scripts integrations -name '*.sh' -print0 | xargs -0 shellcheck
 
       - name: Python syntax check
         run: |
           set -euo pipefail
           shopt -s globstar nullglob
-          for f in scripts/**/*.py tests/*.py; do
+          for f in scripts/**/*.py integrations/**/*.py tests/*.py; do
             echo "== $f =="
             python3 -m py_compile "$f"
           done
@@ -173,20 +174,23 @@ jobs:
             -max_total_time=10
 
   build-cuda-only:
-    # The cuda provider without TensorRT, and its release package.
+    # The cuda provider without TensorRT, FFmpeg with it, and their release package.
     needs: changes
     if: needs.changes.outputs.release_surface == 'true'
     runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install CUDA compile dependencies
-        run: ./scripts/ci/install_cuda_tensorrt.sh
+      - name: Install compile dependencies for CUDA and FFmpeg
+        run: |
+          ./scripts/ci/install_cuda_tensorrt.sh
+          sudo apt-get install -y --no-install-recommends nasm pkg-config zlib1g-dev libffmpeg-nvenc-dev
 
       - name: Configure
         run: |
           cmake -S . -B build-cuda \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
             -DNVCR_ENABLE_TENSORRT=OFF \
             -DNVCR_ENABLE_CUDA=ON \
             -DNVCR_CUDA_ARCH_SET=portable \
@@ -199,27 +203,54 @@ jobs:
       - name: Test what needs no GPU
         run: ctest --test-dir build-cuda --output-on-failure -E 'fp16_steps|fx_cuda'
 
-      # Needs the runner's GPU. The model files (260 MB) are fetched once per runner; NVCR checks their digests.
+      # Needs the runner's GPU, as do the FFmpeg tests. The model files (570 MB) are fetched once per runner; NVCR
+      # checks their digests.
       - name: Play the stored streams of the frozen format
         run: |
           set -euo pipefail
           export NVCR_ENGINE_ROOT="$HOME/.cache/nvcr-ci-engines"
-          bundle="$NVCR_ENGINE_ROOT/profiles/dcvcrt/any"
-          [[ -e "$bundle/cuda_manifest.json" ]] ||
-            python3 scripts/nvcr_artifacts.py install --provider cuda --backend dcvcrt
-          timeout 300 ./build-cuda/tests/nvcr_stream_format_tests "$bundle" tests/streams/dcvc-rt-v1
+          for backend in dcvcrt dcvcuf; do
+            [[ -e "$NVCR_ENGINE_ROOT/profiles/$backend/any/cuda_manifest.json" ]] ||
+              python3 scripts/nvcr_artifacts.py install --provider cuda --backend "$backend"
+          done
+          timeout 300 ./build-cuda/tests/nvcr_stream_format_tests \
+            "$NVCR_ENGINE_ROOT/profiles/dcvcrt/any" tests/streams/dcvc-rt-v1
+
+      # FFmpeg's source stays on the runner, so only the wrapper is compiled again.
+      - name: Build FFmpeg with it
+        run: |
+          set -euo pipefail
+          cmake --install build-cuda --prefix "$RUNNER_TEMP/nvcr-install-cuda"
+          "$RUNNER_TEMP/nvcr-install-cuda/share/nvcr/ffmpeg/build.sh" \
+            "$RUNNER_TEMP/nvcr-install-cuda" "$HOME/.cache/nvcr-ci-ffmpeg"
 
       - name: Package it, which checks that it needs nothing of NVIDIA's but the driver
         run: |
           set -euo pipefail
           version="$(cat version.txt)"
-          cmake --install build-cuda --prefix "$RUNNER_TEMP/nvcr-install-cuda"
           ./scripts/package_release.sh \
             --version "$version" \
             --platform linux-x86_64-cuda \
             --install-prefix "$RUNNER_TEMP/nvcr-install-cuda" \
             --output-dir "$RUNNER_TEMP/nvcr-dist-cuda"
           (cd "$RUNNER_TEMP/nvcr-dist-cuda" && sha256sum -c "nvcr-v$version-linux-x86_64-cuda.tar.gz.sha256")
+
+      - name: Test FFmpeg from the unpacked package
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/nvcr-dist-cuda/nvcr-v$(cat version.txt)-linux-x86_64-cuda.tar.gz" -C "$RUNNER_TEMP"
+          engines="$HOME/.cache/nvcr-ci-engines/profiles"
+          test_codec() {
+            timeout 600 integrations/ffmpeg/test.sh "$RUNNER_TEMP/nvcr-v$(cat version.txt)-linux-x86_64-cuda" \
+              "$HOME/.cache/nvcr-ci-ffmpeg" "$1" "$engines/$2/any" cuda >"$RUNNER_TEMP/ffmpeg-$1.log" 2>&1
+          }
+          test_codec dcvc-rt dcvcrt & first=$!
+          test_codec dcvc-uf dcvcuf & second=$!
+          failed=0
+          wait "$first" || failed=1
+          wait "$second" || failed=1
+          tail -n +1 "$RUNNER_TEMP"/ffmpeg-dcvc-*.log
+          exit "$failed"
 
   build-cuda-portable:
     # Self-hosted CUDA/TensorRT build plus generic x86_64 packaging smoke coverage.

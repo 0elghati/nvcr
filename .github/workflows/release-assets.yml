@@ -19,9 +19,9 @@ jobs:
         include:
           - platform: linux-x86_64-nvidia
             options: -DNVCR_ENABLE_TENSORRT=ON
-          # Runs with the NVIDIA driver alone.
+          # Runs with the NVIDIA driver alone, and has FFmpeg with NVCR in it.
           - platform: linux-x86_64-cuda
-            options: -DNVCR_ENABLE_TENSORRT=OFF -DNVCR_ENABLE_CUDA=ON
+            options: -DNVCR_ENABLE_TENSORRT=OFF -DNVCR_ENABLE_CUDA=ON -DBUILD_SHARED_LIBS=ON
     env:
       NVCR_TAG: ${{ inputs.tag }}
     steps:
@@ -37,7 +37,9 @@ jobs:
           test "$(cat version.txt)" = "${NVCR_TAG#v}"
 
       - name: Install minimal CUDA/TensorRT compile dependencies
-        run: ./scripts/ci/install_cuda_tensorrt.sh
+        run: |
+          ./scripts/ci/install_cuda_tensorrt.sh
+          sudo apt-get install -y --no-install-recommends nasm pkg-config zlib1g-dev libffmpeg-nvenc-dev
 
       - name: Configure self-hosted portable release build
         run: |
@@ -56,6 +58,12 @@ jobs:
           archive="$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz"
           checksum="$archive.sha256"
           cmake --install build-release-self-hosted --prefix "$RUNNER_TEMP/nvcr-install"
+          mkdir -p "$RUNNER_TEMP/nvcr-dist"
+          if [[ "${{ matrix.platform }}" == linux-x86_64-cuda ]]; then
+            "$RUNNER_TEMP/nvcr-install/share/nvcr/ffmpeg/build.sh" "$RUNNER_TEMP/nvcr-install" "$RUNNER_TEMP/ffmpeg"
+            # FFmpeg's license asks for its source in the same place as the binary.
+            cp "$RUNNER_TEMP"/ffmpeg/ffmpeg-*.tar.xz "$RUNNER_TEMP/nvcr-dist/"
+          fi
           ./scripts/package_release.sh --version "${NVCR_TAG#v}" --platform ${{ matrix.platform }} --install-prefix "$RUNNER_TEMP/nvcr-install" --output-dir "$RUNNER_TEMP/nvcr-dist"
           test -f "$archive"
           test -f "$checksum"
@@ -72,7 +80,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$NVCR_TAG" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz" "$RUNNER_TEMP/nvcr-dist/nvcr-$NVCR_TAG-${{ matrix.platform }}.tar.gz.sha256" --clobber
+          gh release upload "$NVCR_TAG" "$RUNNER_TEMP"/nvcr-dist/* --clobber
 
   build-jetson-aarch64:
     runs-on: [self-hosted, Linux, ARM64, Jetson]

@@ -23,6 +23,9 @@ nvcr-vX.Y.Z-linux-aarch64-jetson-l4t36.tar.gz
 
 `linux-x86_64-cuda` is built without TensorRT and runs with the NVIDIA driver alone. It has
 NVIDIA's static CUDA runtime library in it, and code for every GPU generation from Ampere on.
+It also has [FFmpeg](ffmpeg.md), whose license asks for its source in the same place: the release
+workflow uploads `ffmpeg-8.1.2.tar.xz` next to the package, and the package has NVCR's changes in
+`share/nvcr/ffmpeg`. Keep that archive in the release, and never add GPL parts to this FFmpeg.
 
 These archives contain different ELF architectures and are not
 interchangeable. CUDA architecture coverage does not make an x86_64 executable
@@ -57,7 +60,7 @@ file records the versions and identities used. `--section "Exact streams"` after
 release tag: it serves the installer of the checkout.
 
 For the `linux-x86_64-cuda` package it runs the README section for the driver alone, in a
-container with no CUDA and no TensorRT, and codes with both codecs at three sizes. Add
+container with no CUDA and no TensorRT, and codes with both codecs at three sizes and with FFmpeg. Add
 `--model-release DIR` to test model archives before you publish them.
 
 ## Rate and quality

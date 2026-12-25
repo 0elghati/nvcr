@@ -243,6 +243,9 @@ Engine root:
 EOF_ENGINES
     if [[ "$provider" == cuda ]]; then
         echo "NVCR uses these model files for every resolution during encode and decode."
+        if [[ -x "$bin_dir/nvcr-ffmpeg" ]]; then
+            echo "Try it: nvcr-ffmpeg -i input.mp4 -c:v libnvcr output.mkv"
+        fi
     elif [[ "$backend" == dcvcrt ]]; then
         echo "NVCR selects the installed resolution profile automatically during encode and decode."
     else

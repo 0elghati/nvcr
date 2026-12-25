@@ -115,8 +115,8 @@ you use: `qcif`, `cif`, `360p`, `540p`, `720p` or `1080p`.
 The `cuda` package needs an NVIDIA driver but no CUDA and no TensorRT. It has one set of
 model files per codec for every picture size and every NVIDIA GPU from the RTX 30 series
 on (tested on an RTX 4070 only). It makes and reads [exact streams](#exact-streams) only.
-The package is new: if the installer does not know `--provider`, the current release does
-not have it yet.
+[FFmpeg with NVCR in it](docs/ffmpeg.md) is part of the package. The package is new: if the
+installer does not know `--provider`, the current release does not have it yet.
 
 ```bash
 export NVCR_RELEASE="$(
@@ -154,6 +154,19 @@ nvcr encode -i nvcr-example/input.yuv -o nvcr-example/dcvc-rt.nvcr -s 640x360 -r
 nvcr decode -i nvcr-example/dcvc-rt.nvcr -o nvcr-example/dcvc-rt.yuv
 nvcr encode --codec dcvc-uf -i nvcr-example/input.yuv -o nvcr-example/dcvc-uf.nvcr -s 640x360 -r 30 --qp 32
 nvcr decode --codec dcvc-uf -i nvcr-example/dcvc-uf.nvcr -o nvcr-example/dcvc-uf.yuv
+```
+
+`nvcr-ffmpeg` encodes any video that FFmpeg reads. Here it makes a test picture itself:
+
+```bash
+nvcr-ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30:duration=2 \
+  -c:v libnvcr -qp 32 nvcr-example/ffmpeg.mkv
+```
+
+To watch the result in any player, turn it into an MP4:
+
+```bash
+nvcr-ffmpeg -i nvcr-example/ffmpeg.mkv -c:v h264_nvenc nvcr-example/ffmpeg.mp4
 ```
 
 ## Exact streams
@@ -285,8 +298,7 @@ guaranteed.
 
 Native Windows and macOS execution, CPU neural inference, INT8 release support,
 and additional codec/provider integrations are outside the current release.
-An experimental [FFmpeg encoder and decoder](docs/ffmpeg.md) with Matroska files
-can be built from source.
+The [FFmpeg encoder and decoder](docs/ffmpeg.md) with Matroska files are experimental.
 
 ## Documentation
 

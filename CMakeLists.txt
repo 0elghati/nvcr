@@ -438,10 +438,17 @@ endif()
 # private dependencies, so it is only installed with a shared library.
 get_target_property(nvcr_library_type nvcr TYPE)
 if(nvcr_library_type STREQUAL "SHARED_LIBRARY")
+    file(RELATIVE_PATH NVCR_PC_TO_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
     configure_file(cmake/nvcr.pc.in "${CMAKE_CURRENT_BINARY_DIR}/generated/nvcr.pc" @ONLY)
     install(
         FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/nvcr.pc"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+    install(
+        PROGRAMS integrations/ffmpeg/build.sh
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/nvcr/ffmpeg")
+    install(
+        FILES integrations/ffmpeg/libnvcr.c integrations/ffmpeg/register.patch
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/nvcr/ffmpeg")
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/bin")
 set(NVCR_ARTIFACT_PROVIDER tensorrt)

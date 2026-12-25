@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """End-to-end checks of FFmpeg's libnvcr encoder and decoder through Matroska.
 
-Needs a GPU with an engine bundle, an FFmpeg built with the patch next to this
-file, and the nvcr command from the same NVCR build. Run it once per codec:
+Needs a GPU with an engine bundle, and nvcr, nvcr-ffmpeg and nvcr-ffprobe in one
+directory, as build.sh puts them. test.sh runs it with a generated clip. For
+another clip or size, once per codec:
 
-    test_ffmpeg.py --ffmpeg-dir DIR --nvcr NVCR --engine-dir BUNDLE \
-                   --input CLIP.yuv --size 176x144 [--codec dcvc-uf] [--provider tensorrt]
+    test_ffmpeg.py --bin-dir DIR --engine-dir BUNDLE --input CLIP.yuv --size 176x144 \
+                   [--codec dcvc-uf] [--provider cuda]
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ def run(*command: object, ok: bool = True) -> subprocess.CompletedProcess[str]:
 
 
 def ffmpeg(*arguments: object, ok: bool = True) -> subprocess.CompletedProcess[str]:
-    return run(ARGS.ffmpeg_dir / "ffmpeg", "-hide_banner", "-nostdin", "-y", *arguments, ok=ok)
+    return run(ARGS.bin_dir / "nvcr-ffmpeg", "-hide_banner", "-nostdin", "-y", *arguments, ok=ok)
 
 
 def keyframes() -> list[int]:
@@ -80,7 +81,7 @@ def decode(path: Path, *before: object, ok: bool = True) -> tuple[dict[float, tu
 
 
 def packets(path: Path) -> list[dict]:
-    probe = run(ARGS.ffmpeg_dir / "ffprobe", "-v", "error", "-select_streams", "v", "-show_packets",
+    probe = run(ARGS.bin_dir / "nvcr-ffprobe", "-v", "error", "-select_streams", "v", "-show_packets",
                 "-of", "json", path)
     return json.loads(probe.stdout)["packets"]
 
@@ -102,9 +103,9 @@ class FFmpegTests(unittest.TestCase):
         stream, decoded = self.root / "cli.nvcr", self.root / "cli.yuv"
         codec = ["--codec", ARGS.codec, "--engine-dir", ARGS.engine_dir,
                  *(["--provider", ARGS.provider] if ARGS.provider else [])]
-        run(ARGS.nvcr, "encode", "-i", ARGS.input, "-o", stream, "-s", ARGS.size, "--frames", FRAMES,
+        run(ARGS.bin_dir / "nvcr", "encode", "-i", ARGS.input, "-o", stream, "-s", ARGS.size, "--frames", FRAMES,
             "--gop-size", GOP, *codec, *options)
-        run(ARGS.nvcr, "decode", "-i", stream, "-o", decoded, *codec)
+        run(ARGS.bin_dir / "nvcr", "decode", "-i", stream, "-o", decoded, *codec)
         listing = ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", ARGS.size, "-i", decoded,
                          "-f", "framemd5", "-")
         return [line.split(",")[5].strip() for line in listing.stdout.splitlines() if not line.startswith("#")]
@@ -200,7 +201,7 @@ class FFmpegTests(unittest.TestCase):
         self.assertEqual(list(decode(clip)[0]), expected)
 
     def test_probe_describes_the_stream_without_an_engine(self) -> None:
-        probe = run(ARGS.ffmpeg_dir / "ffprobe", "-v", "error", "-show_streams", "-of", "json", self.clip)
+        probe = run(ARGS.bin_dir / "nvcr-ffprobe", "-v", "error", "-show_streams", "-of", "json", self.clip)
         stream = json.loads(probe.stdout)["streams"][0]
         self.assertEqual((stream["codec_name"], stream["pix_fmt"], f"{stream['width']}x{stream['height']}"),
                          ("nvcr", "yuv420p", ARGS.size))
@@ -264,8 +265,8 @@ class FFmpegTests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--ffmpeg-dir", type=Path, required=True, help="directory with ffmpeg and ffprobe")
-    parser.add_argument("--nvcr", type=Path, required=True)
+    parser.add_argument("--bin-dir", type=Path, required=True,
+                        help="directory with nvcr, nvcr-ffmpeg and nvcr-ffprobe")
     parser.add_argument("--engine-dir", type=Path, required=True)
     parser.add_argument("--input", type=Path, required=True, help=f"YUV420P8 clip of at least {FRAMES} frames")
     parser.add_argument("--size", required=True)

@@ -15,8 +15,8 @@ digest.
 Needs Docker with the NVIDIA runtime, and CUDA 12.8 and TensorRT 10.9 on the
 host. Those two are the quick start's stated prerequisites, so their libraries
 are the only host files the container sees. The linux-x86_64-cuda package needs
-neither, and the container then has nothing of NVIDIA's but the driver; its model
-files can come from a folder that is not published yet (--model-release).
+neither, and the container then has nothing of NVIDIA's but the driver. FFmpeg is in
+that package, and its pictures must be those of nvcr. The model files can come from a folder that is not published yet (--model-release).
 Exit status: 0 pass, 1 fail.
 """
 
@@ -278,6 +278,7 @@ class Check:
     family = "linux-x86_64-nvidia"
     section = "Run NVCR on Linux"
     driver_compiles = False
+    driver_capabilities = "compute,utility"
 
     def __init__(self, options: argparse.Namespace, scratch: Path) -> None:
         self.options = options
@@ -427,7 +428,7 @@ class Check:
             "python3", "-u", "/opt/check/serve.py", "--serve", "/mirror")
         libraries = self.host_libraries()
         nvidia = ["--runtime=nvidia", "-e=NVIDIA_VISIBLE_DEVICES=0",
-                  "-e=NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+                  f"-e=NVIDIA_DRIVER_CAPABILITIES={self.driver_capabilities}",
                   *(f"-v={path}:{path}:ro" for path in libraries)]
         for container, extra in ((self.client, nvidia), (self.bare, [])):
             run("docker", "run", "-d", "--init", "--name", container, "--network", self.name, *extra,
@@ -456,9 +457,9 @@ class Check:
         started = time.monotonic()
         try:
             done = subprocess.run(
-                ["docker", "exec", "-i", "-u=user", f"-w={HOME}", f"-e=HOME={HOME}",
-                 container or self.client, "bash", "-e", "-s"],
-                input=script, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                ["docker", "exec", "-u=user", f"-w={HOME}", f"-e=HOME={HOME}",
+                 container or self.client, "bash", "-e", "-c", script],  # not from stdin, which FFmpeg reads
+                stdin=subprocess.DEVNULL, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=timeout, check=False)
             status, output = done.returncode, done.stdout
         except subprocess.TimeoutExpired as expired:
@@ -479,7 +480,8 @@ class Check:
 
     def judge(self, name: str, command: str) -> None:
         trace = run("docker", "exec", self.client, "cat", f"/trace/{name}", check=False).stdout
-        only = f"{PREFIX}/bin/nvcr" if command.startswith("nvcr ") else None
+        program = command.split()[0]
+        only = f"{PREFIX}/bin/{program}" if program in ("nvcr", "nvcr-ffmpeg") else None
         violations = trace_violations(trace, only_program=only, driver_compiles=self.driver_compiles)
         self.expect("execve(" in trace, f"{name}: no trace was recorded")
         self.traces[name] = {"calls": trace.count("\n"), "violations": violations}
@@ -722,6 +724,7 @@ class CudaCheck(Check):
     family = "linux-x86_64-cuda"
     section = "Run NVCR with only the NVIDIA driver"
     driver_compiles = True
+    driver_capabilities = "compute,utility,video"  # video for h264_nvenc
     BACKENDS = {"dcvc-rt": "dcvcrt", "dcvc-uf": "dcvcuf"}
     # The quick start's input again, and pictures with detail: name, size, frames.
     INPUTS = (("input", (640, 360), 4), ("small", (176, 144), 10), ("odd", (642, 358), 10))
@@ -780,7 +783,7 @@ cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
         print("Offline: diagnostics, encode, decode", flush=True)
         self.traces = self.result["traces"] = {}
         self.step("package-manifest", f"cd {PREFIX} && sha256sum --quiet -c PACKAGE-MANIFEST.sha256")
-        missing = self.step("libraries", f"ldd {PREFIX}/bin/nvcr | grep 'not found' || true")
+        missing = self.step("libraries", f"ldd {PREFIX}/bin/nvcr {PREFIX}/bin/nvcr-ff* | grep 'not found' || true")
         self.expect(not missing.strip(), f"package defect: missing library: {missing}")
         commands = {"version": "nvcr --version", "artifacts-version": "nvcr-artifacts --version",
                     "codecs": "nvcr codec list", "providers": "nvcr provider list",
@@ -797,6 +800,10 @@ cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
                     f"-s {width}x{height} -r 30 --qp 32")
                 passes["decode"][f"decode-{name}-{codec}"] = (
                     f"nvcr decode --codec {codec} -i {stream}.nvcr -o {stream}.yuv --quality-metrics {WORK}/{name}.yuv")
+        passes["encode"]["encode-ffmpeg"] = (f"nvcr-ffmpeg -v error -f rawvideo -pix_fmt yuv420p -s 176x144 -r 30 "
+                                             f"-i {WORK}/small.yuv -c:v libnvcr -qp 32 {WORK}/small-ffmpeg.mkv")
+        passes["decode"]["decode-ffmpeg"] = (f"nvcr-ffmpeg -v error -i {WORK}/small-ffmpeg.mkv -f rawvideo "
+                                             f"{WORK}/small-ffmpeg.yuv")
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda item: self.step(f"{item[0]}-input", detailed_input(item[0], *item[1], item[2])),
                           self.INPUTS[1:]))
@@ -815,6 +822,8 @@ cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
         listing = self.step("output-files", f"cd {WORK} && sha256sum *.nvcr *.yuv && stat -c '%s %n' *.yuv")
         digests = dict(reversed(line.split()) for line in listing.splitlines() if re.match(r"[0-9a-f]{64} ", line))
         self.result |= {"output_sha256": digests, "psnr_yuv_db": {}, "streams": {}}
+        self.expect(digests.get("small-ffmpeg.yuv") == digests.get("small-dcvc-rt.yuv") is not None,
+                    "FFmpeg's pictures are not those of nvcr")
         for codec in self.BACKENDS:
             for end in ("nvcr", "yuv"):
                 self.expect(self.digests.get(f"nvcr-example/{codec}.{end}") == digests.get(f"input-{codec}.{end}")
@@ -844,6 +853,9 @@ cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
             ("missing DCVC-UF files",
              f"NVCR_ENGINE_ROOT={CASES}/empty {encode} --codec dcvc-uf -o {CASES}/missing-uf.nvcr",
              ("nvcr-artifacts install --backend dcvcuf",), f"{CASES}/missing-uf.nvcr"),
+            ("missing files in FFmpeg",
+             f"NVCR_ENGINE_ROOT={CASES}/empty {PREFIX}/bin/nvcr-ffmpeg -f lavfi -i testsrc2=duration=1 -c:v libnvcr "
+             f"{CASES}/missing.mkv", ("nvcr-artifacts install --provider cuda",), f"{CASES}/none"),
             ("damaged file", copy("damaged") + f"cd {CASES}/damaged\n{damage('dcvcrt.fp16')}"
              f"{encode} --engine-dir {CASES}/damaged -o {CASES}/damaged.nvcr",
              ("dcvcrt.fp16 is damaged",), f"{CASES}/damaged.nvcr"),

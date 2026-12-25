@@ -70,6 +70,8 @@ later to have both. This package:
 
 - needs the NVIDIA driver and a GPU of compute capability 8.0 or newer, nothing else of NVIDIA's;
 - codes [exact streams](cross-target-decode.md) (`nvcr.fx.v1`) only and refuses native ones;
+- has [FFmpeg with NVCR in it](ffmpeg.md), as `nvcr-ffmpeg` and `nvcr-ffprobe`;
+- has NVCR as a shared library with a pkg-config file, for C programs and an FFmpeg of your own;
 - takes about a second longer the first time a codec runs, because the driver then compiles the
   model files' kernels for the GPU and keeps them in `~/.nv`;
 - is tested on an RTX 4070 only, and does not exist for Jetson yet.

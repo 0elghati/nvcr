@@ -1,12 +1,12 @@
 # FFmpeg
 
-NVCR can be built into FFmpeg as the `libnvcr` encoder and decoder. FFmpeg then
-reads any video it knows, encodes it with a neural codec, and stores it in
-Matroska with audio and subtitles next to it:
+NVCR comes with an FFmpeg that has the `libnvcr` encoder and decoder. It reads any
+video FFmpeg knows, encodes it with a neural codec, and stores it in Matroska with
+audio and subtitles next to it:
 
 ```bash
-ffmpeg -i input.mp4 -c:v libnvcr -qp 32 -c:a copy output.mkv
-ffmpeg -i output.mkv -c:v libx264 playable.mp4
+nvcr-ffmpeg -i input.mp4 -c:v libnvcr -qp 32 -c:a copy output.mkv
+nvcr-ffmpeg -i output.mkv -c:v h264_nvenc playable.mp4
 ```
 
 Files made with the defaults, DCVC-RT in exact mode, go on playing with every later NVCR
@@ -15,7 +15,7 @@ Files made with the defaults, DCVC-RT in exact mode, go on playing with every la
 FFmpeg warns when you use them.
 
 The wrapper is experimental. It works with FFmpeg 8.1.2 and Matroska on Linux; nothing
-else has been tested. Files need an FFmpeg built this way to play. Test results: [DCVC-RT](../evidence/ffmpeg-matroska-rtx4070-20261223.md),
+else has been tested. Files need an FFmpeg with NVCR in it to play. Test results: [DCVC-RT](../evidence/ffmpeg-matroska-rtx4070-20261223.md),
 [DCVC-UF and MLVC](../evidence/ffmpeg-dcvcuf-mlvc-rtx4070-20261224.md).
 
 | `-nvcr_codec` | Engine | Largest picture | Packets |
@@ -26,35 +26,47 @@ else has been tested. Files need an FFmpeg built this way to play. Test results:
 
 A file says which codec it needs, so decoding takes only the engine options.
 
-## Build
+## Install
 
-1. Build NVCR [without TensorRT](building-from-source.md#cuda-build-without-tensorrt-experimental),
-   adding `-DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX=$HOME/nvcr-shared`, and run
-   `cmake --install` on the build. Only shared builds install the `nvcr.pc` file
-   that FFmpeg looks for. Native mode and MLVC on the GPU need the
-   [build with TensorRT](building-from-source.md) instead. To run MLVC on ONNX Runtime,
-   enable that provider too, with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` so the
-   library finds it.
-2. Unpack [FFmpeg 8.1.2](https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz) and, in
-   its directory, add NVCR and build:
+On Ubuntu 24.04 with an NVIDIA GPU from the RTX 30 series on and its driver, the
+[package for the driver alone](installation.md#package-without-cuda-and-tensorrt) has everything,
+from NVCR 1.10.0 on:
 
-   ```bash
-   patch -p1 < "$NVCR_SOURCE/integrations/ffmpeg/register.patch"
-   cp "$NVCR_SOURCE/integrations/ffmpeg/libnvcr.c" libavcodec/
-   PKG_CONFIG_PATH=$HOME/nvcr-shared/lib/pkgconfig ./configure --enable-libnvcr \
-     --extra-ldflags="-Wl,-rpath,$HOME/nvcr-shared/lib"
-   make -j"$(nproc)"
-   ```
+```bash
+curl -fsSLO https://raw.githubusercontent.com/0elghati/nvcr/main/scripts/install.sh
+bash install.sh --provider cuda
+export PATH="$HOME/.local/nvcr/bin:$PATH"
+```
 
-   Without `nasm`, add `--disable-x86asm`; other codecs in that FFmpeg are then
-   slower.
-3. Install the model files: `nvcr-artifacts install --provider cuda`. One set serves every
-   picture size. Native mode needs an engine for each size and GPU model instead, for
-   example `nvcr-artifacts install --profile 1080p`.
+It installs `nvcr-ffmpeg` and `nvcr-ffprobe`, which leave an `ffmpeg` of your own alone, and the
+model files of DCVC-RT. Those of DCVC-UF are another download: `nvcr-artifacts install --backend dcvcuf`.
+This FFmpeg has FFmpeg's own codecs and NVIDIA's (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, and
+`-hwaccel cuda` for decoding), but no other libraries such as x264.
 
-`libnvcr.c` carries FFmpeg's LGPL 2.1+ license, not NVCR's MIT license. NVCR links
-to NVIDIA's proprietary TensorRT, so do not redistribute a binary that also
-enables GPL parts such as libx264.
+## Build your own
+
+[`build.sh`](../integrations/ffmpeg/build.sh) builds the same FFmpeg, with more options if you
+like, and puts it next to the `nvcr` command. The package has all it needs of NVCR. For x264:
+
+```bash
+sudo apt-get install build-essential curl nasm pkg-config xz-utils zlib1g-dev \
+  libffmpeg-nvenc-dev libx264-dev
+~/.local/nvcr/share/nvcr/ffmpeg/build.sh ~/.local/nvcr ffmpeg-build --enable-gpl --enable-libx264
+```
+
+**Don't pass on a binary with GPL parts** such as x264. NVCR has NVIDIA's CUDA runtime or
+TensorRT in it, whose licenses don't go with the GPL. `libnvcr.c` and the patch carry FFmpeg's
+LGPL 2.1+ license, not NVCR's MIT license.
+
+- **Another FFmpeg tree:** apply `register.patch`, copy `libnvcr.c` to `libavcodec/`, set
+  `PKG_CONFIG_PATH=$HOME/.local/nvcr/lib/pkgconfig`, and configure with `--enable-libnvcr`. All
+  are in `~/.local/nvcr/share/nvcr/ffmpeg`. Versions other than 8.1.2 are not tested.
+- **Native mode, and MLVC on the GPU**, need NVCR [with TensorRT](building-from-source.md). Build
+  it with `-DBUILD_SHARED_LIBS=ON`, run `cmake --install`, and give `build.sh` that prefix. Native
+  mode also needs an engine for each size and GPU model, for example
+  `nvcr-artifacts install --profile 1080p`.
+- **MLVC on ONNX Runtime:** enable that provider too, with
+  `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` so the library finds it.
 
 ## Options
 
@@ -69,7 +81,7 @@ enables GPL parts such as libx264.
 | `-engine_dir DIR` | both | Engine bundle |
 | `-provider ID` | both | What runs the engine. Default: the codec's own; for MLVC, ONNX Runtime on the CPU |
 
-For the decoder, options go before `-i`: `ffmpeg -c:v libnvcr -engine_dir DIR -i in.mkv ...`.
+For the decoder, options go before `-i`: `nvcr-ffmpeg -c:v libnvcr -engine_dir DIR -i in.mkv ...`.
 Choose a GPU with `CUDA_VISIBLE_DEVICES`.
 
 Limits: 8-bit YUV 4:2:0 (FFmpeg converts other formats), even dimensions, one size
@@ -137,19 +149,15 @@ the stream header was added have no `CodecPrivate` and play as before.
 
 ## Test
 
-`api_tests.c` drives the codecs through libavcodec; `test_ffmpeg.py` runs the
-`ffmpeg` command and compares its pictures with those of `nvcr`. Both need an
-engine bundle, and all but MLVC a GPU, so they are not part of CI. Run them for
-each codec after changing the wrapper, the C interface, or the stream format:
+`api_tests.c` drives the codecs through libavcodec, as an application does.
+`test_ffmpeg.py` runs the commands and compares their pictures with those of `nvcr`.
+CI builds the package on every change to the code and runs both on it, for DCVC-RT and
+DCVC-UF on an RTX 4070. Native mode and MLVC are tested by hand. `test.sh` runs both for one
+codec, with the prefix and the work directory that `build.sh` had:
 
 ```bash
-cd "$NVCR_SOURCE/integrations/ffmpeg"
-export PKG_CONFIG_PATH=$FFMPEG_PREFIX/lib/pkgconfig:$HOME/nvcr-shared/lib/pkgconfig
-cc api_tests.c -o api_tests $(pkg-config --cflags --static --libs libavcodec) \
-  -Wl,-rpath,$HOME/nvcr-shared/lib
-./api_tests BUNDLE CLIP.yuv 176 144 mlvc tensorrt
-python3 test_ffmpeg.py --ffmpeg-dir "$FFMPEG_PREFIX/bin" --nvcr NVCR \
-  --engine-dir BUNDLE --input CLIP.yuv --size 176x144 --codec mlvc --provider tensorrt
+integrations/ffmpeg/test.sh ~/.local/nvcr ffmpeg-build dcvc-uf \
+  ~/.local/share/nvcr/engines/profiles/dcvcuf/any cuda
 ```
 
 ## Live over a network
@@ -157,11 +165,11 @@ python3 test_ffmpeg.py --ffmpeg-dir "$FFMPEG_PREFIX/bin" --nvcr NVCR \
 Matroska over TCP carries a live stream. The receiver listens first:
 
 ```bash
-ffmpeg -c:v libnvcr -i "tcp://0.0.0.0:5000?listen=1" -fps_mode passthrough -f rawvideo out.yuv
+nvcr-ffmpeg -c:v libnvcr -i "tcp://0.0.0.0:5000?listen=1" -fps_mode passthrough -f rawvideo out.yuv
 ```
 
 ```bash
-ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libnvcr -numerics nvcr.fx.v1 -b:v 1M -g 300 \
+nvcr-ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libnvcr -numerics nvcr.fx.v1 -b:v 1M -g 300 \
   -fps_mode passthrough -f matroska -live 1 -cluster_time_limit 1 -flush_packets 1 tcp://RECEIVER:5000
 ```
 
