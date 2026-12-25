@@ -4,6 +4,9 @@ Most NVCR users do not need this page to encode or decode video. It is the
 reference for developers who need to inspect, parse, or transport an NVCR
 stream.
 
+Exact DCVC-RT streams have a [frozen format](spec/dcvc-rt-v1.md): every later NVCR plays
+them. All others can still change.
+
 NVCR writes compressed video as bounded access units called `NVAU`. Each unit
 identifies the codec and carries the compressed payload. NVCR uses `NVAU` to
 keep codec data separate from application or container metadata. All integers

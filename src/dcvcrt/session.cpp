@@ -9,6 +9,7 @@
 #include "nvcr/bitstream/numerics_identity.hpp"
 #include "nvcr/codec/sequence_state.hpp"
 #include "nvcr/logging/logger.hpp"
+#include "nvcr/numerics/profiles.hpp"
 
 #include <chrono>
 #include <deque>
@@ -237,6 +238,12 @@ public:
         return true;
     }
 
+    // docs/spec/dcvc-rt-v1.md is about streams under nvcr.fx.v1 only.
+    [[nodiscard]] Result<std::vector<std::byte>> stream_header() const {
+        if (configuration_.codec.numerics_profile != numerics::fx_v1) return std::vector<std::byte>{};
+        return StreamHeaderIO::serialize(numerics_.header(configuration_.codec.id, configuration_.stream.bitstream_model_id));
+    }
+
     void reset_encoder() noexcept {
         encoder_state_.reset();
         sent_.reset();
@@ -323,6 +330,7 @@ public:
         if (flushed_) return false;
         return core_->return_to(last_decoded);
     }
+    [[nodiscard]] Result<std::vector<std::byte>> stream_header() const override { return core_->stream_header(); }
 
 private:
     std::shared_ptr<SessionCore> core_;

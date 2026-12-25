@@ -23,8 +23,10 @@
 #include "nvcr/runtime/packet.hpp"
 #include "nvcr/statistics/statistics.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace nvcr {
 
@@ -68,6 +70,12 @@ public:
     [[nodiscard]] virtual Result<bool> return_to(Timestamp last_decoded) {
         static_cast<void>(last_decoded);
         return false;
+    }
+
+    // What a container can store about the whole stream (StreamHeaderIO). Empty
+    // if the format of the stream can still change.
+    [[nodiscard]] virtual Result<std::vector<std::byte>> stream_header() const {
+        return std::vector<std::byte>{};
     }
 };
 

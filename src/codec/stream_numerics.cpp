@@ -57,7 +57,7 @@ Result<void> StreamNumerics::check(const AccessUnit& access_unit) {
                      codec_);
     }
     if (access_unit.codec_profile_id != payload_profile_) {
-        return Error(ErrorCode::incompatible_version,
+        return Error(ErrorCode::unsupported_format,
                      "unsupported " + codec_ + " codec profile '" + access_unit.codec_profile_id + "'", codec_);
     }
     if (access_unit.frame_type != FrameType::intra) {
@@ -65,7 +65,7 @@ Result<void> StreamNumerics::check(const AccessUnit& access_unit) {
                      codec_);
     }
     if (section->version != NumericsIdentityIO::format_version) {
-        return Error(ErrorCode::incompatible_version,
+        return Error(ErrorCode::unsupported_format,
                      "unsupported numerics identity version " + std::to_string(section->version), codec_);
     }
     if ((section->flags & AccessUnitIO::required_section_flag) == 0U) {

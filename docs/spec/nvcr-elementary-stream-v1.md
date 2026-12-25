@@ -19,7 +19,7 @@ only format; this specification now documents both implemented versions.
   - v1: 0x0001
   - v2: 0x0002
 
-Unknown versions must be rejected with malformed-stream behavior.
+Unknown versions must be rejected as an unsupported format, not as damage.
 
 ## 3. NVAU v1 layout (current narrow/default)
 

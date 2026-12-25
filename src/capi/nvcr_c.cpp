@@ -2,8 +2,10 @@
 
 #include "nvcr/bitstream/access_unit.hpp"
 #include "nvcr/bitstream/numerics_identity.hpp"
+#include "nvcr/bitstream/stream_header.hpp"
 #include "nvcr/common/versions.hpp"
 #include "nvcr/open.hpp"
+#include "nvcr/runtime/registry.hpp"
 #include "nvcr/runtime/runtime.hpp"
 
 #include <algorithm>
@@ -24,6 +26,7 @@ struct nvcr_context {
     nvcr::Runtime runtime;
     nvcr::Packet packet;    // the last packet handed out
     nvcr::Frame picture;    // the last picture handed out
+    std::vector<std::byte> header;  // the last stream header handed out
     std::string error;
 };
 
@@ -41,6 +44,7 @@ nvcr_status status_of(nvcr::ErrorCode code) noexcept {
     case ErrorCode::invalid_state: return NVCR_ERROR_INVALID_STATE;
     case ErrorCode::malformed_bitstream: return NVCR_ERROR_INVALID_DATA;
     case ErrorCode::missing_reference: return NVCR_ERROR_MISSING_REFERENCE;
+    case ErrorCode::unsupported_format: return NVCR_ERROR_UNSUPPORTED_FORMAT;
     case ErrorCode::dependency_unavailable:
     case ErrorCode::missing_artifact:
     case ErrorCode::missing_codec:
@@ -128,6 +132,7 @@ const char* nvcr_status_string(nvcr_status status) {
     case NVCR_ERROR_EXTERNAL: return "inference runtime or device error";
     case NVCR_ERROR_INTERNAL: return "internal error";
     case NVCR_ERROR_MISSING_REFERENCE: return "missing reference";
+    case NVCR_ERROR_UNSUPPORTED_FORMAT: return "the stream needs a newer NVCR";
     }
     return "unknown status";
 }
@@ -184,6 +189,19 @@ void nvcr_close(nvcr_context* context) { delete context; }
 
 const char* nvcr_last_error(const nvcr_context* context) {
     return context == nullptr ? "" : context->error.c_str();
+}
+
+nvcr_status nvcr_stream_header(nvcr_context* context, const uint8_t** header, size_t* size) {
+    if (context == nullptr) return NVCR_ERROR_INVALID_ARGUMENT;
+    return guarded(context->error, [&]() -> nvcr::Result<void> {
+        if (header == nullptr || size == nullptr) return invalid("header and size are required");
+        auto written = context->runtime.stream_header();
+        if (!written) return written.error();
+        context->header = std::move(written.value());
+        *header = reinterpret_cast<const uint8_t*>(context->header.data());
+        *size = context->header.size();
+        return {};
+    });
 }
 
 nvcr_status nvcr_send_picture(nvcr_context* context, const nvcr_picture* picture) {
@@ -286,6 +304,25 @@ nvcr_status nvcr_probe(const uint8_t* data, size_t size, nvcr_stream_info* info)
         info->height = unit.value().height;
         info->kept_states = static_cast<uint8_t>(nvcr::kept_states(unit.value()));
         return copy_text(unit.value().model_id, info->model_id);
+    });
+}
+
+nvcr_status nvcr_probe_header(const uint8_t* header, size_t size, nvcr_stream_info* info) {
+    std::string message;
+    return guarded(message, [&]() -> nvcr::Result<void> {
+        if (header == nullptr || info == nullptr) return invalid("header and info are required");
+        *info = nvcr_stream_info{};
+        const auto parsed = nvcr::StreamHeaderIO::deserialize(bytes(header, size));
+        if (!parsed) return parsed.error();
+        nvcr::register_builtin_components();
+        const auto codec = nvcr::runtime::Registry::instance().find_codec(parsed.value().codec_id);
+        if (!codec || codec->capabilities.stream_profile != parsed.value().codec_profile_id ||
+            std::ranges::find(codec->capabilities.numerics_profiles, parsed.value().numerics.profile) ==
+                codec->capabilities.numerics_profiles.end()) {
+            return nvcr::Error(nvcr::ErrorCode::unsupported_format, parsed.value().codec_profile_id, "c-api");
+        }
+        if (auto copied = copy_text(parsed.value().numerics.profile, info->numerics); !copied) return copied.error();
+        return copy_text(parsed.value().model_id, info->model_id);
     });
 }
 

@@ -249,6 +249,7 @@ if(NVCR_FX_PROGRAM_DIR)
 endif()
 
 add_executable(nvcr_numerics_identity_tests numerics_identity_tests.cpp)
+target_include_directories(nvcr_numerics_identity_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(nvcr_numerics_identity_tests PRIVATE NVCR::nvcr)
 nvcr_set_project_warnings(nvcr_numerics_identity_tests)
 add_test(NAME nvcr_numerics_identity COMMAND nvcr_numerics_identity_tests)
@@ -385,6 +386,17 @@ if(NVCR_ENABLE_CUDA)
     if(NVCR_CUDA_BUNDLE_DIRS)
         add_test(NAME nvcr_cuda_provider_roundtrip COMMAND nvcr_cuda_provider_tests ${NVCR_CUDA_BUNDLE_DIRS})
         set_tests_properties(nvcr_cuda_provider_roundtrip PROPERTIES LABELS "gpu")
+    endif()
+
+    # Stored streams in the frozen format, with DCVC-RT's bundle in NVCR_DCVCRT_CUDA_BUNDLE (optional) on the GPU.
+    add_executable(nvcr_stream_format_tests stream_format_tests.cpp)
+    target_include_directories(nvcr_stream_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_stream_format_tests PRIVATE NVCR::nvcr)
+    nvcr_set_project_warnings(nvcr_stream_format_tests)
+    if(NVCR_DCVCRT_CUDA_BUNDLE)
+        add_test(NAME nvcr_stream_format
+            COMMAND nvcr_stream_format_tests "${NVCR_DCVCRT_CUDA_BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}/streams/dcvc-rt-v1")
+        set_tests_properties(nvcr_stream_format PROPERTIES LABELS "gpu")
     endif()
 endif()
 

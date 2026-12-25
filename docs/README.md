@@ -41,6 +41,7 @@ what it is for before asking you to run commands.
 - [MLVC integration](mlvc-integration.md) (experimental)
 - [Bitstreams and access units](bitstream.md)
 - [Elementary-stream specification](spec/nvcr-elementary-stream-v1.md)
+- [DCVC-RT stream format 1](spec/dcvc-rt-v1.md): what later versions go on reading
 - [FP16 pack](spec/fp16-pack.md) and [CUDA bundle](spec/cuda-bundle.md): GPU programs without TensorRT
 - [Extension guide](extending-nvcr.md)
 

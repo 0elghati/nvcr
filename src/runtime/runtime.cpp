@@ -276,6 +276,14 @@ Result<void> Runtime::set_bit_rate(std::uint64_t bits_per_second) {
     return {};
 }
 
+Result<std::vector<std::byte>> Runtime::stream_header() const {
+    if (!impl_) {
+        return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->encoder->stream_header();
+}
+
 // ---------------------------------------------------------------------------
 // IDecoderSession
 // ---------------------------------------------------------------------------

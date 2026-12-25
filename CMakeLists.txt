@@ -119,6 +119,7 @@ target_sources(
     PRIVATE
         src/bitstream/access_unit.cpp
         src/bitstream/numerics_identity.cpp
+        src/bitstream/stream_header.cpp
         src/bitstream/packet_io.cpp
         src/bitstream/sequence_file.cpp
         src/artifacts/catalog.cpp

@@ -2,6 +2,8 @@
 // encoder's normative stages exactly, so the section that names them must
 // round-trip and every malformed form must be rejected before decoding.
 
+#include "codec/stream_numerics.hpp"
+
 #include <nvcr/bitstream/numerics_identity.hpp>
 
 #include <cstddef>
@@ -115,9 +117,27 @@ void invalid_content_test() {
     expect(rejected_as_malformed(empty_profile), "an empty profile id is malformed");
 }
 
+// A keyframe in a syntax from after this version, with everything else in order.
+void newer_syntax_test() {
+    const nvcr::AccessUnit keyframe{"dcvcrt", 176, 144, 32, nvcr::FrameType::intra, true, {std::byte{1}}};
+    nvcr::codec::StreamNumerics decoder("dcvcrt", "dcvc-rt.v1");
+    expect(static_cast<bool>(decoder.set(sample())), "an identity is set");
+    for (const auto& [profile, known] : {std::pair{"dcvc-rt.v1", true}, {"dcvc-rt.v2", false}}) {
+        nvcr::codec::StreamNumerics encoder("dcvcrt", profile);
+        expect(static_cast<bool>(encoder.set(sample())), "an identity is set");
+        const auto bytes = encoder.serialize_random_access(keyframe, "dcvc-rt", 0, 0, 4096);
+        const auto unit = nvcr::AccessUnitIO::deserialize(bytes.value());
+        const auto checked = decoder.check(unit.value());
+        expect(known ? static_cast<bool>(checked)
+                     : !checked && checked.error().code() == nvcr::ErrorCode::unsupported_format,
+               "a decoder reads its own syntax and says when it needs a newer NVCR");
+    }
+}
+
 }  // namespace
 
 int main() {
+    newer_syntax_test();
     round_trip_test();
     program_set_digest_test();
     truncation_and_trailing_test();

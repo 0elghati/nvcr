@@ -36,7 +36,8 @@ typedef enum nvcr_status {
     NVCR_ERROR_NO_MEMORY = -6,
     NVCR_ERROR_EXTERNAL = -7,        /* the inference runtime or device failed */
     NVCR_ERROR_INTERNAL = -8,
-    NVCR_ERROR_MISSING_REFERENCE = -9 /* the packet builds on one that was not decoded */
+    NVCR_ERROR_MISSING_REFERENCE = -9, /* the packet builds on one that was not decoded */
+    NVCR_ERROR_UNSUPPORTED_FORMAT = -10 /* the stream needs a newer NVCR */
 } nvcr_status;
 
 /* Set with nvcr_options_init, then change what you need. */
@@ -100,6 +101,14 @@ void nvcr_close(nvcr_context* context);
 /* The message of the last failed call on this context; never NULL. */
 const char* nvcr_last_error(const nvcr_context* context);
 
+/*
+ * What a container should store about the whole stream, such as CodecPrivate in
+ * Matroska. *size is 0 if the format of the stream can still change: such a
+ * stream may not play with another NVCR version. *header stays valid until the
+ * next call or nvcr_close.
+ */
+nvcr_status nvcr_stream_header(nvcr_context* context, const uint8_t** header, size_t* size);
+
 /* Encoding. The picture is copied. */
 nvcr_status nvcr_send_picture(nvcr_context* context, const nvcr_picture* picture);
 /* packet->data stays valid until the next nvcr_receive_packet or nvcr_close. */
@@ -134,6 +143,12 @@ nvcr_status nvcr_set_qp(nvcr_context* context, uint32_t qp);
  * NVCR_TRY_AGAIN for a packet that is not a keyframe.
  */
 nvcr_status nvcr_probe(const uint8_t* data, size_t size, nvcr_stream_info* info);
+/*
+ * The same from what nvcr_stream_header gave, but for the picture size and the
+ * kept states, which are 0. NVCR_ERROR_UNSUPPORTED_FORMAT if this version cannot
+ * read the stream.
+ */
+nvcr_status nvcr_probe_header(const uint8_t* header, size_t size, nvcr_stream_info* info);
 
 /*
  * Decoding. The packet is one nvcr_packet, whole; it is copied. Its pts comes

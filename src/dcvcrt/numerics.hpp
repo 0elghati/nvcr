@@ -35,7 +35,9 @@
 
 namespace nvcr::dcvcrt {
 
-// Codec profile of DCVC-RT's NVAU v2 units: the NVI1/NVP1 payload syntax.
+// Codec profile of DCVC-RT's NVAU v2 units: the syntax of docs/spec/dcvc-rt-v1.md,
+// which no longer changes. A change that this decoder cannot read is "dcvc-rt.v2",
+// and decoders go on reading v1.
 inline constexpr std::string_view payload_profile = "dcvc-rt.v1";
 // Bundle subdirectory holding the normative programs
 // (scripts/backends/dcvcrt/export_normative_programs.sh).

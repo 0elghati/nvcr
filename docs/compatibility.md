@@ -155,6 +155,15 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 - Reference consistency is a reconstruction/rate-distortion claim; payload
   interchangeability requires bidirectional cross-runtime golden tests.
 
+## Which files keep playing
+
+| Stream | Later NVCR versions | Other GPU models |
+|---|---|---|
+| DCVC-RT under `nvcr.fx.v1` | Yes: [`dcvc-rt.v1`](spec/dcvc-rt-v1.md) is frozen | By design; the tables above say what is tested |
+| DCVC-UF under `nvcr.fx.v1` | Not promised yet | Likewise |
+| Native, and `nvcr.intconv.v1` | Not promised; native needs the same engines | Native: no |
+| MLVC | Not promised | Drifts until the next keyframe |
+
 ## Current format compatibility
 
 | Format | Writer | Current reader |
@@ -162,7 +171,7 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 | NVAU v1 | Default writer for random-access units, and for every MLVC unit | Accepted |
 | Compact predicted unit | Default writer for DCVC-RT and DCVC-UF predicted units | Accepted; DCVC-RT's are rejected by 1.7.0 and earlier, DCVC-UF's by 1.10 and earlier |
 | NVAU v2 | Explicit sectioned writer; experimental | Accepted |
-| Other NVAU versions | None | Rejected |
+| Other NVAU versions | None | Rejected as `unsupported_format` |
 | NVCR packet envelope | Version 1, through `PacketIO`; not written by the CLI | Version 1 only |
 | NVCS sequence wrapper | Version 2, flags 0 | Versions 1 and 2, flags 0; 1.7.0 and earlier read version 1 only |
 | Private codec payload | NVI1 / NVP1 | Corresponding syntax and supported fields |

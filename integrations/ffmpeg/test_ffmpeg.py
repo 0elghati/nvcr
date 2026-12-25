@@ -11,6 +11,7 @@ file, and the nvcr command from the same NVCR build. Run it once per codec:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 
 FRAMES = 47  # leaves DCVC-UF an unfinished group
 GOP = 16
+STREAMS = Path(__file__).resolve().parents[2] / "tests/streams/dcvc-rt-v1"
 ARGS: argparse.Namespace
 
 
@@ -109,7 +111,42 @@ class FFmpegTests(unittest.TestCase):
 
     def test_pictures_equal_the_nvcr_command(self) -> None:
         self.assertEqual(len(self.pictures), FRAMES)
-        self.assertEqual([digest for digest, _ in self.pictures.values()], self.cli_pictures())
+        default = ["--numerics", "nvcr.fx.v1"] if ARGS.codec == "dcvc-rt" else []
+        self.assertEqual([digest for digest, _ in self.pictures.values()], self.cli_pictures(*default))
+
+    def test_native_numerics_on_request(self) -> None:
+        if ARGS.codec != "dcvc-rt" or ARGS.provider == "cuda":
+            self.skipTest("native is the default, or there is none")
+        clip = self.root / "native.mkv"
+        self.assertIn("can still change", ffmpeg(*raw_input(), *encoder("-numerics", "native"), clip).stderr)
+        self.assertNotIn(b"dcvc-rt.v1", clip.read_bytes())
+        self.assertEqual([digest for digest, _ in decode(clip)[0].values()], self.cli_pictures())
+
+    def test_a_stable_file_says_so_and_a_newer_one_is_refused(self) -> None:
+        content = self.clip.read_bytes()
+        if ARGS.codec != "dcvc-rt":
+            self.assertNotIn(b"dcvc-rt.v1", content)
+            self.skipTest("only DCVC-RT has a stable format")
+        self.assertEqual(content.count(b"dcvc-rt.v1"), 1 + len(keyframes()))  # in the header and every keyframe
+        newer = self.root / "newer.mkv"
+        for name, changed in (("header", content.replace(b"dcvc-rt.v1", b"dcvc-rt.v2", 1)),
+                              ("keyframes", content.replace(b"dcvc-rt.v1", b"dcvc-rt.v2").replace(
+                                  b"dcvc-rt.v2", b"dcvc-rt.v1", 1))):
+            with self.subTest(name):
+                newer.write_bytes(changed)
+                pictures, log = decode(newer, ok=False)
+                self.assertEqual(pictures, {})
+                self.assertIn("needs a newer NVCR" if name == "header" else "unsupported format", log)
+
+    def test_a_stored_file_still_plays(self) -> None:
+        if ARGS.codec != "dcvc-rt":
+            self.skipTest("only DCVC-RT has a stable format")
+        name, count, expected = next(line.split() for line in (STREAMS / "pictures.txt").read_text().splitlines()
+                                     if line.startswith("matroska.mkv"))
+        shown = self.root / "stored.yuv"
+        ffmpeg(*engine(), "-i", STREAMS / name, "-fps_mode", "passthrough", "-f", "rawvideo", shown)
+        self.assertEqual(shown.stat().st_size, int(count) * 176 * 144 * 3 // 2)
+        self.assertEqual(hashlib.sha256(shown.read_bytes()).hexdigest(), expected)
 
     def test_exact_numerics_equal_the_nvcr_command(self) -> None:
         if ARGS.codec == "mlvc":

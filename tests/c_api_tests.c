@@ -245,6 +245,31 @@ static void arguments(void) {
     nvcr_close(context);
 }
 
+/* What a container stores about the stream, and players read before anything else. */
+static void stream_header(void) {
+    enum { ID = 1, SYNTAX = 9, DIGEST = 32 };
+    static const char text[] = "\1\7dcvc-rt\12dcvc-rt.v1\6dcvcrt\12nvcr.fx.v1";
+    uint8_t header[sizeof text - 1 + DIGEST] = {0};
+    const uint8_t* written = NULL;
+    size_t size = 1;
+    nvcr_stream_info info;
+    nvcr_context* context = open_test_codec();
+    expect(nvcr_stream_header(context, &written, &size) == NVCR_OK && size == 0,
+           "a codec whose format can change has no stream header");
+    nvcr_close(context);
+    memcpy(header, text, sizeof text - 1);
+    expect(nvcr_probe_header(header, sizeof header, &info) == NVCR_OK && strcmp(info.model_id, "dcvcrt") == 0 &&
+               strcmp(info.numerics, "nvcr.fx.v1") == 0,
+           "a stream header describes its stream");
+    expect(nvcr_probe_header(header, sizeof header - 1, &info) == NVCR_ERROR_INVALID_DATA, "a cut one is invalid data");
+    header[SYNTAX + 10] = '2';
+    expect(nvcr_probe_header(header, sizeof header, &info) == NVCR_ERROR_UNSUPPORTED_FORMAT,
+           "a newer syntax needs a newer NVCR");
+    header[SYNTAX + 10] = '1';
+    header[ID + 1] = 'x';
+    expect(nvcr_probe_header(header, sizeof header, &info) == NVCR_ERROR_UNSUPPORTED_FORMAT, "and so does another codec");
+}
+
 static int check(nvcr_status status, const nvcr_context* context, const char* what) {
     if (status >= 0) return 1;
     fprintf(stderr, "%s: %s: %s\n", what, nvcr_status_string(status), nvcr_last_error(context));
@@ -331,6 +356,7 @@ int main(int argc, char** argv) {
     arguments();
     lifecycle();
     live();
+    stream_header();
     if (failures == 0) printf("NVCR C interface tests passed\n");
     return failures == 0 ? 0 : 1;
 }
