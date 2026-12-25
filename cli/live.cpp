@@ -223,9 +223,13 @@ struct Opened final {
     std::string model_id;  // of its streams
 };
 
+// For the size in `options`, or without one only if the model serves every size.
 Result<Opened> open_runtime(const OpenOptions& options, std::uint32_t kept_states, bool verbose) {
     auto configuration = configuration_for(options);
     if (!configuration) return configuration.error();
+    if (options.width == 0 && configuration.value().provider.id != "cuda") {
+        return Error(ErrorCode::missing_artifact, "this model needs the picture size", "live");
+    }
     auto& codec = configuration.value().codec;
     codec.numerics_profile = numerics::fx_v1;
     codec.kept_states = kept_states;
@@ -318,7 +322,8 @@ int send(const Options& options) {
     }
     if (auto flushed = encoder.flush_encoder(); !flushed) return finish(fail(flushed.error().describe()));
     if (!send_units()) return finish(fail("cannot write " + options.record));
-    // The receiver can still ask for what it misses.
+    // The rest of the last unit goes out at the rate of the link, and then the receiver can still ask for what it misses.
+    for (const auto limit = Clock::now() + 10s; sender.due() && Clock::now() < limit;) std::this_thread::sleep_for(10ms);
     std::this_thread::sleep_for(1s);
     for (int time = 0; time < 3; ++time, std::this_thread::sleep_for(20ms)) socket.send(sender.goodbye());
     const auto count = sender.statistics();
