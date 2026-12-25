@@ -176,7 +176,7 @@ void compact_units() {
     check(!sessions.decoder->send_access_unit(Packet(endless, Timestamp(0), FrameType::predicted)),
           "a distance of more than 64 bits is refused");
 
-    // A group as NVCR up to 1.10 wrote it.
+    // A group as NVCR up to 1.9.3 wrote it.
     std::vector<std::byte> payload{std::byte{'U'}, std::byte{'F'}, std::byte{'P'}, std::byte{'1'},
                                    std::byte{2}, std::byte{1}, std::byte{1}, std::byte{0}};
     for (const auto time : {std::byte{70}, std::byte{80}}) {

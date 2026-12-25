@@ -160,7 +160,7 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 | Stream | Later NVCR versions | Other GPU models |
 |---|---|---|
 | DCVC-RT under `nvcr.fx.v1` | Yes: [`dcvc-rt.v1`](spec/dcvc-rt-v1.md) is frozen | By design; the tables above say what is tested |
-| DCVC-UF under `nvcr.fx.v1` | Not promised yet | Likewise |
+| DCVC-UF under `nvcr.fx.v1` | Yes: [`dcvc-uf.v1`](spec/dcvc-uf-v1.md) is frozen | Likewise |
 | Native, and `nvcr.intconv.v1` | Not promised; native needs the same engines | Native: no |
 | MLVC | Not promised | Drifts until the next keyframe |
 
@@ -169,7 +169,7 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 | Format | Writer | Current reader |
 |---|---|---|
 | NVAU v1 | Default writer for random-access units, and for every MLVC unit | Accepted |
-| Compact predicted unit | Default writer for DCVC-RT and DCVC-UF predicted units | Accepted; DCVC-RT's are rejected by 1.7.0 and earlier, DCVC-UF's by 1.10 and earlier |
+| Compact predicted unit | Default writer for DCVC-RT and DCVC-UF predicted units | Accepted; DCVC-RT's are rejected by 1.7.0 and earlier, DCVC-UF's by 1.9.3 and earlier |
 | NVAU v2 | Explicit sectioned writer; experimental | Accepted |
 | Other NVAU versions | None | Rejected as `unsupported_format` |
 | NVCR packet envelope | Version 1, through `PacketIO`; not written by the CLI | Version 1 only |

@@ -4,8 +4,8 @@ Most NVCR users do not need this page to encode or decode video. It is the
 reference for developers who need to inspect, parse, or transport an NVCR
 stream.
 
-Exact DCVC-RT streams have a [frozen format](spec/dcvc-rt-v1.md): every later NVCR plays
-them. All others can still change.
+Exact streams of [DCVC-RT](spec/dcvc-rt-v1.md) and [DCVC-UF](spec/dcvc-uf-v1.md) have a
+frozen format: every later NVCR plays them. All others can still change.
 
 NVCR writes compressed video as bounded access units called `NVAU`. Each unit
 identifies the codec and carries the compressed payload. NVCR uses `NVAU` to
@@ -57,7 +57,7 @@ scale is at most 0.12; the decoder sets those to zero residuals. Under
 `nvcr.fx.v1` it leaves out those with entropy index 0 or 1 instead, a scale below
 0.119, so that every decoder agrees exactly. Native and `nvcr.fx.v1` encoders set
 it, `nvcr.intconv.v1` ones do not. Readers up to 1.7.0 reject it as malformed, and
-readers up to 1.10 fail on exact streams that have it. DCVC-UF says the same with bit 1
+readers up to 1.9.3 fail on exact streams that have it. DCVC-UF says the same with bit 1
 of the flags byte of its intra payload, `UFI1`, for the whole sequence and only under
 `nvcr.fx.v1`: entropy indexes 0 to 7, a scale below 0.15. They are NVCR implementation formats, not
 upstream DCVC-RT frame records. A pinned framing-only bidirectional probe decoded
@@ -116,7 +116,7 @@ group has 5 to 7 bytes besides its entropy stream, where a full unit has 123.
 A DCVC-RT encoder writes the full form when a predicted frame's dimensions differ from
 its sequence's. `AccessUnitIO::serialize_compact` and `deserialize_compact` are
 separate from the full-unit functions because the reader must supply the
-sequence. Readers up to 1.7.0 reject compact units, and DCVC-UF readers up to 1.10
+sequence. Readers up to 1.7.0 reject compact units, and DCVC-UF readers up to 1.9.3
 too. MLVC still writes full units.
 
 ## Sectioned codec access unit: `NVAU` version 2

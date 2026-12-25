@@ -205,7 +205,7 @@ jobs:
 
       # Needs the runner's GPU, as do the FFmpeg tests. The model files (570 MB) are fetched once per runner; NVCR
       # checks their digests.
-      - name: Play the stored streams of the frozen format
+      - name: Play the stored streams of the frozen formats
         run: |
           set -euo pipefail
           export NVCR_ENGINE_ROOT="$HOME/.cache/nvcr-ci-engines"
@@ -215,6 +215,8 @@ jobs:
           done
           timeout 300 ./build-cuda/tests/nvcr_stream_format_tests \
             "$NVCR_ENGINE_ROOT/profiles/dcvcrt/any" tests/streams/dcvc-rt-v1
+          timeout 300 ./build-cuda/tests/nvcr_stream_format_tests \
+            "$NVCR_ENGINE_ROOT/profiles/dcvcuf/any" tests/streams/dcvc-uf-v1
 
       # FFmpeg's source stays on the runner, so only the wrapper is compiled again.
       - name: Build FFmpeg with it
