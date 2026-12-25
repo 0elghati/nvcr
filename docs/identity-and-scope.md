@@ -30,6 +30,9 @@ video inference.
 
 ## Current limits
 
+NVCR does not send video over a network. It gives a streaming application what that needs from
+a codec; [Where NVCR ends](architecture.md#where-nvcr-ends) has the split.
+
 NVCR v1.x is released. Its public C++ API and ABI have not been declared stable
 across minor releases. Native Windows and macOS execution, CPU neural inference,
 INT8 release support, and additional production codec/provider pairs are not part
