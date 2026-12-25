@@ -53,6 +53,21 @@ provider-specific assumptions to codec semantics.
 - Do not claim cross-provider or cross-target support until the relevant matrix
   cell has a conformance result and retained evidence.
 
+## Codec/streaming separation
+
+NVCR codes pictures. A streaming layer above it, outside this repository, delivers
+the units. The streaming layer never looks inside a unit, and NVCR never looks at the
+network ([Where NVCR ends](docs/architecture.md#where-nvcr-ends)).
+
+- Do not add packetization, RTP or other protocols, sockets, resending, redundancy,
+  link measurement, jitter buffers, playout clocks, sessions, or encryption to the
+  library, the CLI, or the FFmpeg wrapper.
+- Do add what only the codec can do for a streaming layer: rate control, keyframes on
+  request, recovery from an earlier state, errors for damaged and missing units, and
+  readers for NVCR's own formats.
+- Such a call takes a rate or a time, never a packet or a sequence number of a link.
+  If a caller has to parse a unit, a call is missing.
+
 ## Verification discipline
 
 - Use release builds and the protocol in `docs/performance.md` for performance.
