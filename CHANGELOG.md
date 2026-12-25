@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.10.0](https://github.com/0elghati/nvcr/compare/v1.9.3...v1.10.0) (2026-12-25)
+
+
+### Features
+
+* **api:** encode live: bit rate, keyframes on request, earlier packets ([#338](https://github.com/0elghati/nvcr/issues/338)) ([1e785b2](https://github.com/0elghati/nvcr/commit/1e785b2fe82c57bb88f4c1e238b03bfc2a35bdb7))
+* **bitstream:** read and write recordings from the library ([#345](https://github.com/0elghati/nvcr/issues/345)) ([77e6319](https://github.com/0elghati/nvcr/commit/77e6319d50e18c0ffa952c73b0acfeb37f7034c1))
+* **codec:** recover from lost packets without a keyframe ([#341](https://github.com/0elghati/nvcr/issues/341)) ([a22a03d](https://github.com/0elghati/nvcr/commit/a22a03de163d4ceed6c5af688138230e32f76561))
+* **cuda:** package and install NVCR for the NVIDIA driver alone ([#333](https://github.com/0elghati/nvcr/issues/333)) ([7e2cfec](https://github.com/0elghati/nvcr/commit/7e2cfecad541aa2bcf080afde1a07ef3a4006db6))
+* **cuda:** run exact DCVC-RT and DCVC-UF without TensorRT ([#327](https://github.com/0elghati/nvcr/issues/327)) ([e77a3c8](https://github.com/0elghati/nvcr/commit/e77a3c8b8c4df640cec6183badc6822acaae12fd))
+
+
+### Bug Fixes
+
+* **dcvcrt:** refuse picture sizes the decoder refuses under nvcr.fx.v1 ([#328](https://github.com/0elghati/nvcr/issues/328)) ([fb51e95](https://github.com/0elghati/nvcr/commit/fb51e95409d326bca7763de47df737cd68964337))
+* **dcvcrt:** round decoded chroma to the nearest under nvcr.fx.v1 ([#336](https://github.com/0elghati/nvcr/issues/336)) ([01fadcf](https://github.com/0elghati/nvcr/commit/01fadcfdb385744de903272edec3304280025fdc))
+* **dcvcuf:** refuse native picture sizes that might not decode on TensorRT ([#335](https://github.com/0elghati/nvcr/issues/335)) ([880159a](https://github.com/0elghati/nvcr/commit/880159a367890423deb86246e33922b685e6d025))
+* **install:** check a new installation offline, and explain what fails ([#325](https://github.com/0elghati/nvcr/issues/325)) ([187aae0](https://github.com/0elghati/nvcr/commit/187aae0997553a875162b359897dd4dc1f5485ac))
+
+
+### Performance Improvements
+
+* **codec:** write smaller exact streams at the same quality ([#337](https://github.com/0elghati/nvcr/issues/337)) ([9b991f8](https://github.com/0elghati/nvcr/commit/9b991f81b00090ea77aaedb84974e90418171f5e))
+* **cuda:** sleep while the GPU works, and copy decoded pictures once ([#343](https://github.com/0elghati/nvcr/issues/343)) ([3003a27](https://github.com/0elghati/nvcr/commit/3003a272d34dbe3ba17193865d6dba5ff653d01f))
+* **dcvcrt:** code small frames with one entropy coder ([#339](https://github.com/0elghati/nvcr/issues/339)) ([e1fbb9d](https://github.com/0elghati/nvcr/commit/e1fbb9d3dd0dafd4ea7828d3d96f56b748cdb1ac))
+
 ## [1.9.3](https://github.com/0elghati/nvcr/compare/v1.9.2...v1.9.3) (2026-12-24)
 
 
