@@ -114,7 +114,8 @@ cmake --build build-cuda --parallel
 ctest --test-dir build-cuda --output-on-failure
 ```
 
-`portable` covers all GPUs; without it, the build is for the GPU in this machine. Each
+`portable` covers all desktop GPUs; without it, the build is for the GPU in this machine. On a Jetson
+Orin leave it out: JetPack's CUDA 12.6 does not know the newest GPUs. Each
 codec needs one directory of model files for all picture sizes and GPUs. Install it with
 `nvcr-artifacts install --provider cuda`, or make it as the [format](spec/cuda-bundle.md)
 says and name it:

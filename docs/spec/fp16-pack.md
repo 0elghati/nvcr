@@ -26,8 +26,8 @@ NVCR also reads the older versions, which have less:
   step for every value.
 - **Version 1** (up to NVCR 1.9.1): also no tensor types and none of the steps from `pad` on.
 
-A **kernel** has `entry` (its function), `code` (a range: zero-terminated PTX or a
-CUDA binary), `shared_bytes`, `warps`, and the `block_rows` output channels and
+A **kernel** has `entry` (its function), `code` (a range: zero-terminated PTX, which must need
+nothing newer than PTX 7.0 whatever version it names, or a CUDA binary), `shared_bytes`, `warps`, and the `block_rows` output channels and
 `block_columns` positions that one thread block computes.
 
 A **program** is one stage: `name`, `tensors` (`name`, `channels`), `inputs`,

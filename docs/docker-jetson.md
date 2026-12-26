@@ -73,6 +73,21 @@ matches the detected Jetson/runtime identity. It is not an authentication
 failure. Build and validate the engines on the target by following
 [Model and engine preparation](dcvcrt-artifacts.md).
 
+## Without CUDA and TensorRT
+
+NVCR's [`cuda` provider](spec/cuda-bundle.md) has a package of its own, which needs the driver of
+JetPack 6 and nothing else of NVIDIA's. One set of model files per codec serves every picture size,
+and streams decode on any other device with the provider:
+
+```bash
+bash /tmp/nvcr-install.sh --tag "$NVCR_RELEASE" --provider cuda
+nvcr-artifacts install --backend dcvcuf
+```
+
+It codes [exact streams](cross-target-decode.md) only, and has no FFmpeg on Jetson yet. The
+[evidence](../evidence/cuda-provider-orin-20261226.md) has its speed at each size, on a Jetson
+Orin Nano Super.
+
 ## Jetson container status
 
 NVCR also publishes the architecture-qualified rolling alias:

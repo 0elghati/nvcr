@@ -731,13 +731,14 @@ cudaError_t fill(const Source& source, const Target& out, const Run& run) {
 
 }  // namespace
 
-cudaError_t prepare() {
+int resident_inputs(int fragments, int shared_bytes) { return (shared_bytes - teams * 2 * buffer_bytes) / (2 * 32 * fragments); }
+
+cudaError_t prepare(int shared_bytes) {
     for (const int fragments : {2, 4}) {
-        const int bytes = shared_bytes(fragments, fragments == 4 ? product_resident_inputs / 2 : product_resident_inputs);
         for (const int group : {1, 2, 4}) {
             for (const bool rare : {false, true}) {
                 const auto status = with_kernel(fragments, group, rare, [&](auto kernel) {
-                    return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+                    return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes);
                 });
                 if (status != cudaSuccess) return status;
             }

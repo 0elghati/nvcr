@@ -114,9 +114,11 @@ you use: `qcif`, `cif`, `360p`, `540p`, `720p` or `1080p`.
 
 The `cuda` package needs an NVIDIA driver but no CUDA and no TensorRT. It has one set of
 model files per codec for every picture size and every NVIDIA GPU from the RTX 30 series
-on (tested on an RTX 4070 only). It makes and reads [exact streams](#exact-streams) only.
+on, also those of Jetson Orin (tested on an RTX 4070 and on a Jetson Orin Nano Super). It
+makes and reads [exact streams](#exact-streams) only. On x86_64
 [FFmpeg with NVCR in it](docs/ffmpeg.md) is part of the package. The package is new: if the
-installer does not know `--provider`, the current release does not have it yet.
+installer does not know `--provider`, or finds no package for a Jetson, the current release
+does not have it yet.
 
 ```bash
 export NVCR_RELEASE="$(

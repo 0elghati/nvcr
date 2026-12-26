@@ -52,8 +52,8 @@ relies on from `common_cu.h`, `common_cutlass.h` and `def_const.h`.
 CUDA and TensorRT are external NVIDIA components discovered by CMake. Their
 licenses and redistribution terms are not replaced by NVCR documentation.
 NVCR binary packaging does not include CUDA, TensorRT, checkpoints, ONNX graphs,
-or TensorRT plans. One exception: `libnvcr.so` in the `linux-x86_64-cuda` package contains
-NVIDIA's CUDA runtime library (`libcudart_static.a`, Copyright (c) NVIDIA
+or TensorRT plans. One exception: `libnvcr.so` in the `linux-x86_64-cuda` and
+`linux-aarch64-cuda` packages contains NVIDIA's CUDA runtime library (`libcudart_static.a`, Copyright (c) NVIDIA
 Corporation), which Attachment A of the CUDA toolkit's licence lists as
 distributable. NVIDIA's terms apply to it.
 

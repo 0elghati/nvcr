@@ -1,6 +1,7 @@
 #include "fp16_executor.hpp"
 
 #include "fp16_ops.hpp"
+#include "memory.hpp"
 
 #include <cuda.h>
 #include <cuda_runtime.h>
@@ -43,6 +44,20 @@ Result<void> check(CUresult status, const std::string& what) {
     const char* text = nullptr;
     cuGetErrorString(status, &text);
     return failure(what + ": " + (text != nullptr ? text : "unknown CUDA error"));
+}
+
+// Packs name the PTX version of the compiler that made them. Their kernels need only the first one for Ampere, so a
+// driver that is too old for the named version, such as JetPack 6's, gets them with that one.
+CUresult load_kernel(CUmodule& module, const char* code) {
+    const auto status = cuModuleLoadData(&module, code);
+    if (status != CUDA_ERROR_UNSUPPORTED_PTX_VERSION) return status;
+    std::string text(code);
+    constexpr std::string_view field = "\n.version ";
+    const auto begin = text.find(field);
+    if (begin == std::string::npos) return status;
+    const auto number = begin + field.size();
+    text.replace(number, text.find('\n', number) - number, "7.0");
+    return cuModuleLoadData(&module, text.c_str());
 }
 
 int round_up(int value, int multiple) { return (value + multiple - 1) / multiple * multiple; }
@@ -205,7 +220,7 @@ struct Fp16Executor::Impl final {
         // Also makes the device's context current for the driver calls below.
         if (auto status = check(cudaSetDevice(device), "cudaSetDevice"); !status) return status;
         void* pointer = nullptr;
-        if (auto status = check(cudaMalloc(&pointer, pack.data.size()), "cannot allocate the weights"); !status) {
+        if (auto status = check(device_malloc(&pointer, pack.data.size()), "cannot allocate the weights"); !status) {
             return status;
         }
         weights = static_cast<char*>(pointer);
@@ -216,7 +231,7 @@ struct Fp16Executor::Impl final {
         }
         for (const auto& info : pack.kernels) {
             CUmodule module{};
-            if (auto status = check(cuModuleLoadData(&module, pack.data.data() + info.code),
+            if (auto status = check(load_kernel(module, reinterpret_cast<const char*>(pack.data.data()) + info.code),
                                     "cannot load " + info.entry); !status) {
                 return status;
             }
@@ -320,13 +335,14 @@ struct Fp16Executor::Impl final {
         }
         auto made = make_plan(program, std::move(given), std::move(wanted));
         if (!made) return made.error();
+        take_from_file_cache(0);  // CUDA itself allocates when kernels run for the first time
         if (made.value().workspace_bytes > workspace_bytes) {
             if (auto status = check(cudaStreamSynchronize(stream), "cudaStreamSynchronize"); !status) return status.error();
             static_cast<void>(cudaFree(workspace));
             workspace = nullptr;
             workspace_bytes = 0;
             void* pointer = nullptr;
-            if (auto status = check(cudaMalloc(&pointer, made.value().workspace_bytes), "cannot allocate the workspace");
+            if (auto status = check(device_malloc(&pointer, made.value().workspace_bytes), "cannot allocate the workspace");
                 !status) {
                 return status.error();
             }

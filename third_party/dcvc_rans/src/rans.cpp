@@ -386,24 +386,47 @@ int RansDecoderLib::add_cdf(const std::shared_ptr<std::vector<std::vector<int32_
     _cdfs.push_back(cdfs);
     _cdfs_sizes.push_back(cdfs_sizes);
     _offsets.push_back(offsets);
+    _first_symbols.emplace_back(cdfs->size());
     return static_cast<int>(_cdfs.size()) - 1;
+}
+
+const RansDecoderLib::FirstSymbols& RansDecoderLib::first_symbols(const int cdf_group_index,
+                                                                  const int32_t cdf_idx)
+{
+    auto& first = _first_symbols[cdf_group_index].at(cdf_idx);
+    if (!first) {
+        const auto& cdf = _cdfs[cdf_group_index]->at(cdf_idx);
+        first = std::make_unique<FirstSymbols>();
+        uint16_t s = 0;
+        for (size_t i = 0; i < first->size(); ++i) {
+            while (cdf[s + 1] <= static_cast<int32_t>(i << FIRST_SYMBOL_SHIFT)) {
+                ++s;
+            }
+            (*first)[i] = s;
+        }
+    }
+    return *first;
 }
 
 void RansDecoderLib::empty_cdf_buffer()
 {
+    _first_symbols.clear();
     _cdfs.clear();
     _cdfs_sizes.clear();
     _offsets.clear();
 }
 
 FORCE_INLINE int8_t RansDecoderLib::decode_one_symbol(const int32_t* cdf, const int32_t cdf_size,
-                                                      const int32_t offset)
+                                                      const int32_t offset, const FirstSymbols& first)
 {
     const int32_t max_value = cdf_size - 2;
     const int32_t cum_freq = static_cast<int32_t>(RansDecGet(_rans));
 
-    const auto* upper = std::upper_bound(cdf + 1, cdf + cdf_size, cum_freq);
-    const int s = static_cast<int>(upper - cdf) - 1;
+    // The last entry of a CDF is larger than every cum_freq.
+    int s = first[static_cast<size_t>(cum_freq) >> FIRST_SYMBOL_SHIFT];
+    while (cdf[s + 1] <= cum_freq) {
+        ++s;
+    }
 
     // RansDecAdvance with a bounded byte source (NVCR hardening).
     const uint32_t start = static_cast<uint32_t>(cdf[s]);
@@ -464,8 +487,9 @@ void RansDecoderLib::decode_y(const std::shared_ptr<std::vector<uint8_t>> indexe
     const auto& cdfs = _cdfs[cdf_group_index];
     for (int i = 0; i < index_size; ++i) {
         const int32_t cdf_idx = indexes_ptr[i];
+        const auto& first = first_symbols(cdf_group_index, cdf_idx);
         outout_ptr[i] = decode_one_symbol(cdfs->at(cdf_idx).data(), cdfs_sizes_ptr[cdf_idx],
-                                          offsets_ptr[cdf_idx]);
+                                          offsets_ptr[cdf_idx], first);
     }
 }
 
@@ -480,8 +504,9 @@ void RansDecoderLib::decode_z(const int total_size, const int cdf_group_index,
     const auto& cdfs = _cdfs[cdf_group_index];
     for (int i = 0; i < total_size; ++i) {
         const int32_t cdf_idx = i / per_channel_size + start_offset;
+        const auto& first = first_symbols(cdf_group_index, cdf_idx);
         outout_ptr[i] = decode_one_symbol(cdfs->at(cdf_idx).data(), cdfs_sizes_ptr[cdf_idx],
-                                          offsets_ptr[cdf_idx]);
+                                          offsets_ptr[cdf_idx], first);
     }
 }
 

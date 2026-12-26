@@ -2,6 +2,7 @@
 
 #include "../../common/sha256.hpp"
 #include "../../deterministic/parallel.hpp"
+#include "memory.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <cuda_fp16.h>
@@ -57,6 +58,7 @@ std::size_t tensor_element_bytes(session_api::TensorDataType type) {
 Result<CudaAllocation> allocate_cuda(std::size_t bytes) {
     void* pointer = nullptr;
     const auto stream = allocation_stream;
+    take_from_file_cache(bytes);
     if (stream != nullptr) {
         auto status = cudaMallocAsync(&pointer, bytes, stream);
         if (status == cudaErrorMemoryAllocation) {
@@ -224,7 +226,7 @@ Result<session_api::BufferHandle> ProgramSession::allocate(
         }
         if (domain == session_api::MemoryDomain::pinned_host) {
             void* storage = nullptr;
-            const auto status = cudaMallocHost(&storage, size_bytes);
+            const auto status = pinned_malloc(&storage, size_bytes);
             if (status != cudaSuccess) return cuda_error("cudaMallocHost", status);
             return std::static_pointer_cast<session_api::IProviderBuffer>(
                 std::make_shared<SessionBuffer>(storage, size_bytes, owner_id_));
@@ -554,7 +556,7 @@ Result<session_api::Completion> ProgramSession::submit(
         auto free = std::find_if(fx_reports_.begin(), fx_reports_.end(), [](const auto& word) { return word.use_count() == 1; });
         if (free == fx_reports_.end()) {
             void* word = nullptr;
-            const auto status = cudaMallocHost(&word, sizeof(std::uint32_t));
+            const auto status = pinned_malloc(&word, sizeof(std::uint32_t));
             if (status != cudaSuccess) return cuda_error("cudaMallocHost failure report", status);
             fx_reports_.emplace_back(static_cast<std::uint32_t*>(word),
                                      [](std::uint32_t* pinned) { static_cast<void>(cudaFreeHost(pinned)); });

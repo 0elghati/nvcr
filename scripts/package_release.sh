@@ -51,12 +51,12 @@ linux-x86_64-nvidia|linux-x86_64-cuda)
     target_profile="rtx4070-ubuntu2404.json"
     expected_machine="Advanced Micro Devices X86-64"
     ;;
-linux-aarch64-jetson-l4t36)
+linux-aarch64-jetson-l4t36|linux-aarch64-cuda)
     target_profile="orin-nano-l4t3647.json"
     expected_machine="AArch64"
     ;;
 *)
-    echo "unsupported release platform: $platform (expected linux-x86_64-nvidia, linux-x86_64-cuda or linux-aarch64-jetson-l4t36)" >&2
+    echo "unsupported release platform: $platform (expected linux-x86_64-nvidia, linux-x86_64-cuda, linux-aarch64-jetson-l4t36 or linux-aarch64-cuda)" >&2
     exit 2
     ;;
 esac
@@ -95,12 +95,13 @@ required_files=(
     share/doc/nvcr/third_party/dcvc_rans/LICENSE.MIT
     share/doc/nvcr/third_party/dcvc_rans/NOTICE.txt
 )
+if [[ "$platform" == *-cuda ]]; then
+    required_files+=(lib/libnvcr.so lib/pkgconfig/nvcr.pc)
+fi
 if [[ "$platform" == linux-x86_64-cuda ]]; then
     required_files+=(
         bin/nvcr-ffmpeg
         bin/nvcr-ffprobe
-        lib/libnvcr.so
-        lib/pkgconfig/nvcr.pc
         share/nvcr/ffmpeg/build.sh
         share/nvcr/ffmpeg/libnvcr.c
         share/nvcr/ffmpeg/register.patch
@@ -134,16 +135,20 @@ if [[ "$elf_machine" != "$expected_machine" ]]; then
     echo "release install has machine '$elf_machine', expected '$expected_machine' for $platform" >&2
     exit 1
 fi
-if [[ "$platform" == linux-x86_64-cuda ]]; then
-    # This package promises to need nothing but the NVIDIA driver and what every Ubuntu has.
-    needed="$(readelf -d "$package_root"/bin/nvcr{,-ffmpeg,-ffprobe} "$package_root/lib/libnvcr.so" |
+if [[ "$platform" == *-cuda ]]; then
+    # These packages promise to need nothing but the NVIDIA driver and what every Ubuntu has.
+    binaries=("$package_root/bin/nvcr" "$package_root/lib/libnvcr.so")
+    [[ "$platform" == linux-x86_64-cuda ]] && binaries+=("$package_root"/bin/nvcr-{ffmpeg,ffprobe})
+    needed="$(readelf -d "${binaries[@]}" |
         sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u)"
-    allowed='lib(nvcr|cuda|stdc\+\+|gcc_s|m|c|z|dl|rt|pthread)\.so\.[0-9]+|ld-linux-x86-64\.so\.2'
+    allowed='lib(nvcr|cuda|stdc\+\+|gcc_s|m|c|z|dl|rt|pthread)\.so\.[0-9]+|ld-linux-(x86-64\.so\.2|aarch64\.so\.1)'
     if ! grep -qx 'libcuda\.so\.1' <<<"$needed" || grep -Evxq "$allowed" <<<"$needed"; then
         echo "release nvcr is not a build with the cuda provider alone; it needs:" >&2
         echo "$needed" >&2
         exit 1
     fi
+fi
+if [[ "$platform" == linux-x86_64-cuda ]]; then
     ffmpeg_reported="$("$package_root/bin/nvcr-ffmpeg" -version; "$package_root/bin/nvcr-ffmpeg" -v error -encoders)"
     if [[ "$ffmpeg_reported" != *" libnvcr "* || "$ffmpeg_reported" =~ --enable-(gpl|nonfree) ]]; then
         echo "release nvcr-ffmpeg lacks the libnvcr encoder, or has parts that must not be passed on" >&2

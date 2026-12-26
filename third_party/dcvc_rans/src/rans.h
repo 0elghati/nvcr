@@ -15,8 +15,10 @@
 
 #pragma once
 
+#include <array>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -148,8 +150,12 @@ public:
 
     virtual void set_stream(const std::shared_ptr<std::vector<uint8_t>> encoded);
 
+    // NVCR: the first symbol to try, by the upper bits of a cumulative frequency.
+    static constexpr int FIRST_SYMBOL_SHIFT = SCALE_BITS - 8;
+    using FirstSymbols = std::array<uint16_t, 256>;
+
     FORCE_INLINE int8_t decode_one_symbol(const int32_t* cdf, const int32_t cdf_size,
-                                          const int32_t offset);
+                                          const int32_t offset, const FirstSymbols& first);
 
     virtual void decode_y(const std::shared_ptr<std::vector<uint8_t>> indexes,
                           const int cdf_group_index);
@@ -178,6 +184,7 @@ public:
 private:
     FORCE_INLINE void renormalize();
     FORCE_INLINE uint32_t get_bypass_bits();
+    const FirstSymbols& first_symbols(const int cdf_group_index, const int32_t cdf_idx);
 
     RansState _rans{0};
     uint8_t* _ptr8{nullptr};
@@ -189,6 +196,7 @@ private:
     std::vector<std::shared_ptr<std::vector<std::vector<int32_t>>>> _cdfs;
     std::vector<std::shared_ptr<std::vector<int32_t>>> _cdfs_sizes;
     std::vector<std::shared_ptr<std::vector<int32_t>>> _offsets;
+    std::vector<std::vector<std::unique_ptr<FirstSymbols>>> _first_symbols;  // made when a CDF is first used
 };
 
 class RansDecoderLibMultiThread : public RansDecoderLib {

@@ -84,6 +84,15 @@ jobs:
 
   build-jetson-aarch64:
     runs-on: [self-hosted, Linux, ARM64, Jetson]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-aarch64-jetson-l4t36
+            options: ""
+          # Runs with JetPack's driver alone. It has no FFmpeg yet.
+          - platform: linux-aarch64-cuda
+            options: --no-tensorrt --cmake-arg -DNVCR_ENABLE_CUDA=ON --cmake-arg -DCMAKE_CUDA_ARCHITECTURES=87 --cmake-arg -DBUILD_SHARED_LIBS=ON
     env:
       NVCR_TAG: ${{ inputs.tag }}
       NVCR_CMAKE_VERSION: 3.31.6
@@ -132,7 +141,7 @@ jobs:
             --cuda-arch 87 \
             --jobs 4 \
             --run-tests \
-            --cmake-arg -DNVCR_FETCH_DEPENDENCIES=ON
+            --cmake-arg -DNVCR_FETCH_DEPENDENCIES=ON ${{ matrix.options }}
 
       - name: Package and verify the native Jetson archive
         run: |
@@ -140,18 +149,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nvcr-dist"
           ./scripts/package_release.sh \
             --version "${NVCR_TAG#v}" \
-            --platform linux-aarch64-jetson-l4t36 \
+            --platform ${{ matrix.platform }} \
             --install-prefix "$RUNNER_TEMP/nvcr-install-jetson" \
             --output-dir "$RUNNER_TEMP/nvcr-dist"
-          archive="$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-linux-aarch64-jetson-l4t36.tar.gz"
+          archive="$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-${{ matrix.platform }}.tar.gz"
           checksum="$archive.sha256"
           test -f "$archive"
           test -f "$checksum"
           (cd "$RUNNER_TEMP/nvcr-dist" && sha256sum -c "$(basename "$checksum")")
           archive_list="$RUNNER_TEMP/nvcr-archive-list.txt"
           tar -tzf "$archive" >"$archive_list"
-          grep -qx "nvcr-v${NVCR_TAG#v}-linux-aarch64-jetson-l4t36/PACKAGE-MANIFEST.sha256" "$archive_list"
-          if grep -Eq '(\.plan|\.engine|\.onnx|\.pth(\.tar)?)$|/(i|p)_(entropy|quant)\.bin$|/engine_manifest\.json$|/engine\.sha256$' "$archive_list"; then
+          grep -qx "nvcr-v${NVCR_TAG#v}-${{ matrix.platform }}/PACKAGE-MANIFEST.sha256" "$archive_list"
+          if grep -Eq '(\.plan|\.engine|\.onnx|\.pth(\.tar)?)$|/(i|p)_(entropy|quant)\.bin$|/engine_manifest\.json$|/engine\.sha256$|/cuda_manifest\.json$|\.(fp16|fxw)$' "$archive_list"; then
             echo "release archive contains forbidden model or engine assets" >&2
             exit 1
           fi
@@ -160,7 +169,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$NVCR_TAG" "$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-linux-aarch64-jetson-l4t36.tar.gz" "$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-linux-aarch64-jetson-l4t36.tar.gz.sha256" --clobber
+          gh release upload "$NVCR_TAG" "$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-${{ matrix.platform }}.tar.gz" "$RUNNER_TEMP/nvcr-dist/nvcr-v${NVCR_TAG#v}-${{ matrix.platform }}.tar.gz.sha256" --clobber
 
   manual-reference-gates:
     needs: [build-self-hosted-x86_64, build-jetson-aarch64]
