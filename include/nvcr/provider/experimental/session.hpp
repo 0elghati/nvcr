@@ -172,7 +172,7 @@ public:
     // split a stage and let the host work while a part of it runs.
     [[nodiscard]] virtual bool splits_stages() const noexcept { return false; }
 
-    // An nvcr.fx.v1 stage takes and returns int32 tensors. In host memory they can
+    // An nvcr.fx.v1 or v2 stage takes and returns int32 tensors. In host memory they can
     // also be int8 or uint8; an output that does not fit then fails the stage.
     //
     // All stages, buffers, and dependencies must belong to this session.

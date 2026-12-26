@@ -10,7 +10,8 @@ and every NVIDIA GPU from Ampere (SM 8.0) on.
 |---|---|---|
 | Manifest | `cuda_manifest.json` | `cuda_manifest.json` |
 | [FP16 pack](fp16-pack.md): the networks around the exact stages | `dcvcrt.fp16` | `dcvcuf.fp16` |
-| Exact stages ([`nvcr.fx.v1`](numerics-fx-v1.md)), each a program and its data | `normative/<stage>.fxprog.json`, `.fxw` | the same |
+| Exact stages ([`nvcr.fx.v1`](numerics-fx-v1.md) or [`nvcr.fx.v2`](numerics-fx-v2.md)), each a program and its data | `normative/<stage>.fxprog.json`, `.fxw` | the same |
+| With `nvcr.fx.v2` only: the encoder's and the picture's networks as such programs, which are not normative | `p_encode.fxprog.json`, `p_display.fxprog.json`, `.fxw` | the same |
 | Entropy rules | `normative/fx_entropy.json` | the same |
 | Entropy and quantization tables | `i_entropy.bin`, `i_quant.bin`, `p_entropy.bin`, `p_quant.bin` | `tables.bin` |
 | Origin of the tables | `i_frame_manifest.json`, `p_frame_manifest.json` | |
@@ -36,6 +37,7 @@ nvcr-artifacts validate bundles/dcvcrt
 }
 ```
 
+`numerics_profile` is the newest profile of its programs: `nvcr.fx.v1` or `nvcr.fx.v2`.
 `files` lists every file but the `.fxw` ones, whose digests are in their programs. Names
 are relative, with `/`, and stay inside the directory. `shape_profile` is always `any`:
 the programs take pictures of every size the codec takes.
@@ -78,6 +80,10 @@ if one is missing. Readers skip entries for a `backend` that they do not know.
 
 ## What the provider runs
 
-Only `nvcr.fx.v1`, which it selects by itself. It refuses native numerics and
-`nvcr.intconv.v1`, and GPUs older than Ampere, before it encodes or decodes anything.
-Streams and pictures equal those of the TensorRT provider with the same programs.
+The numerics that the manifest names, which it selects by itself. It refuses others, such as
+native numerics or a stream made with a bundle for another profile, and GPUs older than
+Ampere, before it encodes or decodes anything. Streams and pictures equal those of the
+TensorRT provider with the same programs.
+
+A program in the bundle's own directory replaces the network of the same name in the FP16
+pack. It decides no symbol, so a stream does not name it.

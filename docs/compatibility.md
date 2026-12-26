@@ -8,7 +8,7 @@ needed for each completed platform.
 | `rtx3050-laptop-ubuntu2404` | Linux x86_64, RTX 3050 Laptop, TensorRT FP16 | Exact target-local plans | Docker execution recorded; exact target validation remains open |
 | `rtx4070-ubuntu2404` | Linux x86_64, RTX 4070 SM 8.9, TensorRT FP16 | Exact plans and TensorRT 10.9 identity | Completed execution results |
 | `rtx5060-laptop-ubuntu2404` | Linux x86_64, RTX 5060 Laptop, TensorRT FP16 | Exact target-local plans | Portability execution recorded |
-| None needed | Linux x86_64 or Jetson Orin with JetPack 6, NVIDIA GPU from Ampere on, [`cuda` provider](spec/cuda-bundle.md), `nvcr.fx.v1` only | One directory of programs per codec, NVIDIA driver, no TensorRT | Experimental; run on an RTX 4070 and a Jetson Orin Nano Super |
+| None needed | Linux x86_64 or Jetson Orin with JetPack 6, NVIDIA GPU from Ampere on, [`cuda` provider](spec/cuda-bundle.md), exact profiles only | One directory of programs per codec, NVIDIA driver, no TensorRT | Experimental; run on an RTX 4070 and a Jetson Orin Nano Super |
 | `orin-nano-l4t3647` | Linux AArch64, Jetson Orin Nano, TensorRT FP16 | Exact Jetson plans and CUDA/TensorRT runtime | Completed native execution results |
 
 
@@ -165,6 +165,7 @@ the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224
 |---|---|---|
 | DCVC-RT under `nvcr.fx.v1` | Yes: [`dcvc-rt.v1`](spec/dcvc-rt-v1.md) is frozen | By design; the tables above say what is tested |
 | DCVC-UF under `nvcr.fx.v1` | Yes: [`dcvc-uf.v1`](spec/dcvc-uf-v1.md) is frozen | Likewise |
+| Both under `nvcr.fx.v2` | No: the profile is a [draft](spec/numerics-fx-v2.md), and no models for it are published | Tested with the `cuda` provider between an RTX 4070 and a Jetson Orin Nano Super only: the same pictures ([evidence](../evidence/fx-v2-orin-20261226.md)) |
 | Native, and `nvcr.intconv.v1` | Not promised; native needs the same engines | Native: no |
 | MLVC | Not promised | Drifts until the next keyframe |
 

@@ -246,15 +246,16 @@ Result<session_api::BufferHandle> ProgramSession::allocate(
 }
 
 bool ProgramSession::supports_numerics_profile(std::string_view profile) const noexcept {
-    return profile == numerics::fx_v1 && FxExecutor::runs_on(compute_major_);
+    return numerics::is_fx(profile) && FxExecutor::runs_on(compute_major_);
 }
 
-// An nvcr.fx.v1 stage runs its program, <component>.fxprog.json in the directory the artifact names.
+// An exact stage runs its program, <component>.fxprog.json in the directory the artifact names.
 Result<session_api::ExecutableStage> ProgramSession::load_fx_stage(
     session_api::ExecutableStageDescriptor descriptor) {
     if (!supports_numerics_profile(descriptor.numerics_profile)) {
         return Error(ErrorCode::incompatible_precision,
-                     descriptor.stage_id + " requires nvcr.fx.v1, which needs an NVIDIA GPU from Ampere on",
+                     descriptor.stage_id + " requires " + descriptor.numerics_profile +
+                         ", which needs an NVIDIA GPU from Ampere on",
                      provider_);
     }
     const fs::path directory = descriptor.artifact.path;
@@ -271,16 +272,21 @@ Result<session_api::ExecutableStage> ProgramSession::load_fx_stage(
         return Error(ErrorCode::digest_mismatch, component + " is not the program the stream requires",
                      provider_);
     }
-    auto program = deterministic::fx::load_program(directory, component);
+    auto program = deterministic::fx::load_program(directory, component, descriptor.numerics_profile);
     if (!program) return program.error();
-    const auto& names = program.value().tensor_names;
+    return load_fx_program(std::move(descriptor), std::move(program.value()));
+}
+
+Result<session_api::ExecutableStage> ProgramSession::load_fx_program(
+    session_api::ExecutableStageDescriptor descriptor, deterministic::fx::Program program) {
+    const auto& names = program.tensor_names;
     for (const auto& contract : descriptor.tensors) {
         if (std::find(names.begin(), names.end(), contract.name) == names.end()) {
-            return Error(ErrorCode::invalid_argument, component + " has no tensor " + contract.name,
+            return Error(ErrorCode::invalid_argument, descriptor.artifact.component_id + " has no tensor " + contract.name,
                          provider_);
         }
     }
-    auto loaded = fx_executor_->load(std::move(program.value()));
+    auto loaded = fx_executor_->load(std::move(program));
     if (!loaded) return loaded.error();
     return session_api::ExecutableStage(
         std::make_shared<const FxStage>(std::move(descriptor), owner_id_, loaded.value()));
@@ -289,9 +295,9 @@ Result<session_api::ExecutableStage> ProgramSession::load_fx_stage(
 Result<std::vector<session_api::ExecutableStage>> ProgramSession::load_stages(
     std::vector<session_api::ExecutableStageDescriptor> descriptors) {
     const bool exact = std::all_of(descriptors.begin(), descriptors.end(), [](const auto& descriptor) {
-        return descriptor.numerics_profile == numerics::fx_v1;
+        return numerics::is_fx(descriptor.numerics_profile);
     });
-    if (!exact || !supports_numerics_profile(numerics::fx_v1)) return IProviderSession::load_stages(std::move(descriptors));
+    if (!exact || !FxExecutor::runs_on(compute_major_)) return IProviderSession::load_stages(std::move(descriptors));
     if (auto created = create_fx_executor(); !created) return created.error();
     // Exact programs are read, checked and rearranged by the CPU, which takes longer than anything else at the start.
     std::vector<session_api::ExecutableStage> stages(descriptors.size());
@@ -349,6 +355,14 @@ Result<std::vector<session_api::ExecutableStage>> ProgramSession::load_fp16_pack
 
 Result<session_api::ExecutableStage> ProgramSession::find_program(
     const session_api::ExecutableStageDescriptor& descriptor) {
+    // A bundle can have a stage that is not normative as a program for the exact kernels too.
+    const auto& component = descriptor.artifact.component_id;
+    if (bundle_files_.contains(component + ".fxprog.json") && FxExecutor::runs_on(compute_major_)) {
+        if (auto created = create_fx_executor(); !created) return created.error();
+        auto program = deterministic::fx::load_program(bundle_root_, component);
+        if (!program) return program.error();
+        return load_fx_program(descriptor, std::move(program.value()));
+    }
     if (!pack_programs_) {
         pack_programs_.emplace();
         for (const auto& [file, digest] : bundle_files_) {
@@ -380,8 +394,8 @@ Result<session_api::ExecutableStage> ProgramSession::find_program(
 
 Result<session_api::ExecutableStage> ProgramSession::load_stage(
     session_api::ExecutableStageDescriptor descriptor) {
-    if (descriptor.numerics_profile == numerics::fx_v1) {
-        if (supports_numerics_profile(numerics::fx_v1)) {
+    if (numerics::is_fx(descriptor.numerics_profile)) {
+        if (FxExecutor::runs_on(compute_major_)) {
             if (auto created = create_fx_executor(); !created) return created.error();
         }
         return load_fx_stage(std::move(descriptor));
@@ -439,7 +453,22 @@ Result<std::byte*> ProgramSession::staging(const std::string& key, std::size_t b
     return static_cast<std::byte*>(memory.data);
 }
 
-// Programs leave 32-bit integers in device memory in the exact kernels' own order, which only this session can see.
+Result<std::byte*> ProgramSession::unpacked(const std::string& key, const FxTensor& tensor, SessionBuffer::Layout layout,
+                                            bool interleaved) {
+    using Layout = SessionBuffer::Layout;
+    auto device = staging(key, static_cast<std::size_t>(tensor.channels) * static_cast<std::size_t>(tensor.extent.height) *
+                                   static_cast<std::size_t>(tensor.extent.width) * sizeof(std::int32_t));
+    if (!device) return device.error();
+    auto from = tensor, to = tensor;
+    from.interleaved = layout == Layout::interleaved;
+    from.type = layout == Layout::wide ? FxTensor::Type::wide : layout == Layout::byte ? FxTensor::Type::byte : FxTensor::Type::int32;
+    to.data = device.value();
+    to.interleaved = interleaved;
+    if (auto copied = fx_executor_->copy(from, to); !copied) return copied.error();
+    return device;
+}
+
+// Programs leave tensors of 32-bit integers in device memory in the exact kernels' own ways, which only this session can see.
 Result<session_api::Completion> ProgramSession::submit(
     const session_api::ExecutableStage& stage,
     std::span<const session_api::TensorView> tensors,
@@ -457,7 +486,7 @@ Result<session_api::Completion> ProgramSession::submit(
     if (auto waited = wait_for(dependencies); !waited) return waited.error();
     std::vector<Fp16Tensor> inputs;
     std::vector<Fp16Tensor> outputs;
-    std::map<const void*, FxTensor::Type> narrow;  // the tensors of an exact stage that are bytes
+    std::map<const void*, FxTensor::Type> special;  // the tensors of an exact program that are not int32
     std::vector<session_api::BufferHandle> retained;
     struct Download final { void* host; const void* device; std::size_t bytes; };
     std::vector<Download> downloads;
@@ -475,7 +504,10 @@ Result<session_api::Completion> ProgramSession::submit(
         // The host can exchange the integers of an exact stage as bytes.
         const bool bytes_only = exact != nullptr && buffer->domain() == session_api::MemoryDomain::pinned_host &&
             (tensor.data_type == session_api::TensorDataType::int8 || tensor.data_type == session_api::TensorDataType::uint8);
-        if ((tensor.data_type != expected && !bytes_only) || tensor.shape.size() != 4U || tensor.shape[0] != 1 ||
+        // A stage that is not normative can exchange FP16 numbers with others.
+        const bool halves = exact != nullptr && stage->descriptor().numerics_profile.empty() &&
+            tensor.data_type == session_api::TensorDataType::float16;
+        if ((tensor.data_type != expected && !bytes_only && !halves) || tensor.shape.size() != 4U || tensor.shape[0] != 1 ||
             !std::all_of(tensor.shape.begin(), tensor.shape.end(),
                          [](std::int64_t size) { return size > 0 && size <= 65535; })) {
             return invalid(tensor, "wrong type or shape");
@@ -491,14 +523,31 @@ Result<session_api::Completion> ProgramSession::submit(
         const bool reads = tensor.access == session_api::TensorAccess::read;
         auto* address = static_cast<std::byte*>(buffer->data()) + offset;
         const int channels = static_cast<int>(tensor.shape[1]);
+        const Extent extent{static_cast<int>(tensor.shape[2]), static_cast<int>(tensor.shape[3])};
         bool interleaved = false;
         if (buffer->domain() == session_api::MemoryDomain::provider_device) {
+            using Layout = SessionBuffer::Layout;
+            const auto held = exact != nullptr ? fx_executor_->type(exact->program(), tensor.name) : FxTensor::Type::int32;
+            const auto packed = held == FxTensor::Type::wide ? Layout::wide : Layout::byte;
             if (!reads) {
-                buffer->set_interleaved(tensor.data_type == session_api::TensorDataType::int32 && offset == 0U &&
-                                        FxTensor::can_interleave(channels));
+                const bool whole = tensor.data_type == session_api::TensorDataType::int32 && offset == 0U &&
+                    FxTensor::can_interleave(channels);
+                buffer->set_layout(!whole ? Layout::planar : held != FxTensor::Type::int32 &&
+                                   FxTensor::packed_bytes(held, channels, extent) <= buffer->size_bytes() ? packed : Layout::interleaved);
             }
-            interleaved = buffer->interleaved();
-        } else if (elements > 1U || half != nullptr || bytes_only) {  // the exact executor reads single values, such as a QP, from the host
+            const auto layout = buffer->layout();
+            interleaved = layout != Layout::planar;
+            if (layout == Layout::wide || layout == Layout::byte) {
+                if (held != FxTensor::Type::int32 && layout == packed) {
+                    interleaved = false;
+                    special[address] = held;
+                } else {
+                    auto device = unpacked(stage_id + "/" + std::string(tensor.name), {tensor.name, channels, extent, address}, layout, true);
+                    if (!device) return device.error();
+                    address = device.value();
+                }
+            }
+        } else if (elements > 1U || half != nullptr || bytes_only || halves) {  // the exact executor reads single values, such as a QP, from the host
             auto device = staging(stage_id + "/" + std::string(tensor.name), bytes);
             if (!device) return device.error();
             if (reads) {
@@ -509,12 +558,12 @@ Result<session_api::Completion> ProgramSession::submit(
             }
             address = device.value();
         }
+        if (halves) special[address] = FxTensor::Type::half;
         if (bytes_only) {
-            narrow[address] = tensor.data_type == session_api::TensorDataType::int8 ? FxTensor::Type::int8
-                                                                                    : FxTensor::Type::uint8;
+            special[address] = tensor.data_type == session_api::TensorDataType::int8 ? FxTensor::Type::int8
+                                                                                     : FxTensor::Type::uint8;
         }
-        (reads ? inputs : outputs).push_back({tensor.name, channels,
-            {static_cast<int>(tensor.shape[2]), static_cast<int>(tensor.shape[3])}, address, interleaved});
+        (reads ? inputs : outputs).push_back({tensor.name, channels, extent, address, interleaved});
         retained.push_back(tensor.storage.buffer);
     }
 
@@ -531,9 +580,9 @@ Result<session_api::Completion> ProgramSession::submit(
         const auto integers = [&](const std::vector<Fp16Tensor>& views) {
             std::vector<FxTensor> all;
             for (const auto& t : views) {
-                const auto found = narrow.find(t.data);
+                const auto found = special.find(t.data);
                 all.push_back({t.name, t.channels, t.extent, t.data, t.interleaved,
-                               found == narrow.end() ? FxTensor::Type::int32 : found->second});
+                               found == special.end() ? FxTensor::Type::int32 : found->second});
             }
             return all;
         };
@@ -571,7 +620,7 @@ Result<session_api::Completion> ProgramSession::submit(
                 if (auto status = executor->clear_failure(); !status) return status;
                 cleared = true;
             }
-            return Error(ErrorCode::malformed_bitstream, stage_id + ": a value left the nvcr.fx.v1 range", provider);
+            return Error(ErrorCode::malformed_bitstream, stage_id + ": a value left the range of exact numerics", provider);
         };
     }
     cudaEvent_t finished{};

@@ -20,7 +20,8 @@ Error invalid(std::string message) {
 }
 
 // The manifest's files with their digests (docs/spec/cuda-bundle.md).
-Result<std::map<std::string, std::string>> read_manifest(const fs::path& root, const std::string& model_id) {
+Result<std::map<std::string, std::string>> read_manifest(const fs::path& root, const std::string& model_id,
+                                                         const std::string& numerics_profile) {
     auto manifest = detail::json::parse_file(root / provider::cuda_manifest, subsystem);
     if (!manifest) return manifest.error();
     const auto is = [&](std::string_view key, std::string_view expected) {
@@ -29,7 +30,7 @@ Result<std::map<std::string, std::string>> read_manifest(const fs::path& root, c
     };
     if (!is("schema", "nvcr.cuda-bundle.v1")) return invalid("not a nvcr.cuda-bundle.v1 manifest");
     if (!is("model_profile_id", model_id)) return invalid("the bundle is not for the model " + model_id);
-    if (!is("numerics_profile", numerics::fx_v1)) return invalid("the bundle's programs are not for nvcr.fx.v1");
+    if (!is("numerics_profile", numerics_profile)) return invalid("the bundle's programs are not for " + numerics_profile);
     if (!is("shape_profile", "any")) return invalid("the bundle's programs do not take pictures of any size");
     std::map<std::string, std::string> files;
     if (const auto* listed = manifest.value().find("files"); listed != nullptr) {
@@ -52,12 +53,13 @@ public:
 
     [[nodiscard]] Result<void> initialize(const RuntimeConfiguration& configuration) {
         // Native streams come from the codecs' native stages, which this provider does not have.
-        if (configuration.codec.numerics_profile != numerics::fx_v1) {
+        const auto& profile = configuration.codec.numerics_profile;
+        if (!numerics::is_fx(profile)) {
             return Error(ErrorCode::incompatible_precision,
-                         "the cuda provider runs nvcr.fx.v1 only, not " + configuration.codec.numerics_profile, provider_);
+                         "the cuda provider runs nvcr.fx.v1 and nvcr.fx.v2 only, not " + profile, provider_);
         }
         bundle_root_ = configuration.artifacts.intra_engine_path;
-        auto files = read_manifest(bundle_root_, configuration.artifacts.model_id);
+        auto files = read_manifest(bundle_root_, configuration.artifacts.model_id, profile);
         if (!files) return files.error();
         if (auto verified = verify_files(bundle_root_, files.value(), subsystem); !verified) return verified;
         bundle_files_ = std::move(files.value());

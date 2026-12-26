@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-// DCVC-UF under nvcr.fx.v1. Every stage that decides an entropy table or the
+// DCVC-UF under nvcr.fx.v1 and v2. Every stage that decides an entropy table or the
 // state carried to the next unit runs as an fx program on the provider (any
 // provider that claims the profile). The I-frame codes its latent in four
 // spatial steps; an eight-frame HT-S chunk takes all its entropy indexes from
@@ -122,7 +122,7 @@ public:
         try {
             auto normative = normative_stages(configuration);
             if (!normative) return normative.error();
-            if (!normative.value()) return fail("the fx session needs the nvcr.fx.v1 profile");
+            if (!normative.value()) return fail("the fx session needs the profile nvcr.fx.v1 or nvcr.fx.v2");
             auto exact = session_->load_stages(normative.value()->descriptors);
             if (!exact) return exact.error();
             for (auto& stage : exact.value()) {

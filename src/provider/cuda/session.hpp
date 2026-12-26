@@ -320,9 +320,10 @@ public:
         return {static_cast<std::byte*>(data()), size_bytes_};
     }
 
-    // Whether the device memory holds an int32 tensor in the order of the exact kernels (FxTensor).
-    [[nodiscard]] bool interleaved() const noexcept { return interleaved_; }
-    void set_interleaved(bool interleaved) noexcept { interleaved_ = interleaved; }
+    // How the device memory holds an int32 tensor: in planes, or in one of the exact kernels' own ways (FxTensor).
+    enum class Layout : std::uint8_t { planar, interleaved, wide, byte };
+    [[nodiscard]] Layout layout() const noexcept { return layout_; }
+    void set_layout(Layout layout) noexcept { layout_ = layout; }
 
 private:
     std::shared_ptr<CudaStreamOwner> stream_owner_;
@@ -332,7 +333,7 @@ private:
     std::size_t size_bytes_{};
     session_api::MemoryDomain domain_{};
     std::string owner_id_;
-    bool interleaved_{false};
+    Layout layout_{Layout::planar};
 };
 
 // A stage of an FP16 pack: a GPU program run on the session's stream instead of a TensorRT plan.
@@ -480,6 +481,9 @@ protected:
     [[nodiscard]] Result<void> wait_for(std::span<const session_api::ExecutionDependency> dependencies);
     // Device memory of at least that size which stands in for a stage's tensor in host memory or in another order.
     [[nodiscard]] Result<std::byte*> staging(const std::string& key, std::size_t bytes);
+    // The int32 values of a device tensor that lies in one of the exact kernels' own ways, in planes or interleaved.
+    [[nodiscard]] Result<std::byte*> unpacked(const std::string& key, const FxTensor& tensor, SessionBuffer::Layout layout,
+                                              bool interleaved);
 
     fs::path bundle_root_;
     std::map<std::string, std::string> bundle_files_;
@@ -495,6 +499,8 @@ protected:
 private:
     [[nodiscard]] Result<session_api::ExecutableStage> load_fx_stage(
         session_api::ExecutableStageDescriptor descriptor);  // once there is an executor
+    [[nodiscard]] Result<session_api::ExecutableStage> load_fx_program(
+        session_api::ExecutableStageDescriptor descriptor, deterministic::fx::Program program);
     [[nodiscard]] Result<void> create_fx_executor();
 
     std::optional<std::map<std::string, session_api::ExecutableStage, std::less<>>> pack_programs_;  // see find_program()

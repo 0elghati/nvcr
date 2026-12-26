@@ -1117,15 +1117,13 @@ Result<session_api::Completion> TensorRTExecutionSession::submit_impl(
                 staged_outputs.push_back({host, address, bytes});
             }
         } else if (tensor_specification.mode == nvinfer1::TensorIOMode::kOUTPUT) {
-            concrete_buffer->set_interleaved(false);
-        } else if (concrete_buffer->interleaved()) {
-            auto device = staging(std::string(specification.filename) + "/" + name, concrete_buffer->size_bytes());
-            if (!device) return device.error();
+            concrete_buffer->set_layout(cuda::SessionBuffer::Layout::planar);
+        } else if (const auto layout = concrete_buffer->layout(); layout != cuda::SessionBuffer::Layout::planar) {
             const auto side = [&](std::size_t dimension) { return static_cast<int>(tensor->shape[dimension]); };
-            const cuda::FxTensor from{tensor->name, side(1), {side(2), side(3)}, address, true};
+            auto device = unpacked(std::string(specification.filename) + "/" + name,
+                                   {tensor->name, side(1), {side(2), side(3)}, address}, layout, false);
+            if (!device) return device.error();
             address = device.value();
-            auto copied = fx_executor_->copy(from, {from.name, from.channels, from.extent, address, false});
-            if (!copied) return copied.error();
         }
         if (!context->setTensorAddress(name.c_str(), address)) {
             return backend_error(
@@ -1384,7 +1382,7 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_exact_stage(
 
 Result<session_api::ExecutableStage> TensorRTExecutionSession::load_stage(
     session_api::ExecutableStageDescriptor descriptor) {
-    if (descriptor.numerics_profile == numerics::fx_v1) return ProgramSession::load_stage(std::move(descriptor));
+    if (numerics::is_fx(descriptor.numerics_profile)) return ProgramSession::load_stage(std::move(descriptor));
     auto normative = deterministic::is_normative(descriptor);
     if (!normative) return normative.error();
     if (normative.value()) return load_exact_stage(std::move(descriptor));

@@ -130,9 +130,10 @@ nvcr_status nvcr_request_keyframe(nvcr_context* context);
  * For a receiver that lost a packet. last_pts is that of the last picture it
  * decoded: the next packet builds on the state from there, and the receiver can
  * decode it. That takes far fewer bits than a keyframe. It needs numerics
- * "nvcr.fx.v1" and kept_states in the options; if the encoder does not go back
- * that far, it is as after nvcr_request_keyframe. Until then the receiver gets
- * NVCR_ERROR_MISSING_REFERENCE for each packet, which leaves its state as it was.
+ * "nvcr.fx.v1" or "nvcr.fx.v2" and kept_states in the options; if the encoder
+ * does not go back that far, it is as after nvcr_request_keyframe. Until then the
+ * receiver gets NVCR_ERROR_MISSING_REFERENCE for each packet, which leaves its
+ * state as it was.
  */
 nvcr_status nvcr_recover(nvcr_context* context, int64_t last_pts);
 nvcr_status nvcr_set_bit_rate(nvcr_context* context, uint64_t bits_per_second);

@@ -2,7 +2,6 @@
 
 #include "../common/sha256.hpp"
 #include "../deterministic/fx_program.hpp"
-#include "nvcr/numerics/profiles.hpp"
 
 #include <algorithm>
 #include <string>
@@ -51,13 +50,14 @@ Result<Buffer> BufferPool::take(api::IProviderSession& session, std::array<std::
 Result<NormativeStages> normative_stages(const RuntimeConfiguration& configuration, std::string_view codec_id,
                                         const std::filesystem::path& directory, std::span<const StageTensors> stages,
                                         std::string_view entropy_file) {
+    const auto& profile = configuration.codec.numerics_profile;
     NormativeStages result;
     std::vector<NormativeStageIdentity> identities;
     for (const auto& [component, inputs, outputs] : stages) {
         auto digest = deterministic::fx::program_digest(directory, component);
         if (!digest) {
             return Error(ErrorCode::missing_artifact,
-                         "the engine bundle has no " + std::string(numerics::fx_v1) + " program " +
+                         "the engine bundle has no " + profile + " program " +
                              std::string(component) + " in " + directory.string() +
                              "; install a bundle for exact numerics (docs/cross-target-decode.md), or encode with "
                              "numerics native, for this GPU model alone",
@@ -75,7 +75,7 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
         descriptor.artifact.precision = "int32";
         descriptor.artifact.path = directory.string();
         descriptor.artifact.expected_digest.assign(bytes->begin(), bytes->end());
-        descriptor.numerics_profile = std::string(numerics::fx_v1);
+        descriptor.numerics_profile = profile;
         const auto add = [&](std::string_view name, api::TensorAccess access) {
             if (name.empty()) return;
             descriptor.tensors.push_back(api::TensorContract{std::string(name), api::TensorDataType::int32, access,
@@ -88,7 +88,7 @@ Result<NormativeStages> normative_stages(const RuntimeConfiguration& configurati
     auto entropy = detail::sha256_file(directory / entropy_file, "codec.fx");
     if (!entropy) return entropy.error();
     identities.push_back(NormativeStageIdentity{"fx_entropy", *detail::sha256_bytes(entropy.value())});
-    auto identity = NumericsIdentityIO::make(std::string(numerics::fx_v1), identities);
+    auto identity = NumericsIdentityIO::make(profile, identities);
     if (!identity) return identity.error();
     result.identity = std::move(identity.value());
     return result;

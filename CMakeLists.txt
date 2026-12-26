@@ -171,7 +171,7 @@ target_sources(
 # agree bit for bit.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(
-        src/deterministic/program.cpp src/deterministic/normative_stage.cpp
+        src/deterministic/program.cpp src/deterministic/normative_stage.cpp src/deterministic/fx.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
 endif()
 
@@ -208,6 +208,7 @@ if(NVCR_ENABLE_CUDA)
         PRIVATE
             src/provider/cuda/fp16_executor.cpp
             src/provider/cuda/fp16_ops.cu
+            src/provider/cuda/fx_bytes.cu
             src/provider/cuda/fx_executor.cpp
             src/provider/cuda/fx_ops.cu
             src/provider/cuda/provider.cpp

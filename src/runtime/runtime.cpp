@@ -87,9 +87,10 @@ Result<Runtime> Runtime::create(RuntimeConfiguration configuration) {
                      "runtime");
     }
     const bool exact = profile != nvcr::numerics::native;
-    if (configuration.codec.kept_states > 0 && profile != nvcr::numerics::fx_v1) {
+    if (configuration.codec.kept_states > 0 && !nvcr::numerics::is_fx(profile)) {
         return Error(ErrorCode::incompatible_precision,
-                     "an encoder can keep earlier states under " + std::string(nvcr::numerics::fx_v1) + " only",
+                     "an encoder can keep earlier states under " + std::string(nvcr::numerics::fx_v1) + " and " +
+                         std::string(nvcr::numerics::fx_v2) + " only",
                      "runtime");
     }
 

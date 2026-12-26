@@ -238,9 +238,9 @@ public:
         return true;
     }
 
-    // docs/spec/dcvc-rt-v1.md is about streams under nvcr.fx.v1 only.
+    // docs/spec/dcvc-rt-v1.md is about streams under nvcr.fx.v1 and v2 only.
     [[nodiscard]] Result<std::vector<std::byte>> stream_header() const {
-        if (configuration_.codec.numerics_profile != numerics::fx_v1) return std::vector<std::byte>{};
+        if (!numerics::is_fx(configuration_.codec.numerics_profile)) return std::vector<std::byte>{};
         return StreamHeaderIO::serialize(numerics_.header(configuration_.codec.id, configuration_.stream.bitstream_model_id));
     }
 

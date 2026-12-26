@@ -2,7 +2,7 @@
 
 // Running a codec's stages on a generic provider session: provider buffers,
 // a pool that reuses them across frames, and one call per stage. Shared by the
-// codecs that run under nvcr.fx.v1, whatever provider implements it.
+// codecs that run under nvcr.fx.v1 or v2, whatever provider implements it.
 
 #include "stream_numerics.hpp"
 
@@ -81,14 +81,14 @@ private:
     std::deque<api::Completion> running_;
 };
 
-// A codec's nvcr.fx.v1 stage: its program and the program's tensors (empty names pad).
+// A codec's normative stage: its program and the program's tensors (empty names pad).
 struct StageTensors final {
     std::string_view component;
     std::array<std::string_view, 7> inputs;
     std::array<std::string_view, 5> outputs;
 };
 
-// The codec's fx stages from the programs in directory, bound by component,
+// The codec's stages under the configured profile from the programs in directory, bound by component,
 // and the stream identity over their digests and the entropy rules the codec
 // keeps next to them (entropy_file).
 [[nodiscard]] Result<NormativeStages> normative_stages(const RuntimeConfiguration& configuration,

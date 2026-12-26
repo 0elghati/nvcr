@@ -29,7 +29,7 @@ Result<std::optional<NormativeStages>> normative_stages(const RuntimeConfigurati
         return numerics_error(ErrorCode::missing_artifact,
                               profile + " requires the artifact bundle's normative programs");
     }
-    if (profile == nvcr::numerics::fx_v1) {
+    if (nvcr::numerics::is_fx(profile)) {
         auto stages = codec::fx::normative_stages(configuration, "dcvc-rt", directory, fx_stage_tensors, fx_entropy_file);
         if (!stages) return stages.error();
         return std::optional<NormativeStages>(std::move(stages.value()));

@@ -10,5 +10,9 @@ namespace nvcr::numerics {
 inline constexpr std::string_view native = "native";
 inline constexpr std::string_view intconv_v1 = "nvcr.intconv.v1";
 inline constexpr std::string_view fx_v1 = "nvcr.fx.v1";
+inline constexpr std::string_view fx_v2 = "nvcr.fx.v2";  // also runs the programs of nvcr.fx.v1
+
+// Whether the normative stages are programs of NVCR's own fixed-point operations.
+[[nodiscard]] constexpr bool is_fx(std::string_view profile) noexcept { return profile == fx_v1 || profile == fx_v2; }
 
 }  // namespace nvcr::numerics

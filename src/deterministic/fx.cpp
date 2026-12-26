@@ -5,13 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <string>
 
 namespace nvcr::deterministic::fx {
 namespace {
 
 Error failure(std::string what) {
-    return Error(ErrorCode::malformed_bitstream, "nvcr.fx.v1: " + std::move(what), "deterministic.fx");
+    return Error(ErrorCode::malformed_bitstream, "exact numerics: " + std::move(what), "deterministic.fx");
 }
 
 Tensor like(const Tensor& x, std::int32_t channels) {
@@ -242,6 +244,167 @@ Tensor delta(const Tensor& x, const DeltaTable& table) {
 Tensor clamp(const Tensor& x, std::int32_t lo, std::int32_t hi) {
     Tensor y = like(x, x.channels);
     for (std::size_t i = 0; i < x.values.size(); ++i) y.values[i] = std::clamp(x.values[i], lo, hi);
+    return y;
+}
+
+// ---- nvcr.fx.v2 -----------------------------------------------------------------------------------------------------
+namespace {
+
+constexpr float whole = 12582912.0F;  // 1.5 2^23, around which binary32 counts in ones
+constexpr std::uint32_t whole_bits = 0x4B400000;
+
+// The number whose bits are those of `whole`, plus v: whole + v for |v| <= 2^22. And back; both modulo 2^32.
+float as_number(std::int32_t v) { return std::bit_cast<float>(whole_bits + static_cast<std::uint32_t>(v)); }
+std::int32_t as_integer(float v) { return static_cast<std::int32_t>(std::bit_cast<std::uint32_t>(v) - whole_bits); }
+
+float unit(float v) { return std::min(std::max(v, 0.0F), 1.0F); }
+// Bytes and wide numbers from 0 ... 1. The latter's sixteenths are cut off.
+std::int32_t to_byte(float v) { return as_integer(std::fma(unit(v), 255.0F, whole - 128.0F)); }
+std::int32_t to_wide(float v) {
+    constexpr float lowest = 16.0F * wide_min, highest = 16.0F * wide_max + 15.0F;
+    return as_integer(std::fma(unit(v), highest - lowest, whole + lowest)) >> 4;
+}
+std::int32_t to_number(float v) {
+    constexpr auto limit = static_cast<float>(stored_max);
+    return static_cast<std::int32_t>(std::nearbyint(std::min(std::max(v, -limit), limit)));
+}
+
+}  // namespace
+
+Tensor gemm8(const Gemm8& op, std::size_t set, const Tensor& x, Type from, Type to, std::span<const Tensor* const> residuals) {
+    const std::size_t n = x.plane();
+    const auto inputs = static_cast<std::size_t>(op.in_channels);
+    const auto outputs = static_cast<std::size_t>(op.out_channels);
+    const auto group = static_cast<std::size_t>(op.group);
+    const bool last = !op.curve && to != Type::wide;
+    const auto* weights = op.weights.data() + (op.weights.size() == op.factor.size() * inputs ? set : 0U) * outputs * inputs;
+    const int drop = from == Type::wide && !last ? 4 : 0;
+    Tensor y = like(x, op.out_channels / op.group);
+    parallel_for(static_cast<std::int32_t>(n), [&](std::int32_t position) {
+        const auto p = static_cast<std::size_t>(position);
+        std::vector<std::int16_t> numbers(inputs);
+        for (std::size_t k = 0; k < inputs; ++k) numbers[k] = static_cast<std::int16_t>(x.values[k * n + p] >> drop);
+        for (std::size_t g = 0; g < static_cast<std::size_t>(y.channels); ++g) {
+            const auto at = g * n + p;
+            float result = 0;
+            for (std::size_t row = g * group; row < (g + 1) * group; ++row) {
+                const auto* w = weights + row * inputs;
+                std::int32_t sum = 0;
+                for (std::size_t k = 0; k < inputs; ++k) sum += w[k] * numbers[k];
+                float v = std::fma(last ? static_cast<float>(sum) : as_number(sum), op.factor[set * outputs + row],
+                                   op.constant[set * outputs + row]);
+                if (last) {
+                    y.values[at] = to == Type::byte ? to_byte(v) : to_number(v);
+                    continue;
+                }
+                if (!op.curve) {
+                    for (std::size_t k = 0; k < residuals.size(); ++k) {
+                        v = std::fma(static_cast<float>(16 * residuals[k]->values[at]), op.ratio[k * outputs + row], v);
+                    }
+                    y.values[at] = to_wide(v);
+                    continue;
+                }
+                const float a = std::fabs(v);
+                float t = unit(std::fma(a, op.slope, 1.0F));
+                t = t * t;
+                const float z = std::fma(a, std::fma(-t, t, 1.0F), v);
+                result = row == g * group ? z : result + z;
+            }
+            if (!op.curve) continue;
+            const auto shared = g * group / static_cast<std::size_t>(gemm8_shared);
+            y.values[at] = to_byte(std::fma(result, op.scale[shared], op.offset[shared]));
+        }
+    });
+    return y;
+}
+
+Tensor depthwise8(const Depthwise8& op, const Tensor& x) {
+    Tensor y = like(x, x.channels);
+    parallel_for(x.channels, [&](std::int32_t channel) {
+        const auto c = static_cast<std::size_t>(channel);
+        const auto* in = x.values.data() + c * x.plane();
+        for (std::int32_t row = 0; row < x.height; ++row) {
+            for (std::int32_t column = 0; column < x.width; ++column) {
+                std::int32_t sum = 0;
+                for (std::int32_t k = 0; k < 9; ++k) {
+                    const auto r = row + k / 3 - 1, i = column + k % 3 - 1;
+                    const bool inside = r >= 0 && r < x.height && i >= 0 && i < x.width;
+                    sum += op.weights[9 * c + static_cast<std::size_t>(k)] * (inside ? in[r * x.width + i] : op.outside[c]);
+                }
+                y.values[c * x.plane() + static_cast<std::size_t>(row * x.width + column)] =
+                    to_byte(std::fma(as_number(sum), op.factor[c], op.constant[c]));
+            }
+        }
+    });
+    return y;
+}
+
+Tensor rescale(const Rescale& op, std::size_t row, const Tensor& x, Type from, Type to) {
+    Tensor y = like(x, x.channels);
+    const std::size_t n = x.plane();
+    const std::int32_t unit_of = from == Type::wide ? 16 : 1;
+    constexpr float limit = 4194303.0F;  // the largest number that as_integer() can take
+    parallel_for(x.channels, [&](std::int32_t channel) {
+        const auto c = static_cast<std::size_t>(channel);
+        const auto at = row * static_cast<std::size_t>(x.channels) + c;
+        for (std::size_t p = c * n; p < (c + 1) * n; ++p) {
+            const float v = std::fma(static_cast<float>(unit_of * x.values[p]), op.factor[at], op.constant[at]);
+            y.values[p] = to == Type::byte   ? to_byte(v)
+                          : to == Type::wide ? to_wide(v)
+                                             : as_integer(std::min(std::max(v, -limit), limit) + whole);
+        }
+    });
+    return y;
+}
+
+Tensor pixels(const Pixels& op, std::span<const Tensor* const> inputs) {
+    const auto f = op.factor;
+    const auto& x = *inputs[0];
+    const auto planes = op.starts.size();
+    Tensor y{static_cast<std::int32_t>(planes * inputs.size()), f * x.height, f * x.width, {}};
+    y.values.reserve(static_cast<std::size_t>(y.channels) * y.plane());
+    for (const auto* input : inputs) {
+        for (const auto start : op.starts) {
+            for (std::int32_t row = 0; row < y.height; ++row) {
+                for (std::int32_t column = 0; column < y.width; ++column) {
+                    const auto channel = static_cast<std::size_t>(start + f * (row % f) + column % f);
+                    y.values.push_back(input->values[channel * x.plane() + static_cast<std::size_t>(row / f * x.width + column / f)] + 128);
+                }
+            }
+        }
+    }
+    return y;
+}
+
+Result<Tensor> from_pixels(const Tensor& x, std::int32_t factor) {
+    Tensor y{x.channels * factor * factor, x.height / factor, x.width / factor, {}};
+    y.values.reserve(x.values.size());
+    for (std::int32_t c = 0; c < y.channels; ++c) {
+        const auto cell = c % (factor * factor);
+        for (std::int32_t row = 0; row < y.height; ++row) {
+            for (std::int32_t column = 0; column < y.width; ++column) {
+                const auto at = (factor * row + cell / factor) * x.width + factor * column + cell % factor;
+                const auto v = x.values[static_cast<std::size_t>(c / (factor * factor)) * x.plane() + static_cast<std::size_t>(at)];
+                if (v < 0 || v > 255) return failure("a pixel is not a byte");
+                y.values.push_back(v - 128);
+            }
+        }
+    }
+    return y;
+}
+
+Tensor pad(const Tensor& x, std::int32_t multiple) {
+    const auto up = [&](std::int32_t size) { return (size + multiple - 1) / multiple * multiple; };
+    Tensor y{x.channels, up(x.height), up(x.width), {}};
+    y.values.reserve(static_cast<std::size_t>(y.channels) * y.plane());
+    for (std::int32_t c = 0; c < y.channels; ++c) {
+        for (std::int32_t row = 0; row < y.height; ++row) {
+            for (std::int32_t column = 0; column < y.width; ++column) {
+                const auto at = std::min(row, x.height - 1) * x.width + std::min(column, x.width - 1);
+                y.values.push_back(x.values[static_cast<std::size_t>(c) * x.plane() + static_cast<std::size_t>(at)]);
+            }
+        }
+    }
     return y;
 }
 

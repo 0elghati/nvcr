@@ -964,6 +964,29 @@ class FxArtifactTests(unittest.TestCase):
                 with self.assertRaisesRegex(artifacts.ValidationError, error):
                     artifacts.validate_cuda_bundle(bundle)
             (bundle / "cuda_manifest.json").write_text(json.dumps(manifest))
+            # One program for nvcr.fx.v2 makes the bundle one for it, which needs two more programs.
+            source = root / "engine/normative/p_synthesis.fxprog.json"
+            source.write_text(json.dumps({**json.loads(source.read_text()), "profile": "nvcr.fx.v2"}))
+            missing = build(root / "engine")
+            self.assertRegex(missing.stderr, "no source has p_(encode|display).fxprog.json")
+            for stage in artifacts.FX_V2_STAGES:
+                (root / "engine" / f"{stage}.fxw").write_text(stage)
+                (root / "engine" / f"{stage}.fxprog.json").write_text(json.dumps(
+                    {"profile": "nvcr.fx.v2", "data": {"file": f"{stage}.fxw", "sha256": sha256_bytes(stage.encode())}}))
+            self.assertEqual(build(root / "engine").returncode, 0)
+            manifest = artifacts.validate_cuda_bundle(bundle)
+            self.assertEqual(manifest["numerics_profile"], "nvcr.fx.v2")
+            files = {name: digest for name, digest in manifest["files"].items()
+                     if name in artifacts.cuda_bundle_files("dcvcuf")}
+            (bundle / "cuda_manifest.json").write_text(
+                json.dumps({**manifest, "numerics_profile": "nvcr.fx.v1", "files": files}))
+            with self.assertRaisesRegex(artifacts.ValidationError, "p_synthesis.fxprog.json is not a program for nvcr.fx.v1"):
+                artifacts.validate_cuda_bundle(bundle)
+            (bundle / "cuda_manifest.json").write_text(json.dumps(manifest))
+            (bundle / "p_encode.fxw").write_text("other data")
+            with self.assertRaisesRegex(artifacts.ValidationError, "p_encode.fxw is not the data"):
+                artifacts.validate_cuda_bundle(bundle)
+            shutil.copyfile(root / "engine/p_encode.fxw", bundle / "p_encode.fxw")
             (bundle / "normative/p_prior.fxw").write_text("other data")
             with self.assertRaisesRegex(artifacts.ValidationError, "p_prior.fxw is not the data"):
                 artifacts.validate_cuda_bundle(bundle)
