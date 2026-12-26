@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -68,6 +69,33 @@ Result<void> validate_cdf(const RansCdfTable& table) {
 template <typename T>
 std::shared_ptr<std::vector<T>> copy_span(std::span<const T> values) {
     return std::make_shared<std::vector<T>>(values.begin(), values.end());
+}
+
+// Moves the symbols that are coded, whose CDF is their low byte, to `out`, and returns how many there are; none if one of
+// them has no CDF. These loops have no branch per symbol, which no processor could predict, and keep their pointers in
+// registers, which writing bytes would otherwise prevent.
+template <typename T>
+std::optional<std::size_t> collect_coded(std::span<const T> from, std::size_t cdfs, T* const out) {
+    const T* const in = from.data();
+    const std::size_t size = from.size();
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        out[count] = in[i];
+        count += static_cast<std::uint8_t>(in[i]) != RansCodec::skipped_index;
+    }
+    std::uint8_t largest = 0;
+    for (std::size_t i = 0; i < count; ++i) largest = std::max(largest, static_cast<std::uint8_t>(out[i]));
+    return count == 0 || largest < cdfs ? std::optional(count) : std::nullopt;
+}
+// The coded symbols at their positions, and 0 between them. `coded` ends with one value more, which may be read.
+void spread_coded(std::span<const std::uint8_t> indexes, const std::int8_t* coded, std::int8_t* const out) {
+    const std::uint8_t* const in = indexes.data();
+    const std::size_t size = indexes.size();
+    for (std::size_t i = 0; i < size; ++i) {
+        const int is_coded = in[i] != RansCodec::skipped_index;
+        out[i] = static_cast<std::int8_t>(*coded & -is_coded);
+        coded += is_coded;
+    }
 }
 
 }  // namespace
@@ -164,15 +192,9 @@ Result<void> RansCodec::encode_y(
     }
     try {
         std::vector<std::int16_t> coded(combined_symbols.size());
-        std::size_t count = 0;
-        for (const auto combined : combined_symbols) {
-            const auto row = static_cast<std::uint16_t>(combined) & 0xffU;
-            if (row != skipped_index && row >= impl_->cdf_rows[cdf_group]) {
-                return invalid("y symbol has invalid CDF index");
-            }
-            coded[count] = combined;
-            count += row != skipped_index ? 1U : 0U;
-        }
+        const auto collected = collect_coded(combined_symbols, impl_->cdf_rows[cdf_group], coded.data());
+        if (!collected) return invalid("y symbol has invalid CDF index");
+        const auto count = *collected;
         const std::span<const std::int16_t> symbols(coded.data(), count);
         const auto half = count / 2;
         impl_->encoder0->encode_y(
@@ -329,14 +351,9 @@ Result<std::vector<std::int8_t>> RansCodec::decode_y(
     if (cdf_group >= impl_->cdf_rows.size()) return invalid("unknown CDF group");
     try {
         std::vector<std::uint8_t> coded(indexes.size());
-        std::size_t count = 0;
-        for (const auto row : indexes) {
-            if (row != skipped_index && row >= impl_->cdf_rows[cdf_group]) {
-                return invalid("y decode index exceeds CDF rows");
-            }
-            coded[count] = row;
-            count += row != skipped_index ? 1U : 0U;
-        }
+        const auto collected = collect_coded(indexes, impl_->cdf_rows[cdf_group], coded.data());
+        if (!collected) return invalid("y decode index exceeds CDF rows");
+        const auto count = *collected;
         const std::span<const std::uint8_t> rows(coded.data(), count);
         const auto half = count / 2;
         if (impl_->use_two_coders) {
@@ -347,18 +364,15 @@ Result<std::vector<std::int8_t>> RansCodec::decode_y(
             copy_span(rows.first(impl_->use_two_coders ? half : count)),
             static_cast<int>(cdf_group));
         const auto result0 = impl_->decoder0->get_decoded_tensor();
-        std::vector<std::int8_t> output = std::move(*result0);
+        std::vector<std::int8_t> symbols = std::move(*result0);
         if (impl_->use_two_coders) {
             const auto result1 = impl_->decoder1->get_decoded_tensor();
-            output.insert(output.end(), result1->begin(), result1->end());
+            symbols.insert(symbols.end(), result1->begin(), result1->end());
         }
         if (auto valid = impl_->check_decoders(); !valid) return valid.error();
-        // Spread the coded symbols back over their positions, last one first.
-        output.resize(indexes.size());
-        for (std::size_t index = indexes.size(); count < index;) {
-            --index;
-            output[index] = indexes[index] == skipped_index ? std::int8_t{0} : output[--count];
-        }
+        symbols.push_back(0);
+        std::vector<std::int8_t> output(indexes.size());
+        spread_coded(indexes, symbols.data(), output.data());
         return output;
     } catch (const std::exception& exception) {
         return failure("decoding y", exception);

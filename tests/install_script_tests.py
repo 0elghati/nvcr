@@ -23,6 +23,7 @@ PACKAGE_FAMILY = (
     else "linux-x86_64-nvidia"
 )
 PACKAGE = f"nvcr-vtest-{PACKAGE_FAMILY}.tar.gz"
+CUDA_PACKAGE = PACKAGE.replace("jetson-l4t36", "cuda").replace("nvidia", "cuda")
 
 
 class InstallerTests(unittest.TestCase):
@@ -132,11 +133,10 @@ esac
         _, arguments = self.run_installer("--asset-release", "engine-assets-dcvcrt-fx")
         self.assertEqual(arguments[arguments.index("--asset-release") + 1], "engine-assets-dcvcrt-fx")
 
-    @unittest.skipUnless(platform.machine() == "x86_64", "there is no such package for Jetson")
     def test_the_cuda_provider_has_its_own_package(self) -> None:
         for backend in ("dcvcrt", "dcvcuf"):
             result, arguments = self.run_installer(
-                "--provider", "cuda", "--backend", backend, package="nvcr-vtest-linux-x86_64-cuda.tar.gz")
+                "--provider", "cuda", "--backend", backend, package=CUDA_PACKAGE)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(arguments[arguments.index("--provider") + 1], "cuda")
             self.assertIn("for every resolution", result.stdout)

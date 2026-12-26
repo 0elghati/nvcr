@@ -1,6 +1,7 @@
 #include "fx_executor.hpp"
 
 #include "fx_ops.hpp"
+#include "memory.hpp"
 
 #include <cuda_runtime.h>
 
@@ -30,7 +31,8 @@ constexpr int tile_positions = 16;            // a product reads whole tiles of 
 constexpr std::size_t digit_slack = 1024;     // and 128 inputs at a time
 // Blocks run in strips of rows, so that their tensors stay in the GPU's cache: a few blocks in a row take turns, each
 // some rows behind the one before because its filter reads beyond its strip.
-// shortcut: sized for the 36 MB cache of an RTX 4070; measure before tuning it for other GPUs.
+// shortcut: sized for the 36 MB cache of an RTX 4070, and no other size was faster on a Jetson Orin Nano; measure before
+// tuning it for other GPUs.
 constexpr std::size_t strip_bytes = 13'000'000;
 constexpr std::size_t chained_blocks = 3;  // each adds one whole tensor to the workspace
 constexpr std::size_t block_nodes = 5;
@@ -145,16 +147,16 @@ void arrange(const exact::Gemm& op, const fx::Product& layer, std::byte* weights
 }
 
 Result<void> load_gemm(Node& node, const std::vector<exact::DeltaTable>& tables, std::vector<std::int64_t>& reach,
-                       Loaded& program, std::vector<std::size_t>& offsets) {
+                       Loaded& program, std::vector<std::size_t>& offsets, int shared_bytes) {
     auto& op = node.is.gemm;
     auto& layer = node.product;
     layer.inputs = round_up(op.in_channels, 32);
-    // Four fragments per warp reuse the inputs best. Two waste less when few rows are left for the last tile, and hold
+    // Four fragments per warp reuse the inputs best, which is worth a fifth more rows to fill the last tile. Two hold
     // the weights of more inputs.
-    constexpr int most = fx::product_resident_inputs;
-    const int beyond = op.out_channels % 128;
-    layer.fragments = (layer.inputs > most / 2 && layer.inputs <= most) || (beyond > 0 && beyond <= 64) ? 2 : 4;
-    layer.part = layer.inputs <= (layer.fragments == 2 ? most : most / 2) ? layer.inputs : fx::product_part;
+    const auto fit = [&](int fragments) { return layer.inputs <= fx::resident_inputs(fragments, shared_bytes); };
+    const int unused = round_up(op.out_channels, 128) - op.out_channels;
+    layer.fragments = (unused >= 64 && 5 * unused > op.out_channels) || (!fit(4) && fit(2)) ? 2 : 4;
+    layer.part = fit(layer.fragments) ? layer.inputs : fx::product_part;
     layer.row_tiles = (op.out_channels + 32 * layer.fragments - 1) / (32 * layer.fragments);
     layer.group = op.group;
 
@@ -694,6 +696,7 @@ private:
 
 struct FxExecutor::Impl final {
     fx::Run run_on;
+    int shared_bytes{0};  // that a block may use
     std::byte* workspace{nullptr};
     std::size_t workspace_bytes{0};
     std::list<Loaded> programs;
@@ -715,14 +718,18 @@ struct FxExecutor::Impl final {
             return status;
         }
         void* word = nullptr;
-        if (auto status = check(cudaMalloc(&word, sizeof(std::uint32_t)), "cannot allocate the failure word"); !status) {
+        if (auto status = check(device_malloc(&word, sizeof(std::uint32_t)), "cannot allocate the failure word"); !status) {
             return status;
         }
         run_on.failed = static_cast<std::uint32_t*>(word);
         if (auto status = check(cudaMemsetAsync(word, 0, sizeof(std::uint32_t), stream), "cudaMemsetAsync"); !status) {
             return status;
         }
-        return check(fx::prepare(), "cannot prepare the kernels");
+        if (auto status = check(cudaDeviceGetAttribute(&shared_bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin, device),
+                                "cudaDeviceGetAttribute"); !status) {
+            return status;
+        }
+        return check(fx::prepare(shared_bytes), "cannot prepare the kernels");
     }
 
     Result<std::size_t> load(exact::Program source) {
@@ -754,7 +761,9 @@ struct FxExecutor::Impl final {
             std::int64_t out = in;
             switch (node.is.op) {
             case Op::gemm:
-                if (auto status = load_gemm(node, source.delta_tables, reach, program, at); !status) return status.error();
+                if (auto status = load_gemm(node, source.delta_tables, reach, program, at, shared_bytes); !status) {
+                    return status.error();
+                }
                 continue;
             case Op::depthwise3x3: load_depthwise(node, reach, program, at); continue;
             case Op::param_row: {
@@ -793,7 +802,7 @@ struct FxExecutor::Impl final {
         const std::lock_guard one_at_a_time(uploading);
         if (auto status = check(cudaSetDevice(device), "cudaSetDevice"); !status) return status.error();
         void* memory = nullptr;
-        if (auto status = check(cudaMalloc(&memory, program.host.size()), "cannot allocate the weights"); !status) {
+        if (auto status = check(device_malloc(&memory, program.host.size()), "cannot allocate the weights"); !status) {
             return status.error();
         }
         program.device = static_cast<std::byte*>(memory);
@@ -840,6 +849,7 @@ struct FxExecutor::Impl final {
         }
         auto made = Planner(program, std::move(given), std::move(wanted)).make();
         if (!made) return made.error();
+        take_from_file_cache(0);  // CUDA itself allocates when kernels run for the first time
         if (made.value().workspace_bytes > workspace_bytes) {
             if (auto status = check(cudaStreamSynchronize(run_on.stream), "cudaStreamSynchronize"); !status) {
                 return status.error();
@@ -848,7 +858,7 @@ struct FxExecutor::Impl final {
             workspace = nullptr;
             workspace_bytes = 0;
             void* memory = nullptr;
-            if (auto status = check(cudaMalloc(&memory, made.value().workspace_bytes), "cannot allocate the workspace");
+            if (auto status = check(device_malloc(&memory, made.value().workspace_bytes), "cannot allocate the workspace");
                 !status) {
                 return status.error();
             }

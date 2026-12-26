@@ -30,7 +30,7 @@ Options:
   --provider NAME         "tensorrt" (default): the package for CUDA and TensorRT, with
                           engines for this GPU. "cuda": the package that needs only the
                           NVIDIA driver, with one set of model files for every
-                          resolution; exact streams (nvcr.fx.v1) only, x86_64 only
+                          resolution; exact streams (nvcr.fx.v1) only
   --profile NAME [...]    Install one or more profiles; may be repeated
   --device-id N           CUDA device used for engine matching (default: 0)
   --asset-release TAG     Rolling engine release tag (default: the backend's own)
@@ -108,6 +108,7 @@ case "$provider:$(uname -s):$(uname -m)" in
 tensorrt:Linux:x86_64|tensorrt:Linux:amd64) package_family="linux-x86_64-nvidia" ;;
 tensorrt:Linux:aarch64|tensorrt:Linux:arm64) package_family="linux-aarch64-jetson-l4t36" ;;
 cuda:Linux:x86_64|cuda:Linux:amd64) package_family="linux-x86_64-cuda" ;;
+cuda:Linux:aarch64|cuda:Linux:arm64) package_family="linux-aarch64-cuda" ;;
 *)
     echo "nvcr-install: unsupported platform for the $provider package: $(uname -s) $(uname -m)" >&2
     exit 2

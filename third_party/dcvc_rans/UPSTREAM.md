@@ -11,9 +11,11 @@ Imported files:
 - `src/cpp/py_rans/rans_byte.h`
 
 The imported files were taken from the pinned upstream commit. NVCR carries one audited local
-performance change in `rans.cpp`: decoder symbol lookup uses `std::upper_bound`
-instead of a linear CDF scan. The coding rules and bitstream are unchanged, and
-the wide-CDF and golden-vector conformance tests cover the modified path.
+performance change in `rans.cpp` and `rans.h`: the decoder's search for a symbol
+starts at the first one that the upper 8 bits of the cumulative frequency allow, from a
+table per CDF that is made when the CDF is first used, instead of at the first symbol of
+the CDF. The coding rules and bitstream are unchanged, and the wide-CDF and golden-vector
+conformance tests cover the modified path.
 
 NVCR also carries a memory-safety hardening (issue #216) in `rans.cpp` and
 `rans.h`. It does not change the coding rules or any valid stream; the

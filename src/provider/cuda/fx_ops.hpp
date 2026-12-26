@@ -63,7 +63,6 @@ struct Product final {
     bool check_sums{false};  // whether |y| <= 2^30 has to be tested
 };
 inline constexpr int product_part = 128;
-inline constexpr int product_resident_inputs = 512;  // so many weights fit with two fragments, half with four
 
 // 3x3 per channel: nine weights, the shift, and bias + 2^(s-1) as two halves.
 struct DepthwiseRow final {
@@ -81,8 +80,10 @@ struct Run final {
     std::uint32_t* failed{nullptr};
 };
 
-// Allows the kernels the shared memory they need; once per process and device.
-[[nodiscard]] cudaError_t prepare();
+// Allows the kernels that much shared memory; once per process and device.
+[[nodiscard]] cudaError_t prepare(int shared_bytes);
+// How many inputs a product may have for the weights of its tile of rows to fit there.
+[[nodiscard]] int resident_inputs(int fragments, int shared_bytes);
 [[nodiscard]] cudaError_t product(const Product& layer, Digits x, const Values (&residuals)[2], const Target& out,
                                   const Run& run);
 // `x` starts at the first row of `out`; one more row lies above or below it where the flags say so.

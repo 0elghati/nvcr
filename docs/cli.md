@@ -74,7 +74,7 @@ nvcr-artifacts install --provider cuda --backend dcvcuf
 
 This installs one [directory per codec](spec/cuda-bundle.md) for every picture size and every
 NVIDIA GPU from Ampere on, so there is no `--profile`. It needs the NVIDIA driver, not CUDA or
-TensorRT. In the `linux-x86_64-cuda` package `cuda` is the default.
+TensorRT. In the packages without TensorRT (`linux-x86_64-cuda`, `linux-aarch64-cuda`) `cuda` is the default.
 
 ### Inspect and validate
 

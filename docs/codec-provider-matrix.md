@@ -1,13 +1,13 @@
 # Codec/provider integration status
 
-Reviewed 2026-12-24. This table describes implementation status in the current
+Reviewed 2026-12-26. This table describes implementation status in the current
 repository; a check means the path has been exercised, not that it is a
 production-supported combination.
 
 | Codec | Provider | Status | Notes |
 |---|---|---|---|
 | DCVC-RT | TensorRT | ✅ Supported | The current production end-to-end path on Linux/NVIDIA. See [DCVC-RT integration](dcvcrt-integration.md). |
-| DCVC-RT | CUDA kernels (`cuda`) | ✅ Experimental | `nvcr.fx.v1` only, without TensorRT, from one directory for all sizes. Streams and pictures equal the TensorRT provider's on an RTX 4070; other GPUs are untested. See the [evidence](../evidence/cuda-provider-rtx4070-20261224.md). |
+| DCVC-RT | CUDA kernels (`cuda`) | ✅ Experimental | `nvcr.fx.v1` only, without TensorRT, from one directory for all sizes. Streams and pictures equal the TensorRT provider's on an RTX 4070 ([evidence](../evidence/cuda-provider-rtx4070-20261224.md)), and a Jetson Orin Nano Super gives the same pictures ([evidence](../evidence/cuda-provider-orin-20261226.md)); other GPUs are untested. |
 | DCVC-RT | ONNX Runtime CPU | ✅ Experimental | CPU self-conformance passes; development and conformance path. See [C8 in the roadmap](../ROADMAP.md#phase-c--cross-codec-runtime-ownership). |
 | DCVC-RT | ONNX Runtime CUDA | Planned | The CUDA execution provider remains an open roadmap item. |
 | DCVC-RT | ONNX Runtime QNN (Snapdragon HTP) | ✅ Experimental | On-device self-conformance passes on Galaxy S25; measurements and stream-level provider identity remain open. See [C9 evidence](../evidence/phase-c9-snapdragon-qnn-20261101.md). |

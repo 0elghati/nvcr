@@ -361,8 +361,10 @@ or present them as a universal GPU ranking.
 **Symptom.** A Jetson install cannot select or execute an engine, or performance
 is unstable.
 
-**What it means.** Jetson engines are exact-target artifacts. Platform identity,
-runtime versions, power mode, clocks, and thermals are part of the result.
+**What it means.** Jetson's TensorRT engines are exact-target artifacts. Platform identity,
+runtime versions, power mode, clocks, and thermals are part of the result. The
+[package without TensorRT](docker-jetson.md#without-cuda-and-tensorrt) has no engines and needs
+only JetPack 6.
 
 **Check.** Record the module, JetPack/L4T, CUDA, TensorRT, and power state before
 selecting a bundle:

@@ -12,6 +12,7 @@ checksum, or image digest so the installation can be identified later.
 | Linux x86_64 with an isolated userspace | [Docker image](docker-x86_64.md) | Linux/amd64 container and a compatible engine. |
 | Windows 11 with an NVIDIA GPU | [Docker Desktop/WSL 2](docker-windows.md) | Linux container execution; no native Windows binary. |
 | Jetson Orin | [Native AArch64 package](docker-jetson.md) | JetPack/L4T package and matching Jetson engine. |
+| Jetson Orin, without CUDA and TensorRT | [Package for the driver alone](docker-jetson.md#without-cuda-and-tensorrt) | JetPack 6; exact streams only. Experimental. |
 | CPU-only Linux | [Source build](first-run.md#cpu-only-contract-validation) | Runtime tests only; no neural inference. |
 | Contributor workstation | [Contributing](../CONTRIBUTING.md) | Current source revision. |
 
@@ -56,6 +57,7 @@ The release assets follow these patterns:
 nvcr-<tag>-linux-x86_64-nvidia.tar.gz
 nvcr-<tag>-linux-x86_64-cuda.tar.gz
 nvcr-<tag>-linux-aarch64-jetson-l4t36.tar.gz
+nvcr-<tag>-linux-aarch64-cuda.tar.gz
 ```
 
 Each archive has a sibling `.sha256` asset. Generic packages contain no
@@ -63,18 +65,19 @@ checkpoints, model exports, TensorRT plans, or datasets.
 
 ### Package without CUDA and TensorRT
 
-`install.sh --provider cuda` installs the `linux-x86_64-cuda` package and DCVC-RT's
+`install.sh --provider cuda` installs the `linux-x86_64-cuda` package, on a Jetson
+`linux-aarch64-cuda`, and DCVC-RT's
 [model files](spec/cuda-bundle.md), which serve every picture size. Add
 `--backend dcvcuf` for DCVC-UF's instead, or run `nvcr-artifacts install --backend dcvcuf`
 later to have both. This package:
 
 - needs the NVIDIA driver and a GPU of compute capability 8.0 or newer, nothing else of NVIDIA's;
 - codes [exact streams](cross-target-decode.md) (`nvcr.fx.v1`) only and refuses native ones;
-- has [FFmpeg with NVCR in it](ffmpeg.md), as `nvcr-ffmpeg` and `nvcr-ffprobe`;
+- has [FFmpeg with NVCR in it](ffmpeg.md), as `nvcr-ffmpeg` and `nvcr-ffprobe`, on x86_64 only;
 - has NVCR as a shared library with a pkg-config file, for C programs and an FFmpeg of your own;
 - takes about a second longer the first time a codec runs, because the driver then compiles the
   model files' kernels for the GPU and keeps them in `~/.nv`;
-- is tested on an RTX 4070 only, and does not exist for Jetson yet.
+- is tested on an RTX 4070 and on a Jetson Orin Nano Super with JetPack 6.2.1.
 
 Both packages install to the same prefix, so one replaces the other. The engine collection
 can hold the files of both.

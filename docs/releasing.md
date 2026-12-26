@@ -19,7 +19,11 @@ NVCR publishes separate native Linux archives:
 nvcr-vX.Y.Z-linux-x86_64-nvidia.tar.gz
 nvcr-vX.Y.Z-linux-x86_64-cuda.tar.gz
 nvcr-vX.Y.Z-linux-aarch64-jetson-l4t36.tar.gz
+nvcr-vX.Y.Z-linux-aarch64-cuda.tar.gz
 ```
+
+The Jetson runner builds both AArch64 packages. `linux-aarch64-cuda` is built without TensorRT, for
+the driver of JetPack 6 alone, and has no FFmpeg yet.
 
 `linux-x86_64-cuda` is built without TensorRT and runs with the NVIDIA driver alone. It has
 NVIDIA's static CUDA runtime library in it, and code for every GPU generation from Ampere on.
@@ -115,7 +119,8 @@ A native package can be reproduced with:
 ```
 
 Use `linux-aarch64-jetson-l4t36` for a package built natively on the supported
-Jetson family.
+Jetson family, or `linux-aarch64-cuda` for one built there with `--no-tensorrt` and
+`-DNVCR_ENABLE_CUDA=ON`.
 
 ## Compatibility and provenance
 
