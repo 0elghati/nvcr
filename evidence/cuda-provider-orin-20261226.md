@@ -68,6 +68,9 @@ part of it yet.
 ## Limits
 
 - One Jetson of one kind was tested. Other Orin modules have the same kind of GPU, but no result yet.
+- Run one program on the GPU at a time. Next to a second one, exact DCVC-UF stopped with "out of memory"
+  in 4 of 4 runs, although the system had about 4 GB available. The other program went on, and alone the
+  same test passed 3 of 3 times.
 - The module draws up to 25 W. Encoding 1080p with DCVC-UF makes it report over-current events,
   after which it lowers its clocks for a moment.
 - Installing with `install.sh --provider cuda` needs a release that has the package; until then
