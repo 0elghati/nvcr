@@ -24,7 +24,7 @@ def find(name: str, sources: list[Path]) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Collects a codec's nvcr.fx.v1 programs, FP16 pack and tables and writes their manifest. The result "
+        description="Collects a codec's exact programs, FP16 pack and tables and writes their manifest. The result "
                     "serves every picture size and every NVIDIA GPU from Ampere on.")
     parser.add_argument("--backend", choices=sorted(artifacts.CUDA_TABLES), required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -33,9 +33,14 @@ def main() -> None:
     arguments = parser.parse_args()
     names = sorted(artifacts.cuda_bundle_files(arguments.backend))
     found = {name: find(name, arguments.sources) for name in names}
+    # The numerics of its newest program are the bundle's.
+    numerics = max(artifacts.load_json(path).get("profile", artifacts.CUDA_NUMERICS[0])
+                   for name, path in found.items() if name.endswith(".fxprog.json"))
+    names = sorted(artifacts.cuda_bundle_files(arguments.backend, numerics))
+    found |= {name: find(name, arguments.sources) for name in names if name not in found}
     for name in names:
         if name.endswith(".fxprog.json"):
-            data = "normative/" + artifacts.safe_bundle_name(
+            data = name.removesuffix(Path(name).name) + artifacts.safe_bundle_name(
                 artifacts.load_json(found[name])["data"]["file"], found[name])
             found[data] = find(data, arguments.sources)
     (arguments.output / "normative").mkdir(parents=True, exist_ok=True)
@@ -46,7 +51,7 @@ def main() -> None:
     (arguments.output / artifacts.CUDA_MANIFEST).write_text(json.dumps({
         "schema": artifacts.CUDA_SCHEMA,
         "model_profile_id": model,
-        "numerics_profile": "nvcr.fx.v1",
+        "numerics_profile": numerics,
         "shape_profile": "any",
         "files": {name: artifacts.sha256(arguments.output / name) for name in names},
     }, indent=2) + "\n", encoding="utf-8")

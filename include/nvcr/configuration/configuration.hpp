@@ -43,7 +43,7 @@ struct CodecConfiguration final {
     std::string numerics_profile;
     // How many states from before its last units an encoder keeps, for Runtime::recover. Its units then have numbers, and
     // say how many states these are: a decoder needs as many for a recording of all that was sent, and none for a live
-    // stream. Needs the exact numerics profile nvcr.fx.v1. At 1280x720 a state takes 15 to 30 MB of the provider's memory.
+    // stream. Needs the numerics profile nvcr.fx.v1 or v2. At 1280x720 a state takes 15 to 30 MB of the provider's memory.
     static constexpr std::uint32_t maximum_kept_states = 64;
     std::uint32_t kept_states{0};
 };

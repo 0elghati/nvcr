@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-// DCVC-RT under nvcr.fx.v1. Every stage that decides an entropy table or the
+// DCVC-RT under nvcr.fx.v1 and v2. Every stage that decides an entropy table or the
 // reference runs as an fx program on the provider (any provider that claims the
 // profile), including the spatial steps: a stage returns a step's entropy
 // indexes and means and takes its symbols back. The encoder's analysis
@@ -131,7 +131,7 @@ public:
         try {
             auto normative = normative_stages(configuration);
             if (!normative) return normative.error();
-            if (!normative.value()) return fail("the fx backend needs the nvcr.fx.v1 profile");
+            if (!normative.value()) return fail("the fx backend needs the profile nvcr.fx.v1 or nvcr.fx.v2");
             auto exact = session_->load_stages(normative.value()->descriptors);
             if (!exact) return exact.error();
             for (auto& stage : exact.value()) {
@@ -165,11 +165,16 @@ public:
             };
             chooses_intra_ = static_cast<bool>(load(intra_stages));
             chooses_predicted_ = static_cast<bool>(load(predicted_stages));
-            std::vector<codec::fx::Fp16Stage> needed{
-                {"p_encode", {reads("luma", uint8, 1), reads("chroma", uint8, 2), reads("context", int32, 256),
-                              factors("q_encoder", 256), writes("y", float16, 128)}},
-                {"p_display", {reads("feature", int32, 256), factors("q_recon", 320), writes("luma", uint8, 1),
-                               writes("chroma", uint8, 2)}}};
+            // The networks around a P picture have the scales of every QP themselves, or get those of one.
+            const auto around = [](bool by_qp) {
+                return std::vector<codec::fx::Fp16Stage>{
+                    {"p_encode", {reads("luma", uint8, 1), reads("chroma", uint8, 2), reads("context", int32, 256),
+                                  by_qp ? reads("qp", int32, 1) : factors("q_encoder", 256), writes("y", float16, 128)}},
+                    {"p_display", {reads("feature", int32, 256), by_qp ? reads("qp", int32, 1) : factors("q_recon", 320),
+                                   writes("luma", uint8, 1), writes("chroma", uint8, 2)}}};
+            };
+            scales_by_qp_ = static_cast<bool>(load(around(true)));
+            auto needed = scales_by_qp_ ? std::vector<codec::fx::Fp16Stage>{} : around(false);
             if (!chooses_intra_) {
                 needed.push_back({"i_analysis", {reads("frame", float16, 3), factors("q_enc", 368), writes("y", float16, 256)}});
                 needed.push_back({"i_hyper_analysis", {reads("y_padded", float16, 256), writes("z", float16, 128)}});
@@ -300,18 +305,25 @@ private:
         return offsets;
     }
 
+    // The row of a QP.
+    Result<Buffer> scales(std::span<const float> table, std::size_t channels, std::uint32_t qp) {
+        auto q = take({1, static_cast<std::int64_t>(channels), 1, 1}, true, api::TensorDataType::float16);
+        if (!q) return q;
+        const auto row = table.subspan(qp * channels, channels);
+        std::transform(row.begin(), row.end(), q.value().halves().begin(), [](float v) { return host_ops::to_half(v); });
+        return q;
+    }
+    Result<Buffer> encoder_scales(bool intra, std::uint32_t qp) {
+        if (intra) return scales(intra_.encoder_quantization(), 368, qp);
+        return scales_by_qp_ ? qp_tensor(qp) : scales(predicted_.encoder_quantization(), 256, qp);
+    }
+
     // Encoder: y (scaled by the caller) and z symbols from the analysis stages; P frames read the exact context.
     Result<std::pair<Buffer, std::vector<std::int8_t>>> analyse(const Frame& frame, const Geometry& g, bool intra,
                                                                  std::uint32_t qp, const Buffer* context) {
         const std::int64_t channels = intra ? 256 : 128;
-        const std::int64_t quant = intra ? 368 : 256;
-        auto q = take({1, quant, 1, 1}, true, api::TensorDataType::float16);
+        auto q = encoder_scales(intra, qp);
         if (!q) return q.error();
-        const auto table = intra ? intra_.encoder_quantization() : predicted_.encoder_quantization();
-        for (std::int64_t c = 0; c < quant; ++c) {
-            q.value().halves()[static_cast<std::size_t>(c)] =
-                host_ops::to_half(table[static_cast<std::size_t>(static_cast<std::int64_t>(qp) * quant + c)]);
-        }
         auto y = take({1, channels, g.yh, g.yw}, true, api::TensorDataType::float16);
         if (!y) return y.error();
         const auto bytes = frame.data();
@@ -333,7 +345,7 @@ private:
             pad_planes(yuv, g, luma.value(), chroma.value());
             ran = run("p_encode",
                       {{"luma", &luma.value()}, {"chroma", &chroma.value()}, {"context", context},
-                       {"q_encoder", &q.value()}},
+                       {scales_by_qp_ ? "qp" : "q_encoder", &q.value()}},
                       {{"y", &y.value()}});
         }
         if (!ran) return ran.error();
@@ -364,21 +376,18 @@ private:
         const auto u8 = api::TensorDataType::uint8;
         const auto half = api::TensorDataType::float16;
         const bool intra = context == nullptr;
-        const std::int64_t quant = intra ? 368 : 256;
         const std::array<std::int64_t, 4> small{1, 128, g.yh4 / 4, g.yw4 / 4};
         auto luma = take({1, 1, g.padded_height, g.padded_width}, true, u8);
         auto chroma = take({1, 2, g.padded_height / 2, g.padded_width / 2}, true, u8);
-        auto q = take({1, quant, 1, 1}, true, half);
+        auto q = encoder_scales(intra, qp);
         auto y = take({1, intra ? 256 : 128, g.yh, g.yw}, false, half);
         auto z = take(small, false);
         auto z_symbols = take(small, true);
         if (!luma || !chroma || !q || !y || !z || !z_symbols) return fail("cannot allocate the encoder picture");
         const auto bytes = frame.data();
         pad_planes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}, g, luma.value(), chroma.value());
-        const auto table = (intra ? intra_.encoder_quantization() : predicted_.encoder_quantization())
-                               .subspan(qp * static_cast<std::size_t>(quant), static_cast<std::size_t>(quant));
-        std::transform(table.begin(), table.end(), q.value().halves().begin(), [](auto v) { return host_ops::to_half(v); });
-        Tensors in{{"luma", &luma.value()}, {"chroma", &chroma.value()}, {intra ? "q_enc" : "q_encoder", &q.value()}};
+        Tensors in{{"luma", &luma.value()}, {"chroma", &chroma.value()},
+                   {intra ? "q_enc" : scales_by_qp_ ? "qp" : "q_encoder", &q.value()}};
         if (!intra) in.push_back({"context", context});
         auto done = submit(intra ? "i_encode" : "p_encode", in,
                            {{"y", &y.value()}, {"z_fixed", &z.value()}, {"z_symbols", &z_symbols.value()}});
@@ -929,11 +938,9 @@ private:
         result.done = last.value();
         result.feature = std::move(feature.value());
         if (!show) return result;
-        auto q = take({1, 320, 1, 1}, true, api::TensorDataType::float16);
+        auto q = scales_by_qp_ ? std::move(qp_t) : scales(predicted_.reconstruction_quantization(), 320, qp);
         if (!q) return q.error();
-        const auto table = predicted_.reconstruction_quantization();
-        for (std::size_t c = 0; c < 320; ++c) q.value().halves()[c] = host_ops::to_half(table[qp * 320 + c]);
-        last = submit("p_display", {{"feature", &result.feature}, {"q_recon", &q.value()}},
+        last = submit("p_display", {{"feature", &result.feature}, {scales_by_qp_ ? "qp" : "q_recon", &q.value()}},
                       {{"luma", &luma.value()}, {"chroma", &chroma.value()}});
         if (!last) return last.error();
         result.done = last.value();
@@ -1071,6 +1078,7 @@ private:
     bool verify_{};
     bool chooses_intra_{};  // whether the provider chooses the encoder's symbols and converts the picture,
     bool chooses_predicted_{};  // and whether it does the first of P pictures
+    bool scales_by_qp_{};       // whether p_encode and p_display read the QP
 };
 
 }  // namespace

@@ -44,17 +44,17 @@ def wsilu_delta_table(fa, lut_range, c):
 
 # ---- program writer --------------------------------------------------------------------------------------------------
 class Program:
-    def __init__(self, name, fa):
-        self.name, self.fa = name, fa
+    def __init__(self, name, fa, profile="nvcr.fx.v1"):
+        self.name, self.fa, self.profile = name, fa, profile
         self.tensors, self.nodes, self.inputs, self.outputs, self.tables = [], [], [], [], []
         self.data = bytearray()
 
-    def tensor(self, name, channels):
-        self.tensors.append({"name": name, "channels": int(channels)})
+    def tensor(self, name, channels, type="int32"):
+        self.tensors.append({"name": name, "channels": int(channels), **({} if type == "int32" else {"type": type})})
         return len(self.tensors) - 1
 
-    def input(self, name, channels):
-        t = self.tensor(name, channels)
+    def input(self, name, channels, type="int32"):
+        t = self.tensor(name, channels, type)
         self.inputs.append(t)
         return t
 
@@ -68,8 +68,8 @@ class Program:
         self.data += a.astype(np.dtype(dtype).newbyteorder("<")).tobytes()
         return [offset, int(a.size)]
 
-    def node(self, op, inputs, channels, label, **fields):
-        out = self.tensor(f"{label}#{len(self.nodes)}", channels)
+    def node(self, op, inputs, channels, label, type="int32", **fields):
+        out = self.tensor(f"{label}#{len(self.nodes)}", channels, type)
         self.nodes.append({"op": op, "inputs": list(inputs), "output": out, **fields})
         return out
 
@@ -79,7 +79,7 @@ class Program:
     def write(self, directory: Path):
         data_name = f"{self.name}.fxw"
         (directory / data_name).write_bytes(bytes(self.data))
-        doc = {"format": "nvcr.fx-program.v1", "profile": "nvcr.fx.v1", "name": self.name, "fa": self.fa,
+        doc = {"format": "nvcr.fx-program.v1", "profile": self.profile, "name": self.name, "fa": self.fa,
                "data": {"file": data_name, "sha256": hashlib.sha256(self.data).hexdigest()},
                "tensors": self.tensors, "inputs": self.inputs, "outputs": self.outputs,
                "delta_tables": self.tables, "nodes": self.nodes}

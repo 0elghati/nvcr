@@ -324,7 +324,7 @@ public:
         return {};
     }
 
-    // docs/spec/dcvc-uf-v1.md is about streams under nvcr.fx.v1 only.
+    // docs/spec/dcvc-uf-v1.md is about exact streams only.
     Result<std::vector<std::byte>> stream_header() const override {
         if (!numerics_.exact()) return std::vector<std::byte>{};
         return StreamHeaderIO::serialize(
@@ -577,7 +577,7 @@ public:
         codec::StreamNumerics numerics("dcvcuf", std::string(payload_profile));
         auto set = numerics.set(normative.value() ? std::optional(normative.value()->identity) : std::nullopt);
         if (!set) return set.error();
-        // Under nvcr.fx.v1 one provider-neutral flow serves every provider that implements it.
+        // Under exact numerics one provider-neutral flow serves every provider that implements them.
         std::shared_ptr<ExecutionSession> native;
         if (numerics.exact()) {
             auto fx = make_fx_session(std::move(session), configuration);

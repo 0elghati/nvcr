@@ -424,16 +424,16 @@ public:
         }
     }
 
-    // The CPU target runs nvcr.intconv.v1 and nvcr.fx.v1 through their CPU
+    // The CPU target runs nvcr.intconv.v1, nvcr.fx.v1 and v2 through their CPU
     // references. Other execution providers (CUDA, QNN) do not implement them.
     [[nodiscard]] bool supports_numerics_profile(std::string_view profile) const noexcept override {
         return target_.runtime_name == "CPUExecutionProvider" &&
-            (profile == deterministic::intconv_profile || profile == numerics::fx_v1);
+            (profile == deterministic::intconv_profile || numerics::is_fx(profile));
     }
 
     [[nodiscard]] Result<session_api::ExecutableStage> load_stage(
         session_api::ExecutableStageDescriptor descriptor) override {
-        if (descriptor.numerics_profile == numerics::fx_v1) return load_fx_stage(std::move(descriptor));
+        if (numerics::is_fx(descriptor.numerics_profile)) return load_fx_stage(std::move(descriptor));
         auto normative = deterministic::is_normative(descriptor);
         if (!normative) return normative.error();
         if (normative.value()) {
@@ -645,7 +645,7 @@ private:
     [[nodiscard]] Result<session_api::ExecutableStage> load_fx_stage(session_api::ExecutableStageDescriptor descriptor) {
         if (!supports_numerics_profile(descriptor.numerics_profile)) {
             return session_error(ErrorCode::incompatible_precision,
-                                 descriptor.stage_id + " requires nvcr.fx.v1, which the " +
+                                 descriptor.stage_id + " requires " + descriptor.numerics_profile + ", which the " +
                                      std::string(target_.runtime_name) + " target does not implement");
         }
         const auto& artifact = descriptor.artifact;
@@ -660,7 +660,8 @@ private:
         if (digest.value() != expected) {
             return session_error(ErrorCode::digest_mismatch, "fx program digest mismatch for " + descriptor.stage_id);
         }
-        auto program = deterministic::fx::load_program(artifact.path, artifact.component_id);
+        auto program =
+            deterministic::fx::load_program(artifact.path, artifact.component_id, descriptor.numerics_profile);
         if (!program) return program.error();
         return session_api::ExecutableStage(
             std::make_shared<FxStage>(std::move(descriptor), owner_id_, std::move(program.value())));

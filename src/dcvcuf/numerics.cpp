@@ -7,7 +7,7 @@ namespace nvcr::dcvcuf {
 Result<std::optional<codec::NormativeStages>> normative_stages(const RuntimeConfiguration& configuration) {
     const auto& profile = configuration.codec.numerics_profile;
     if (profile.empty() || profile == numerics::native) return std::optional<codec::NormativeStages>{};
-    if (profile != numerics::fx_v1) {
+    if (!numerics::is_fx(profile)) {
         return Error(ErrorCode::incompatible_precision, "DCVC-UF does not run under " + profile, "dcvcuf.numerics");
     }
     // The programs ship in the artifact bundle (<bundle>/normative) unless the

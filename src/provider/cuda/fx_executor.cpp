@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -22,6 +23,7 @@ namespace {
 
 namespace exact = deterministic::fx;
 using exact::Op;
+using exact::Type;
 
 constexpr std::string_view subsystem = "cuda.fx";
 constexpr std::size_t none = ~std::size_t{0};
@@ -60,10 +62,16 @@ int positions(const Extent& extent) { return extent.height * extent.width; }
 struct Node final {
     exact::Node is;                           // without its weights and tables
     fx::Product product;                      // gemm
+    fx::SmallProduct small;                   // gemm8
+    const fx::SmallFilter* filters{nullptr};  // depthwise8, and
+    const std::int8_t* outside{nullptr};      // what lies around its picture
+    const fx::Scaled* scaled{nullptr};        // rescale: by row, if there are several, and channel
     const fx::DepthwiseRow* filter{nullptr};  // depthwise3x3,
     bool check{false};                        // whether its results can leave the range
-    const std::int32_t* table{nullptr};       // sat_table, param_row
-    std::int64_t entries{0};                  // of that table
+    const std::int32_t* table{nullptr};       // sat_table, param_row, pixels, im2col
+    std::int64_t entries{0};                  // of that table, rows of `scaled`, or sets of a gemm8's parameters
+    std::int64_t set_rows{0};                 // from one set to the next,
+    std::int64_t set_weights{0};              // unless they share the weights
     const std::int16_t* curve{nullptr};       // delta
     int curve_reach{0};
     int curve_shift{0};
@@ -72,8 +80,10 @@ struct Node final {
 struct Plan;
 struct Loaded final {
     std::string name;
+    float one{1};  // 2^fa
     std::vector<std::string> tensor_names;
     std::vector<int> channels;
+    std::vector<Type> types;
     std::vector<Node> nodes;
     std::vector<std::byte> host;  // the nodes' data until it is uploaded
     std::byte* device{nullptr};
@@ -81,6 +91,10 @@ struct Loaded final {
 
     [[nodiscard]] std::size_t find(std::string_view tensor) const {
         return static_cast<std::size_t>(std::find(tensor_names.begin(), tensor_names.end(), tensor) - tensor_names.begin());
+    }
+    // Whether a node's last input says which row or set of its parameters it uses.
+    [[nodiscard]] bool chooses(const exact::Node& is) const {
+        return (is.op == Op::rescale || is.op == Op::gemm8) && is.inputs.size() > 1U && types[is.inputs.back()] == Type::int32;
     }
     // Room for some data, zeros so far. Returns its offset.
     std::size_t add(std::size_t bytes) {
@@ -114,26 +128,32 @@ RowBounds bounds(const exact::Gemm& op, std::size_t row) {
     return {total >> std::min(shift, 8), (total >> shift) + 1};
 }
 
+constexpr int line_inputs = 16;  // 8 rows of them lie back to back
+
+// Where a product kernel wants a row in its tile: a warp's 8 F rows are arranged so that each thread finishes 2 F neighbours.
+int line_of(int row, int fragments, int tile_rows) {
+    const int own = 2 * fragments;
+    const int in_warp = row % (4 * own);
+    const int j = in_warp % own;
+    return row % tile_rows - in_warp + 8 * (j / 2) + 2 * (in_warp / own) + j % 2;
+}
+
 // The order in which product_kernel reads weights: tiles of rows; parts of the inputs; the low, then the high signed
-// digits; 8 rows by 16 inputs back to back. A warp's 8 F rows are arranged so that each thread finishes 2 F neighbours.
+// digits; 8 rows by 16 inputs back to back.
 void arrange(const exact::Gemm& op, const fx::Product& layer, std::byte* weights, std::vector<fx::ProductRow>& rows) {
-    constexpr int line_inputs = 16;
     const int tile_rows = 32 * layer.fragments;
-    const int own = 2 * layer.fragments;
     for (int row = 0; row < op.out_channels; ++row) {
         const int tile = row / tile_rows;
-        const int in_warp = row % (4 * own);
-        const int j = in_warp % own;
-        const int line = row % tile_rows - in_warp + 8 * (j / 2) + 2 * (in_warp / own) + j % 2;
+        const int line = line_of(row, layer.fragments, tile_rows);
         const auto r = static_cast<std::size_t>(row);
         const auto* from = op.weights.data() + r * static_cast<std::size_t>(op.in_channels);
         std::int64_t sum = 0;
         for (int input = 0; input < op.in_channels; input += line_inputs, from += line_inputs) {
             const int part = input / layer.part * layer.part;
             const int width = std::min(layer.part, layer.inputs - part);
-            auto* low = weights + static_cast<std::size_t>(tile * layer.inputs + part) * static_cast<std::size_t>(2 * tile_rows) +
+            auto* low = weights + static_cast<std::size_t>(tile * layer.inputs + part) * static_cast<std::size_t>(layer.planes * tile_rows) +
                 (line / 8 * (width / line_inputs) + (input - part) / line_inputs) * fx::line_bytes + line % 8 * line_inputs;
-            auto* high = low + tile_rows * width;
+            auto* high = low + (layer.planes - 1) * tile_rows * width;  // over the low digits when those are all zero
             for (int k = 0; k < std::min(line_inputs, op.in_channels - input); ++k) {
                 sum += from[k];
                 low[k] = static_cast<std::byte>(from[k] & 255);  // as a signed digit, which the high one makes up for
@@ -151,9 +171,10 @@ Result<void> load_gemm(Node& node, const std::vector<exact::DeltaTable>& tables,
     auto& op = node.is.gemm;
     auto& layer = node.product;
     layer.inputs = round_up(op.in_channels, 32);
+    layer.planes = std::all_of(op.weights.begin(), op.weights.end(), [](std::int16_t w) { return w % 256 == 0; }) ? 1 : 2;
     // Four fragments per warp reuse the inputs best, which is worth a fifth more rows to fill the last tile. Two hold
     // the weights of more inputs.
-    const auto fit = [&](int fragments) { return layer.inputs <= fx::resident_inputs(fragments, shared_bytes); };
+    const auto fit = [&](int fragments) { return layer.inputs <= fx::resident_inputs(fragments, layer.planes, shared_bytes); };
     const int unused = round_up(op.out_channels, 128) - op.out_channels;
     layer.fragments = (unused >= 64 && 5 * unused > op.out_channels) || (!fit(4) && fit(2)) ? 2 : 4;
     layer.part = fit(layer.fragments) ? layer.inputs : fx::product_part;
@@ -186,7 +207,7 @@ Result<void> load_gemm(Node& node, const std::vector<exact::DeltaTable>& tables,
     reach[node.is.output] = std::min(sum, exact::stored_max);
 
     std::vector<fx::ProductRow> rows(static_cast<std::size_t>(layer.row_tiles * 32 * layer.fragments));
-    const auto weights = program.add(rows.size() * static_cast<std::size_t>(layer.inputs) * 2U);
+    const auto weights = program.add(rows.size() * static_cast<std::size_t>(layer.inputs * layer.planes));
     arrange(op, layer, program.host.data() + weights, rows);
     offsets = {weights, program.keep(rows)};
     op.weights = {};
@@ -218,10 +239,68 @@ void load_depthwise(Node& node, std::vector<std::int64_t>& reach, Loaded& progra
     op = {};
 }
 
+Result<void> load_gemm8(Node& node, Loaded& program, std::vector<std::size_t>& offsets, int shared_bytes) {
+    auto& op = node.is.gemm8;
+    auto& layer = node.small;
+    const auto in = program.types[node.is.inputs[0]], out = program.types[node.is.output];
+    layer.way = op.curve ? fx::Way::curve : out == Type::wide ? fx::Way::wide : out == Type::byte ? fx::Way::last
+        : in == Type::wide ? fx::Way::number12 : fx::Way::number;
+    layer.slope = op.slope;
+    layer.group = op.group;
+    layer.inputs = round_up(op.in_channels, 32);
+    layer.split = fx::split_rows(op.out_channels, layer.inputs, layer.way, shared_bytes);
+    if (layer.split.fragments == 0) {
+        return refused(program.name + ": the weights of " + program.tensor_names[node.is.output] + " need more shared memory");
+    }
+    const int tile_rows = layer.split.rows();
+    layer.row_tiles = (op.out_channels + tile_rows - 1) / tile_rows;
+    const auto rows = static_cast<std::size_t>(layer.row_tiles * tile_rows), inputs = static_cast<std::size_t>(op.in_channels);
+    const auto outputs = static_cast<std::size_t>(op.out_channels), sets = op.factor.size() / outputs;
+    const auto weight_sets = op.weights.size() / (outputs * inputs);
+    node.entries = static_cast<std::int64_t>(sets);
+    node.set_rows = static_cast<std::int64_t>(rows);
+    node.set_weights = weight_sets > 1U ? static_cast<std::int64_t>(rows) * layer.inputs : 0;
+    std::vector<fx::Scaled> scaled(sets * rows), scales(rows / static_cast<std::size_t>(exact::gemm8_shared));
+    const auto weights = program.add(weight_sets * rows * static_cast<std::size_t>(layer.inputs));
+    for (std::size_t set = 0; set < weight_sets; ++set) {
+        for (int row = 0; row < op.out_channels; ++row) {
+            const int line = line_of(row, layer.split.fragments, tile_rows);
+            const auto* from = op.weights.data() + (set * outputs + static_cast<std::size_t>(row)) * inputs;
+            auto* tile = program.host.data() + weights + (set * rows + static_cast<std::size_t>(row / tile_rows * tile_rows)) *
+                static_cast<std::size_t>(layer.inputs);
+            for (int input = 0; input < op.in_channels; input += line_inputs) {
+                std::memcpy(tile + (line / 8 * (layer.inputs / line_inputs) + input / line_inputs) * fx::line_bytes + line % 8 * line_inputs,
+                            from + input, static_cast<std::size_t>(std::min(line_inputs, op.in_channels - input)));
+            }
+        }
+    }
+    for (std::size_t k = 0; k < op.factor.size(); ++k) scaled[k / outputs * rows + k % outputs] = {op.factor[k], op.constant[k]};
+    for (std::size_t k = 0; k < op.scale.size(); ++k) scales[k] = {op.scale[k], op.offset[k]};
+    std::vector<std::array<float, 2>> ratios(rows);
+    for (std::size_t k = 0; k < op.ratio.size(); ++k) ratios[k % outputs][k / outputs] = op.ratio[k];
+    offsets = {weights, program.keep(scaled), op.curve ? program.keep(scales) : program.keep(ratios)};
+    op = {};
+    return {};
+}
+
+void load_depthwise8(Node& node, Loaded& program, std::vector<std::size_t>& offsets) {
+    auto& op = node.is.depthwise8;
+    const auto channels = op.factor.size();
+    std::vector<fx::SmallFilter> filters(round_up(channels, std::size_t{fx::small_channels}));
+    for (std::size_t c = 0; c < channels; ++c) {
+        for (std::size_t k = 0; k < 9U; ++k) filters[c].weights[k % 3U][k / 3U] = op.weights[9U * c + k];
+        filters[c].scaled = {op.factor[c], op.constant[c]};
+    }
+    op.outside.resize(filters.size());
+    offsets = {program.keep(filters), program.keep(op.outside)};
+    op = {};
+}
+
 // Whether the node's tensors have the channels its kernel will assume.
-bool consistent(const Node& node, const std::vector<int>& channels, const std::vector<exact::DeltaTable>& tables) {
+bool consistent(const Node& node, const Loaded& program, const std::vector<exact::DeltaTable>& tables) {
     const auto& is = node.is;
-    const auto parts = is.inputs.size();
+    const auto& channels = program.channels;
+    const auto parts = is.inputs.size() - (program.chooses(is) ? 1U : 0U);
     const auto in = [&](std::size_t k) { return channels[is.inputs[k]]; };
     const int out = channels[is.output];
     const auto squared = [](int value) { return value * value; };
@@ -252,9 +331,33 @@ bool consistent(const Node& node, const std::vector<int>& channels, const std::v
     case Op::slice: return parts == 1U && is.begin >= 0 && is.begin < is.end && is.end <= in(0) && is.end - is.begin == out;
     case Op::pixel_shuffle: return parts == 1U && in(0) == out * squared(is.factor);
     case Op::pixel_unshuffle: return parts == 1U && out == in(0) * squared(is.factor);
-    case Op::im2col: return parts == 1U && out == in(0) * squared(is.kernel);
+    case Op::im2col:
+        return parts == 1U && out == in(0) * squared(is.kernel) &&
+            is.outside.size() == (program.types[is.output] == Type::int32 ? 0U : static_cast<std::size_t>(in(0)));
     case Op::param_row: return parts == 1U && in(0) == 1 && is.rows.size() % static_cast<std::size_t>(out) == 0U;
     case Op::crop_like: return parts == 2U && in(0) == out;
+    case Op::gemm8: {
+        const auto rows = static_cast<std::size_t>(is.gemm8.out_channels);
+        const auto shared = is.gemm8.curve ? round_up(rows, std::size_t{exact::gemm8_shared}) / exact::gemm8_shared : 0U;
+        const auto sets = program.chooses(is) ? is.gemm8.factor.size() / rows : 1U, weights = rows * static_cast<std::size_t>(in(0));
+        return parts <= 3U && in(0) == is.gemm8.in_channels && out * is.gemm8.group == is.gemm8.out_channels &&
+            (parts < 2U || in(1) == out) && (parts < 3U || in(2) == out) && is.gemm8.scale.size() == shared &&
+            is.gemm8.ratio.size() == (parts - 1U) * rows && (parts == 1U || !is.gemm8.curve) && sets > 0U &&
+            (is.gemm8.weights.size() == weights || is.gemm8.weights.size() == sets * weights) &&
+            is.gemm8.factor.size() == sets * rows && is.gemm8.constant.size() == sets * rows &&
+            is.gemm8.offset.size() == shared && (is.gemm8.curve || is.gemm8.group == 1);
+    }
+    case Op::depthwise8: {
+        const auto rows = static_cast<std::size_t>(out);
+        return in(0) == out && is.depthwise8.weights.size() == 9U * rows && is.depthwise8.factor.size() == rows &&
+            is.depthwise8.constant.size() == rows && is.depthwise8.outside.size() == rows;
+    }
+    case Op::pixels: return out == static_cast<int>(parts * is.pixels.starts.size());
+    case Op::from_pixels: return parts == 1U && out == in(0) * squared(is.factor);
+    case Op::pad: return parts == 1U && out == in(0);
+    case Op::rescale:
+        return in(0) == out && is.rescale.factor.size() % static_cast<std::size_t>(out) == 0U &&
+            is.rescale.constant.size() == is.rescale.factor.size();
     }
     return false;
 }
@@ -267,11 +370,18 @@ struct Place final {
     int channel{0};
 };
 
-// Values, [position][channel], or digits.
+// Values, [position][channel], digits, or the wide numbers and bytes of nvcr.fx.v2.
+enum class Kind : std::uint8_t { values, digits, wide, bytes };
+Kind kind_of(Type type) { return type == Type::int32 ? Kind::values : type == Type::wide ? Kind::wide : Kind::bytes; }
+FxTensor::Type packed(Type type) {
+    return type == Type::int32 ? FxTensor::Type::int32 : type == Type::wide ? FxTensor::Type::wide : FxTensor::Type::byte;
+}
+bool is_packed(FxTensor::Type type) { return type == FxTensor::Type::wide || type == FxTensor::Type::byte; }
+
 struct Memory final {
     int channels{0};
     int positions{0};
-    bool digits{false};
+    Kind kind{Kind::values};
     std::size_t caller{none};  // the caller's tensor that is this memory
     std::size_t offset{0};     // in the workspace
     bool used{false};
@@ -281,11 +391,30 @@ struct Memory final {
     [[nodiscard]] std::size_t digit_plane() const {
         return static_cast<std::size_t>(round_up(positions, tile_positions) / fx::line_positions) * digit_row() + digit_slack;
     }
+    [[nodiscard]] std::size_t small_plane() const {
+        return static_cast<std::size_t>(round_up(positions, fx::small_positions) / fx::line_positions) * digit_row() + fx::small_slack;
+    }
     [[nodiscard]] std::size_t bytes() const {
-        return digits ? 2U * digit_plane()
-                      : static_cast<std::size_t>(channels) * static_cast<std::size_t>(positions) * sizeof(std::int32_t);
+        switch (kind) {
+        case Kind::digits: return 2U * digit_plane();
+        case Kind::wide:
+            return small_plane() + static_cast<std::size_t>(round_up(positions, fx::small_positions)) *
+                static_cast<std::size_t>(channels) / 2U + fx::small_slack / 2;
+        case Kind::bytes: return small_plane();
+        default: return static_cast<std::size_t>(channels) * static_cast<std::size_t>(positions) * sizeof(std::int32_t);
+        }
+    }
+    // Channels from `channel` on, in whole groups of 32, of the wide numbers or bytes that start at `base`.
+    [[nodiscard]] fx::Small small(void* base, int channel = 0) const {
+        const auto plane = static_cast<std::int64_t>(small_plane());
+        return {static_cast<std::int8_t*>(base) + channel * fx::line_positions,
+                kind == Kind::wide ? plane - channel * fx::line_positions / 2 : 0, static_cast<std::int64_t>(digit_row())};
     }
 };
+fx::Small small_of(const FxTensor& tensor) {
+    const Memory memory{tensor.channels, positions(tensor.extent), tensor.type == FxTensor::Type::wide ? Kind::wide : Kind::bytes, none, 0, true, {}};
+    return memory.small(tensor.data);
+}
 
 struct Supply final {
     int shift{0};
@@ -309,7 +438,7 @@ struct Known final {
     std::size_t id{0};
     Extent extent;
     bool interleaved{false};
-    bool bytes{false};
+    FxTensor::Type type{FxTensor::Type::int32};
     bool operator==(const Known&) const = default;
 };
 
@@ -401,21 +530,28 @@ private:
             const auto& is = node(index);
             const auto in = extents[is.inputs[0]];
             const auto second = is.inputs.size() > 1U ? extents[is.inputs[1]] : in;
+            const bool chooses = program_.chooses(is);
             auto& out = extents[is.output];
             out = in;
-            bool fits = true;
+            bool fits = !chooses || positions(extents[is.inputs.back()]) == 1;
             switch (is.op) {
             case Op::gemm:
+            case Op::gemm8:
             case Op::add:
             case Op::concat:
-                fits = std::all_of(is.inputs.begin(), is.inputs.end(), [&](std::size_t id) { return extents[id] == in; });
+            case Op::pixels:
+                fits = fits && std::all_of(is.inputs.begin(), is.inputs.end() - (chooses ? 1 : 0),
+                                           [&](std::size_t id) { return extents[id] == in; });
+                if (is.op == Op::pixels) out = {in.height * is.pixels.factor, in.width * is.pixels.factor};
                 break;
             case Op::mul: fits = second == in || positions(second) == 1; break;
             case Op::pixel_shuffle: out = {in.height * is.factor, in.width * is.factor}; break;
+            case Op::from_pixels:
             case Op::pixel_unshuffle:
                 fits = in.height % is.factor == 0 && in.width % is.factor == 0;
                 out = {in.height / is.factor, in.width / is.factor};
                 break;
+            case Op::pad: out = {round_up(in.height, is.factor), round_up(in.width, is.factor)}; break;
             case Op::im2col: {
                 const int padding = is.kernel == 3 ? 1 : 0;
                 out = {(in.height + 2 * padding - is.kernel) / is.stride + 1, (in.width + 2 * padding - is.kernel) / is.stride + 1};
@@ -473,16 +609,30 @@ private:
         }
     }
 
-    std::size_t add_memory(int channels, int count, bool digits, std::size_t caller = none) {
-        plan_.memories.push_back({caller == none ? round_up(channels, 32) : channels, count, digits, caller, 0, false, {}});
+    std::size_t add_memory(int channels, int count, Kind kind, std::size_t caller = none) {
+        plan_.memories.push_back({caller == none ? round_up(channels, 32) : channels, count, kind, caller, 0, false, {}});
         return plan_.memories.size() - 1U;
     }
 
-    // Whether a kernel writes the tensor, so that it can write digits and go where a concat wants it.
+    // Whether a kernel writes the tensor, so that it can go where a concat wants it,
     bool computed(std::size_t id) const {
         if (producer_[id] == none) return false;
         const auto op = node(producer_[id]).op;
-        return op != Op::slice && op != Op::param_row && op != Op::concat;
+        return op != Op::slice && op != Op::param_row && op != Op::concat && op != Op::pixels;
+    }
+
+    // and whether it can also write its digits.
+    bool writes_digits(std::size_t id) const { return computed(id) && node(producer_[id]).op != Op::gemm8; }
+
+    // Whether the tensor is pictures that the caller has as bytes and that the kernels only write or read like that.
+    bool only_pictures(std::size_t id) const {
+        const auto* caller = given_[id] != nullptr ? given_[id] : wanted_[id];
+        const bool made = producer_[id] != none && node(producer_[id]).op == Op::pixels;
+        return caller != nullptr && caller->type == FxTensor::Type::uint8 && (given_[id] != nullptr || made) &&
+            std::none_of(nodes_.begin(), nodes_.end(), [&](std::size_t index) {
+                const auto& inputs = node(index).inputs;
+                return node(index).op != Op::from_pixels && std::find(inputs.begin(), inputs.end(), id) != inputs.end();
+            });
     }
 
     // Has the digits of a tensor written to `to`: by its node, piece by piece for a concat, or from its values.
@@ -496,7 +646,7 @@ private:
                 return;
             }
         }
-        if (computed(id) && plan_.digits[id].empty()) {
+        if (writes_digits(id) && plan_.digits[id].empty()) {
             plan_.digits[id].push_back(to);
             return;
         }
@@ -512,7 +662,7 @@ private:
                 const auto id = is.inputs[0];
                 auto& ready = plan_.read[id];
                 if (std::any_of(ready.begin(), ready.end(), [&](const auto& s) { return s.shift == is.gemm.input_shift; })) continue;
-                const Supply to{is.gemm.input_shift, {add_memory(program_.channels[id], positions(plan_.extents[id]), true), 0}};
+                const Supply to{is.gemm.input_shift, {add_memory(program_.channels[id], positions(plan_.extents[id]), Kind::digits), 0}};
                 ready.push_back(to);
                 supply(id, to, step);
             }
@@ -540,7 +690,8 @@ private:
             case Op::gemm:
                 for (std::size_t k = 1; k < is.inputs.size(); ++k) read(is.inputs[k], true);
                 break;
-            case Op::depthwise3x3: read(is.inputs[0], true); break;
+            case Op::depthwise3x3:
+            case Op::rescale: read(is.inputs[0], true); break;
             case Op::slice:
             case Op::concat:
                 if (!valued_[is.output]) break;
@@ -548,6 +699,9 @@ private:
                 break;
             case Op::param_row: break;
             case Op::crop_like: read(is.inputs[0]); break;
+            case Op::gemm8:
+                for (std::size_t k = 0; k + (program_.chooses(is) ? 1U : 0U) < is.inputs.size(); ++k) read(is.inputs[k]);
+                break;
             default:
                 for (const auto id : is.inputs) read(id);
             }
@@ -561,9 +715,11 @@ private:
         const auto* caller = given_[id] != nullptr ? given_[id] : wanted_[id];
         const int channels = program_.channels[id];
         const int count = positions(plan_.extents[id]);
-        const bool direct = caller != nullptr && !caller->bytes &&
-            (caller->interleaved || (given_[id] != nullptr && !interleaved_[id]));
-        place = {add_memory(channels, count, false, direct ? id : none), 0};
+        // gemm8 writes int32 numbers in whole groups of channels, which the caller's memory may have no room for.
+        const bool room = producer_[id] == none || node(producer_[id]).op != Op::gemm8 || channels % fx::small_channels == 0;
+        const bool direct = only_pictures(id) || (caller != nullptr && caller->type == packed(program_.types[id]) &&
+            ((caller->interleaved && room) || is_packed(caller->type) || (given_[id] != nullptr && !interleaved_[id])));
+        place = {add_memory(channels, count, kind_of(program_.types[id]), direct ? id : none), 0};
         if (given_[id] != nullptr && !direct) plan_.reordered.push_back(id);
     }
 
@@ -578,9 +734,11 @@ private:
             for (const auto id : is.inputs) {
                 const int channels = program_.channels[id];
                 const bool nested = producer_[id] != none && node(producer_[id]).op == Op::concat;
-                const bool caller_reads = wanted_[id] != nullptr && wanted_[id]->interleaved;
-                if ((computed(id) || nested) && plan_.values[id].memory == none && !caller_reads && channel % 8 == 0 &&
-                    channels % 8 == 0) {
+                const bool alike = program_.types[id] == program_.types[is.output];
+                const int unit = alike && program_.types[id] == Type::int32 && (nested || writes_digits(id)) ? 8 : fx::small_channels;
+                const bool caller_reads = wanted_[id] != nullptr && (wanted_[id]->interleaved || is_packed(wanted_[id]->type));
+                if (alike && (computed(id) || nested) && plan_.values[id].memory == none && !caller_reads && channel % unit == 0 &&
+                    channels % unit == 0) {
                     plan_.values[id] = {whole.memory, channel};
                 } else {
                     step->gathered.push_back(id);
@@ -589,7 +747,8 @@ private:
             }
         }
         for (std::size_t id = 0; id < valued_.size(); ++id) {
-            if (valued_[id] && (given_[id] != nullptr || computed(id))) settle(id);
+            const bool pictures = producer_[id] != none && node(producer_[id]).op == Op::pixels;
+            if (valued_[id] && (given_[id] != nullptr || computed(id) || pictures)) settle(id);
         }
         for (const auto& step : plan_.steps) {
             const auto& is = node(step.nodes[0]);
@@ -630,7 +789,7 @@ private:
                 for (const auto& supply : plan_.digits[is.output]) touch(supply.place, at);
             }
             if (step.blocks() > 0U) {
-                step.scratch = add_memory(1, 1, false);
+                step.scratch = add_memory(1, 1, Kind::values);
                 plan_.memories[step.scratch].life.bytes = Scratch(program_, step, plan_.extents[node(step.nodes[0]).output]).total;
                 touch({step.scratch, 0}, at);
             }
@@ -669,10 +828,10 @@ public:
             // The last strip also catches up on the rows the later blocks were behind.
             const int count = std::min(extent.height, strips.rows + (static_cast<int>(step.blocks()) - 1) * strips.halo) *
                 extent.width;
-            expanded = {channels(0), count + 2 * strips.halo * extent.width, false, none, 0, true, {}};
-            filtered = {channels(1), count, true, none, 0, true, {}};
-            middle = {channels(2), count, true, none, 0, true, {}};
-            hidden = {channels(3), count, true, none, 0, true, {}};
+            expanded = {channels(0), count + 2 * strips.halo * extent.width, Kind::values, none, 0, true, {}};
+            filtered = {channels(1), count, Kind::digits, none, 0, true, {}};
+            middle = {channels(2), count, Kind::digits, none, 0, true, {}};
+            hidden = {channels(3), count, Kind::digits, none, 0, true, {}};
             filtered.offset = round_up(std::max(expanded.bytes(), hidden.bytes()), std::size_t{256});
             middle.offset = round_up(filtered.offset + filtered.bytes(), std::size_t{256});
             total = middle.offset + middle.bytes();
@@ -729,16 +888,21 @@ struct FxExecutor::Impl final {
                                 "cudaDeviceGetAttribute"); !status) {
             return status;
         }
-        return check(fx::prepare(shared_bytes), "cannot prepare the kernels");
+        if (auto status = check(fx::prepare(shared_bytes), "cannot prepare the kernels"); !status) return status;
+        return check(fx::prepare_small(shared_bytes), "cannot prepare the kernels");
     }
 
     Result<std::size_t> load(exact::Program source) {
         Loaded program;
         program.name = std::move(source.name);
+        program.one = std::ldexp(1.0F, source.fa);
         program.tensor_names = std::move(source.tensor_names);
         program.channels.assign(source.tensor_channels.begin(), source.tensor_channels.end());
+        for (std::size_t id = 0; id < program.channels.size(); ++id) program.types.push_back(source.type(id));
         std::size_t weights = 0;
-        for (const auto& node : source.nodes) weights += node.gemm.weights.size() * sizeof(std::int16_t);
+        for (const auto& node : source.nodes) {
+            weights += node.gemm.weights.size() * sizeof(std::int16_t) + node.gemm8.weights.size();
+        }
         program.host.reserve(weights + weights / 8U);  // tiles and the rest need a little more
         std::vector<std::size_t> curves;
         for (const auto& table : source.delta_tables) curves.push_back(program.keep(table.dc));
@@ -752,11 +916,15 @@ struct FxExecutor::Impl final {
             node.is = std::move(is);
             auto& at = offsets.emplace_back();
             const auto& tensors = node.is.inputs;
-            if (tensors.empty() || !consistent(node, program.channels, source.delta_tables) || written[node.is.output] ||
+            if (tensors.empty() || !consistent(node, program, source.delta_tables) || written[node.is.output] ||
                 !std::all_of(tensors.begin(), tensors.end(), [&](std::size_t id) { return written[id]; })) {
                 return unusable(program.name + ": the node of " + program.tensor_names[node.is.output] + " is inconsistent");
             }
             written[node.is.output] = true;
+            if (node.is.op == Op::concat && program.types[node.is.output] != Type::int32 &&
+                program.channels[tensors[0]] % fx::small_channels != 0) {
+                return refused(program.name + ": " + program.tensor_names[node.is.output] + " does not start with whole groups of channels");
+            }
             const auto in = reach[tensors[0]];
             std::int64_t out = in;
             switch (node.is.op) {
@@ -766,6 +934,29 @@ struct FxExecutor::Impl final {
                 }
                 continue;
             case Op::depthwise3x3: load_depthwise(node, reach, program, at); continue;
+            case Op::gemm8:
+                if (auto status = load_gemm8(node, program, at, shared_bytes); !status) return status.error();
+                continue;
+            case Op::depthwise8: load_depthwise8(node, program, at); continue;
+            case Op::rescale: {
+                auto& op = node.is.rescale;
+                std::vector<fx::Scaled> scaled(op.factor.size());
+                for (std::size_t k = 0; k < scaled.size(); ++k) scaled[k] = {op.factor[k], op.constant[k]};
+                node.entries = static_cast<std::int64_t>(scaled.size()) / program.channels[node.is.output];
+                at = {program.keep(scaled)};
+                op = {};
+                out = std::int64_t{1} << 22;
+                break;
+            }
+            case Op::im2col:
+                if (!node.is.outside.empty()) at = {program.keep(node.is.outside)};
+                break;
+            case Op::from_pixels: out = 128; break;
+            case Op::pixels:
+                node.entries = static_cast<std::int64_t>(node.is.pixels.starts.size());
+                at = {program.keep(node.is.pixels.starts)};
+                out = 255;
+                break;
             case Op::param_row: {
                 std::vector<std::int32_t> rows(node.is.rows.begin(), node.is.rows.end());  // the loader bounds them by 2^24
                 out = 0;
@@ -831,8 +1022,23 @@ struct FxExecutor::Impl final {
                 break;
             case Op::depthwise3x3: node.filter = reinterpret_cast<const fx::DepthwiseRow*>(kept.device + at[0]); break;
             case Op::param_row:
+            case Op::pixels:
             case Op::sat_table: node.table = reinterpret_cast<const std::int32_t*>(kept.device + at[0]); break;
+            case Op::im2col:
+                if (!at.empty()) node.table = reinterpret_cast<const std::int32_t*>(kept.device + at[0]);
+                break;
             case Op::delta: node.curve = curve(node.is.delta_table); break;
+            case Op::gemm8:
+                node.small.weights = reinterpret_cast<const std::int8_t*>(kept.device + at[0]);
+                node.small.rows = reinterpret_cast<const fx::Scaled*>(kept.device + at[1]);
+                if (node.small.way == fx::Way::curve) node.small.scales = reinterpret_cast<const fx::Scaled*>(kept.device + at[2]);
+                else node.small.ratios = reinterpret_cast<const float(*)[2]>(kept.device + at[2]);
+                break;
+            case Op::depthwise8:
+                node.filters = reinterpret_cast<const fx::SmallFilter*>(kept.device + at[0]);
+                node.outside = reinterpret_cast<const std::int8_t*>(kept.device + at[1]);
+                break;
+            case Op::rescale: node.scaled = reinterpret_cast<const fx::Scaled*>(kept.device + at[0]); break;
             default: break;
             }
         }
@@ -883,6 +1089,7 @@ struct FxExecutor::Impl final {
         std::byte* workspace;
         std::vector<const FxTensor*> callers;       // by tensor
         std::vector<const std::int32_t*> rows;      // by tensor: the parameter row it is
+        std::vector<std::int64_t> chosen;           // by tensor: the row that made it, where that depends on an input
 
         fx::Values at(const Place& place) const {
             const auto& memory = plan.memories[place.memory];
@@ -898,6 +1105,13 @@ struct FxExecutor::Impl final {
             if (rows[id] != nullptr) return {const_cast<std::int32_t*>(rows[id]), 0, 1};
             return plan.values[id].memory == none ? fx::Values{} : at(plan.values[id]);
         }
+        // Of a tensor that is not int32, from `channel` on.
+        fx::Small small(std::size_t id, int channel = 0) const {
+            const auto& place = plan.values[id];
+            const auto& memory = plan.memories[place.memory];
+            void* const base = memory.caller != none ? callers[memory.caller]->data : workspace + memory.offset;
+            return memory.small(base, place.channel + channel);
+        }
         static fx::Digits digits(const Memory& memory, std::byte* base, int channel, int shift) {
             return {reinterpret_cast<std::uint8_t*>(base + memory.offset) + channel / fx::line_channels * fx::line_bytes,
                     static_cast<std::int64_t>(memory.digit_plane()), static_cast<std::int64_t>(memory.digit_row()), shift};
@@ -908,6 +1122,11 @@ struct FxExecutor::Impl final {
         fx::Digits digits_of(std::size_t id, int shift) const {
             const auto& ready = plan.read[id];
             return digits(*std::find_if(ready.begin(), ready.end(), [&](const auto& s) { return s.shift == shift; }));
+        }
+        // A caller's pictures, where the kernels use those as they are.
+        unsigned char* pictures(std::size_t id) const {
+            const bool direct = plan.memories[plan.values[id].memory].caller == id && callers[id]->type == FxTensor::Type::uint8;
+            return direct ? static_cast<unsigned char*>(callers[id]->data) : nullptr;
         }
         fx::Target target(std::size_t id) const {
             const auto& extent = plan.extents[id];
@@ -990,9 +1209,78 @@ struct FxExecutor::Impl final {
     cudaError_t single(const Tensors& t, const Step& step) const {
         const auto& node = t.program.nodes[step.nodes[0]];
         const auto& is = node.is;
-        const auto out = t.target(is.output);
         const auto in = is.inputs[0];
         const auto extent = t.plan.extents[in];
+        const auto type = [&](std::size_t id) { return t.program.types[id]; };
+        if (type(in) != Type::int32 || type(is.output) != Type::int32) {
+            const int channels = t.program.channels[is.output];
+            const auto to = t.plan.extents[is.output];
+            if (is.op == Op::gemm8) {
+                fx::Small residuals[2]{};
+                for (std::size_t k = 1; k + (t.program.chooses(is) ? 1U : 0U) < is.inputs.size(); ++k) residuals[k - 1U] = t.small(is.inputs[k]);
+                const bool numbers = type(is.output) == Type::int32;
+                auto layer = node.small;
+                layer.rows += t.chosen[is.output] * node.set_rows;
+                layer.weights += t.chosen[is.output] * node.set_weights;
+                return fx::product(layer, t.small(in), residuals, numbers ? fx::Small{} : t.small(is.output),
+                                   numbers ? t.values(is.output) : fx::Values{}, channels, positions(extent), run_on);
+            }
+            if (is.op == Op::depthwise8) {
+                return fx::depthwise(node.filters, node.outside, t.small(in), t.small(is.output), channels, extent.height,
+                                     extent.width, run_on);
+            }
+            if (is.op == Op::pixels) {
+                const int count = static_cast<int>(node.entries), factor = is.pixels.factor;
+                auto* picture = t.pictures(is.output);
+                fx::Target part{picture != nullptr ? fx::Values{} : t.values(is.output), {}, count,
+                                positions(t.plan.extents[is.output]), t.plan.extents[is.output].width};
+                for (const auto id : is.inputs) {
+                    const auto status = picture != nullptr
+                        ? fx::pixels(t.small(id), node.table, count, factor, extent.height, extent.width, picture, run_on)
+                        : fx::pixels(t.small(id), node.table, factor, extent.width, part, run_on);
+                    if (status != cudaSuccess) return status;
+                    if (picture != nullptr) picture += static_cast<std::ptrdiff_t>(count) * part.positions;
+                    else part.values.data += count * part.values.channel_step;
+                }
+                return cudaSuccess;
+            }
+            if (is.op == Op::from_pixels) {
+                const auto small = t.plan.extents[is.output];
+                const auto* picture = t.pictures(in);
+                return fx::from_pixels(picture, picture != nullptr ? fx::Values{} : t.values(in), t.program.channels[in], is.factor,
+                                       small.height, small.width, t.small(is.output), run_on);
+            }
+            if (is.op == Op::concat) {
+                int channel = 0;
+                for (const auto id : is.inputs) {
+                    if (std::find(step.gathered.begin(), step.gathered.end(), id) != step.gathered.end()) {
+                        const auto status = fx::crop(t.small(id), extent.width, t.small(is.output, channel), t.program.channels[id],
+                                                     positions(extent), extent.width, run_on);
+                        if (status != cudaSuccess) return status;
+                    }
+                    channel += t.program.channels[id];
+                }
+                return cudaSuccess;
+            }
+            if (is.op == Op::crop_like) {
+                return fx::crop(t.small(in), extent.width, t.small(is.output), channels, positions(to), to.width, run_on);
+            }
+            if (is.op == Op::pixel_shuffle) {
+                return fx::shuffle(t.small(in), extent.width, is.factor, t.small(is.output), channels, positions(to), to.width, run_on);
+            }
+            if (is.op == Op::pixel_unshuffle || is.op == Op::im2col) {
+                const bool cells = is.op == Op::im2col;
+                return fx::unfold(t.small(in), node.table, extent.height, extent.width, cells ? is.kernel : is.factor,
+                                  cells ? is.stride : is.factor, cells && is.kernel == 3 ? 1 : 0, t.small(is.output), channels,
+                                  positions(to), to.width, run_on);
+            }
+            if (is.op != Op::rescale) return cudaErrorInvalidValue;
+            const auto* scaled = node.scaled + t.chosen[is.output] * channels;
+            if (type(in) == Type::int32) return fx::shrink(scaled, t.values(in), t.small(is.output), channels, positions(extent), run_on);
+            if (type(is.output) == Type::int32) return fx::grow(scaled, t.small(in), t.target(is.output), run_on);
+            return fx::rescale(scaled, t.small(in), t.small(is.output), channels, positions(extent), run_on);
+        }
+        const auto out = t.target(is.output);
         const auto x = t.values(in);
         switch (is.op) {
         case Op::gemm: {
@@ -1016,6 +1304,7 @@ struct FxExecutor::Impl final {
         case Op::sat_table: return fx::saturating_table(x, node.table, node.entries / 2, static_cast<int>(is.hi), out, run_on);
         case Op::delta: return fx::delta(x, node.curve, node.curve_reach, node.curve_shift, out, run_on);
         case Op::crop_like: return fx::crop(x, extent.width, out, run_on);
+        case Op::pad: return fx::pad(x, extent.height, extent.width, out, run_on);
         case Op::pixel_shuffle: return fx::shuffle(x, extent.width, is.factor, out, run_on);
         case Op::pixel_unshuffle:
             return fx::unfold(x, extent.height, extent.width, is.factor, is.factor, 0, out, run_on);
@@ -1040,6 +1329,7 @@ struct FxExecutor::Impl final {
             return fx::crop({x.data + is.begin * x.channel_step, x.position_step, x.channel_step}, extent.width, out, run_on);
         }
         case Op::param_row: return cudaSuccess;
+        default: break;
         }
         return cudaErrorInvalidValue;
     }
@@ -1054,37 +1344,48 @@ struct FxExecutor::Impl final {
         for (const auto group : {inputs, outputs}) {
             for (const auto& tensor : group) {
                 const auto id = program.find(tensor.name);
-                const bool bytes = tensor.type != FxTensor::Type::int32;
+                const bool as_is = tensor.interleaved || is_packed(tensor.type), numbers = tensor.type == FxTensor::Type::int32;
                 if (id == tensors || tensor.data == nullptr || tensor.channels != program.channels[id] ||
-                    (tensor.interleaved && (bytes || !FxTensor::can_interleave(tensor.channels)))) {
+                    (as_is && !FxTensor::can_interleave(tensor.channels)) || (tensor.interleaved && !numbers) ||
+                    (!numbers && tensor.type != packed(program.types[id]) && (is_packed(tensor.type) || program.types[id] != Type::int32))) {
                     return unusable(program.name + ": missing or misshapen tensor " + std::string(tensor.name));
                 }
                 callers[id] = &tensor;
-                (group.data() == inputs.data() ? given : wanted).push_back({id, tensor.extent, tensor.interleaved, bytes});
+                (group.data() == inputs.data() ? given : wanted).push_back({id, tensor.extent, tensor.interleaved, tensor.type});
             }
         }
         auto found = plan_for(program, std::move(given), std::move(wanted));
         if (!found) return found.error();
         const auto& plan = *found.value();
-        Tensors t{program, plan, workspace, std::move(callers), std::vector<const std::int32_t*>(tensors, nullptr)};
+        Tensors t{program, plan, workspace, std::move(callers), std::vector<const std::int32_t*>(tensors, nullptr),
+                  std::vector<std::int64_t>(tensors, 0)};
 
         for (const auto& step : plan.steps) {
             const auto& node = program.nodes[step.nodes[0]];
-            if (node.is.op != Op::param_row) continue;
-            auto row = read_value(t, node.is.inputs[0]);
+            const bool chooses = program.chooses(node.is);
+            if (node.is.op != Op::param_row && !chooses) continue;
+            auto row = read_value(t, node.is.inputs.back());
             if (!row) return row.error();
             if (row.value() < 0 || row.value() >= node.entries) {
                 return Error(ErrorCode::malformed_bitstream, program.name + ": parameter row " + std::to_string(row.value()) +
                              " does not exist", std::string(subsystem));
             }
-            t.rows[node.is.output] = node.table + std::int64_t{row.value()} * program.channels[node.is.output];
+            t.chosen[node.is.output] = row.value();
+            if (!chooses) t.rows[node.is.output] = node.table + std::int64_t{row.value()} * program.channels[node.is.output];
         }
         for (const auto id : plan.reordered) {
             const auto& caller = *t.callers[id];
             const auto extent = plan.extents[id];
+            if (program.types[id] != Type::int32) {
+                if (auto status = check(fx::shrink(nullptr, view(caller), t.small(id), caller.channels, positions(extent), run_on),
+                                        "copy of an input"); !status) {
+                    return status;
+                }
+                continue;
+            }
             const fx::Target to{t.values(id), {}, program.channels[id], positions(extent), extent.width};
-            const auto copied = caller.type == FxTensor::Type::int32
-                ? fx::crop(view(caller), extent.width, to, run_on)
+            const auto copied = caller.type == FxTensor::Type::int32 ? fx::crop(view(caller), extent.width, to, run_on)
+                : caller.type == FxTensor::Type::half ? fx::from_halves(caller.data, program.one, to, run_on)
                 : fx::widen(caller.data, caller.type == FxTensor::Type::int8, to, run_on);
             if (auto status = check(copied, "copy of an input"); !status) return status;
         }
@@ -1106,8 +1407,12 @@ struct FxExecutor::Impl final {
             const auto& caller = *t.callers[item.id];
             const int width = item.extent.width;
             const int count = positions(item.extent);
-            const auto copied = caller.type == FxTensor::Type::int32
+            const auto copied = program.types[item.id] != Type::int32
+                ? fx::grow(nullptr, t.small(item.id), {view(caller), {}, caller.channels, count, width}, run_on)
+                : caller.type == FxTensor::Type::int32
                 ? fx::crop(t.values(item.id), width, {view(caller), {}, caller.channels, count, width}, run_on)
+                : caller.type == FxTensor::Type::half
+                ? fx::to_halves(t.values(item.id), caller.data, program.one, caller.channels, count, run_on)
                 : fx::narrow(t.values(item.id), caller.data, caller.type == FxTensor::Type::int8, caller.channels, count, run_on);
             if (auto status = check(copied, "copy of an output"); !status) return status;
         }
@@ -1149,12 +1454,25 @@ Result<void> FxExecutor::run(std::size_t program, std::span<const FxTensor> inpu
     return impl_->run(program, inputs, outputs);
 }
 
+FxTensor::Type FxExecutor::type(std::size_t program, std::string_view tensor) const {
+    const auto& loaded = *std::next(impl_->programs.begin(), static_cast<std::ptrdiff_t>(program));
+    const auto id = loaded.find(tensor);
+    return id < loaded.types.size() ? packed(loaded.types[id]) : FxTensor::Type::int32;
+}
+
+std::size_t FxTensor::packed_bytes(Type type, int channels, Extent extent) noexcept {
+    return Memory{channels, positions(extent), type == Type::wide ? Kind::wide : Kind::bytes, none, 0, true, {}}.bytes();
+}
+
 Result<void> FxExecutor::copy(const FxTensor& from, const FxTensor& to) {
-    if (from.channels != to.channels || from.extent != to.extent || from.type != to.type || from.type != FxTensor::Type::int32) {
+    const bool numbers = from.type == FxTensor::Type::int32;
+    if (from.channels != to.channels || from.extent != to.extent || to.type != FxTensor::Type::int32 ||
+        (!numbers && !is_packed(from.type))) {
         return unusable("a copy between different sizes or types");
     }
-    return check(fx::crop(Impl::view(from), from.extent.width,
-                          {Impl::view(to), {}, to.channels, positions(to.extent), to.extent.width}, impl_->run_on), "copy");
+    const fx::Target target{Impl::view(to), {}, to.channels, positions(to.extent), to.extent.width};
+    return check(numbers ? fx::crop(Impl::view(from), from.extent.width, target, impl_->run_on)
+                         : fx::grow(nullptr, small_of(from), target, impl_->run_on), "copy");
 }
 
 Result<void> FxExecutor::report_failure(std::uint32_t* host) {

@@ -36,10 +36,11 @@ void write(const fs::path& path, std::string_view text) {
     std::ofstream(path, std::ios::binary) << text;
 }
 
-std::string manifest(std::string_view model, std::string_view shapes, std::string_view file) {
-    return R"({"schema": "nvcr.cuda-bundle.v1", "numerics_profile": "nvcr.fx.v1", "model_profile_id": ")" +
-        std::string(model) + R"(", "shape_profile": ")" + std::string(shapes) + R"(", "files": {")" + std::string(file) +
-        R"(": ")" + nvcr::detail::sha256_text("tables") + R"("}})";
+std::string manifest(std::string_view model, std::string_view shapes, std::string_view file,
+                     std::string_view numerics = "nvcr.fx.v1") {
+    return R"({"schema": "nvcr.cuda-bundle.v1", "numerics_profile": ")" + std::string(numerics) +
+        R"(", "model_profile_id": ")" + std::string(model) + R"(", "shape_profile": ")" + std::string(shapes) +
+        R"(", "files": {")" + std::string(file) + R"(": ")" + nvcr::detail::sha256_text("tables") + R"("}})";
 }
 
 struct Codec final {
@@ -69,6 +70,10 @@ void check_selection(const fs::path& root) {
         expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1" &&
                    found.value().artifacts.intra_engine_path == bundle && found.value().artifacts.model_id == codec.model,
                codec.id + ": a cuda manifest selects the provider and its numerics");
+        write(bundle / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin", "nvcr.fx.v2"));
+        found = nvcr::configuration_for(options(codec.id, bundle, 7680, 4320));
+        expect(found && found.value().codec.numerics_profile == "nvcr.fx.v2", codec.id + ": whichever numerics it names");
+        write(bundle / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
 
         const auto both = root / (codec.id + "-both");
         write(both / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
@@ -129,6 +134,7 @@ void check_refusals(const fs::path& root) {
     write(root / "refused/cuda_manifest.json", manifest(model, "any", "tables.bin"));
     expect(open("native") == incompatible_precision, "native numerics are refused");
     expect(open("nvcr.fx.v1") == digest_mismatch, "a changed file is refused");
+    expect(open("nvcr.fx.v2") == incompatible_version, "programs for other numerics than the stream's are refused");
     for (const auto& changed : {manifest("other", "any", "tables.bin"), manifest(model, "fixed", "tables.bin"),
                                 manifest(model, "any", "../tables.bin"), manifest(model, "any", "/tables.bin"),
                                 std::string("{}")}) {

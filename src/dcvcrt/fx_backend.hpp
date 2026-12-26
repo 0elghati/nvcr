@@ -1,6 +1,6 @@
 #pragma once
 
-// DCVC-RT under nvcr.fx.v1, on any provider session that implements the profile.
+// DCVC-RT under nvcr.fx.v1 and v2, on any provider session that implements the profile.
 
 #include "nvcr/codec/backend.hpp"
 #include "nvcr/provider/experimental/session.hpp"

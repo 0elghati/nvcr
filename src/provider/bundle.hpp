@@ -2,6 +2,7 @@
 
 // Which provider runs a directory of model files, by the manifest in it.
 
+#include "../common/json.hpp"
 #include "nvcr/configuration/configuration.hpp"
 #include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
@@ -31,10 +32,17 @@ inline constexpr std::string_view cuda_manifest = "cuda_manifest.json";        /
     return programs ? "cuda" : "";
 }
 
-// The cuda provider has one numerics profile, which callers need not name; others start with the codec's default.
-inline void select(RuntimeConfiguration& configuration, const std::string& provider_id) {
+// A bundle for the cuda provider names the numerics of its programs, so callers need not; other providers start with the
+// codec's default.
+inline void select(RuntimeConfiguration& configuration, const std::string& provider_id,
+                   const std::filesystem::path& directory) {
     configuration.provider.id = provider_id;
-    configuration.codec.numerics_profile = provider_id == "cuda" ? numerics::fx_v1 : std::string_view{};
+    configuration.codec.numerics_profile.clear();
+    if (provider_id != "cuda") return;
+    const auto manifest = detail::json::parse_file(directory / cuda_manifest, "provider");
+    const auto* named = manifest ? manifest.value().find("numerics_profile") : nullptr;
+    // The provider refuses a manifest that names none.
+    configuration.codec.numerics_profile = named != nullptr ? std::string_view(named->string_value) : numerics::fx_v1;
 }
 
 }  // namespace nvcr::provider

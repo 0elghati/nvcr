@@ -1,4 +1,7 @@
+#include "fx_device.hpp"
 #include "fx_ops.hpp"
+
+#include <cuda_fp16.h>
 
 #include <algorithm>
 #include <array>
@@ -19,11 +22,9 @@ constexpr int digit_offset = 32896;  // digit_max + this is 65535
 // cores busy. A 16-bit product is four products of bytes, added up in three planes.
 
 constexpr int teams = 4;
-constexpr int team_threads = 128;
 constexpr int tile_positions = 16;
 constexpr int buffer_inputs = 128;                                      // of one of a team's two buffers,
 constexpr int buffer_bytes = 2 * tile_positions * buffer_inputs;        // which hold both planes
-constexpr int most_blocks = 192;                                        // more than any GPU has cores
 
 struct ProductArguments {
     Product layer;
@@ -35,40 +36,6 @@ struct ProductArguments {
     int first_tile[most_blocks + 1];  // of each block, and the end
 };
 
-__device__ __forceinline__ unsigned shared_address(const void* p) {
-    return static_cast<unsigned>(__cvta_generic_to_shared(p));
-}
-
-// The instructions below need compute capability 8.0. Older devices never run these kernels.
-__device__ __forceinline__ void copy16(void* to, const void* from) {
-#if __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(shared_address(to)), "l"(from));
-#endif
-}
-__device__ __forceinline__ void end_copies() {
-#if __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.commit_group;" ::: "memory");
-#endif
-}
-// Waits for every group of copies but the last one.
-__device__ __forceinline__ void wait_for_earlier_copies() {
-#if __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_group 1;" ::: "memory");
-#endif
-}
-__device__ __forceinline__ void wait_for_copies() {
-#if __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_all;" ::: "memory");
-#endif
-}
-// The teams of a block run different numbers of rounds, so their barriers must not be the aligned kind.
-__device__ __forceinline__ void meet(int team) {
-    asm volatile("barrier.sync %0, %1;" ::"r"(team + 1), "n"(team_threads) : "memory");
-}
-__device__ __forceinline__ void load_matrices(unsigned (&r)[4], const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(shared_address(p)));
-}
 // c += a b for 16 positions by 8 rows and 32 inputs.
 __device__ __forceinline__ void multiply_add(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
 #if __CUDA_ARCH__ >= 800
@@ -84,18 +51,11 @@ __device__ __forceinline__ unsigned digit_pair(int y, int shift) {
     const int rounded = (y + ((1 << shift) >> 1)) >> shift;  // without the offset: shifted left, it can leave 32 bits
     return static_cast<unsigned>(min(max(rounded, -digit_max), digit_max) + digit_offset);
 }
-// Four of them as four low and four high bytes.
-__device__ __forceinline__ void split(const unsigned (&u)[4], unsigned& low, unsigned& high) {
-    const unsigned a = __byte_perm(u[0], u[1], 0x5410);
-    const unsigned b = __byte_perm(u[2], u[3], 0x5410);
-    low = __byte_perm(a, b, 0x6420);
-    high = __byte_perm(a, b, 0x7531);
-}
 
 // F fragments of 8 rows per warp; G neighbouring rows are added up. `rare` includes what few layers need, for which
 // there are no registers to spare: shifts below 8 and range checks. Loops over a thread's results are unrolled so that
 // nothing leaves the registers.
-template <int F, int G, bool rare>
+template <int F, int G, int planes, bool rare>
 __global__ void product_kernel(const ProductArguments p) {
     constexpr int tile_rows = 32 * F;
     constexpr int own = 2 * F;       // neighbouring rows a thread finishes for each of two positions,
@@ -110,7 +70,7 @@ __global__ void product_kernel(const ProductArguments p) {
     const bool resident = p.layer.part == inputs;
     unsigned char* const weights = shared;
     // All weights of a tile of rows, or two parts of them: one is multiplied while the other one fills.
-    const int part_bytes = 2 * tile_rows * p.layer.part;
+    const int part_bytes = planes * tile_rows * p.layer.part;
     unsigned char* const buffers = shared + (resident ? 1 : 2) * part_bytes + team * 2 * buffer_bytes;
     int tile = p.first_tile[blockIdx.x];
     const int last = p.first_tile[blockIdx.x + 1];
@@ -118,8 +78,8 @@ __global__ void product_kernel(const ProductArguments p) {
 
     // The weights of a tile of rows and `width` inputs from k0 on, as they will lie in shared memory.
     const auto fetch_weights = [&](int row_tile, int k0, int width, unsigned char* to) {
-        const std::int8_t* from = p.layer.weights + (static_cast<long long>(row_tile) * inputs + k0) * 2 * tile_rows;
-        for (int i = thread * 16; i < 2 * tile_rows * width; i += 512 * 16) copy16(to + i, from + i);
+        const std::int8_t* from = p.layer.weights + (static_cast<long long>(row_tile) * inputs + k0) * planes * tile_rows;
+        for (int i = thread * 16; i < planes * tile_rows * width; i += 512 * 16) copy16(to + i, from + i);
     };
     // The digits of a tile of positions and buffer_inputs inputs from k0 on.
     const auto fetch = [&](int position_tile, int k0, int buffer) {
@@ -141,11 +101,11 @@ __global__ void product_kernel(const ProductArguments p) {
             load_matrices(a[0], x + k * line_positions);
             load_matrices(a[1], x + buffer_bytes / 2 + k * line_positions);
 #pragma unroll
-            for (int plane = 0; plane < 2; ++plane) {
+            for (int plane = 2 - planes; plane < 2; ++plane) {
 #pragma unroll
                 for (int f = 0; f < F; f += 2) {
                     unsigned b[4];
-                    load_matrices(b, w + (plane * tile_rows + 8 * f) * pitch + k * line_positions);
+                    load_matrices(b, w + ((plane + planes - 2) * tile_rows + 8 * f) * pitch + k * line_positions);
                     multiply_add(sum[plane][f], a[0], b[0], b[1]);
                     multiply_add(sum[plane][f + 1], a[0], b[2], b[3]);
                     multiply_add(sum[plane + 1][f], a[1], b[0], b[1]);
@@ -389,46 +349,24 @@ __global__ void product_kernel(const ProductArguments p) {
     if (failed) atomicOr(p.failed, 1U);
 }
 
-constexpr int shared_bytes(int fragments, int weights) { return 2 * 32 * fragments * weights + teams * 2 * buffer_bytes; }
-
-// Splits a layer's tiles so that the block with the most work has as little as possible. Its teams work in rounds; time
-// counts in eighths of one. Loading other weights, for the next tile of rows, takes about five of them, and a round in
-// which some teams have nothing to do is not much shorter than a full one.
-std::vector<int> spread(int row_tiles, int position_tiles, int cores) {
-    const int tiles = row_tiles * position_tiles;
-    const auto split = [&](int time) {
-        std::vector<int> first{0};
-        while (first.back() < tiles) {
-            int tile = first.back();
-            for (int left = time - 5; left > 4 && tile < tiles; left -= 5) {
-                const int fit = left / 8 * teams + std::max(0, left % 8 - 4);
-                const int taken = std::min(fit, position_tiles - tile % position_tiles);
-                tile += taken;
-                left -= taken / teams * 8 + (taken % teams > 0 ? 4 + taken % teams : 0);
-            }
-            first.push_back(tile);
-        }
-        return first;
-    };
-    int time = 10;
-    for (;; ++time) {
-        auto first = split(time);
-        if (static_cast<int>(first.size()) <= cores + 1) return first;
-    }
+constexpr int shared_bytes(int fragments, int planes, int weights) {
+    return planes * 32 * fragments * weights + teams * 2 * buffer_bytes;
 }
 
-// Calls f with the kernel for a layer's fragments, group and rare needs.
+// Calls f with the kernel for a layer's fragments, group, planes of weights and rare needs.
+template <int F, int G, class Call>
+cudaError_t with_kernel(int planes, bool rare, Call&& f) {
+    if (planes == 1) return rare ? f(product_kernel<F, G, 1, true>) : f(product_kernel<F, G, 1, false>);
+    return rare ? f(product_kernel<F, G, 2, true>) : f(product_kernel<F, G, 2, false>);
+}
 template <class Call>
-cudaError_t with_kernel(int fragments, int group, bool rare, Call&& f) {
-    const auto pick = [&](auto few, auto many) { return rare ? f(many) : f(few); };
+cudaError_t with_kernel(int fragments, int group, int planes, bool rare, Call&& f) {
     if (fragments == 2) {
-        return group == 1 ? pick(product_kernel<2, 1, false>, product_kernel<2, 1, true>)
-             : group == 2 ? pick(product_kernel<2, 2, false>, product_kernel<2, 2, true>)
-                          : pick(product_kernel<2, 4, false>, product_kernel<2, 4, true>);
+        return group == 1 ? with_kernel<2, 1>(planes, rare, f)
+             : group == 2 ? with_kernel<2, 2>(planes, rare, f) : with_kernel<2, 4>(planes, rare, f);
     }
-    return group == 1 ? pick(product_kernel<4, 1, false>, product_kernel<4, 1, true>)
-         : group == 2 ? pick(product_kernel<4, 2, false>, product_kernel<4, 2, true>)
-                      : pick(product_kernel<4, 4, false>, product_kernel<4, 4, true>);
+    return group == 1 ? with_kernel<4, 1>(planes, rare, f)
+         : group == 2 ? with_kernel<4, 2>(planes, rare, f) : with_kernel<4, 4>(planes, rare, f);
 }
 
 // ---- depthwise filter -----------------------------------------------------------------------------------------------
@@ -592,6 +530,21 @@ struct Widen {
         return with_sign ? static_cast<signed char>(v) : v;
     }
 };
+struct FromHalves {
+    const __half* halves;
+    int plane;
+    float one;
+    __device__ long long operator()(int c, int n, int, int) const {
+        return __float2ll_rn(__half2float(halves[static_cast<long long>(c) * plane + n]) * one);
+    }
+};
+struct Pad {
+    Values in;
+    int height, width;
+    __device__ long long operator()(int c, int, int y, int x) const {
+        return read(in, c, static_cast<long long>(min(y, height - 1)) * width + min(x, width - 1));
+    }
+};
 struct Unfold {
     Values in;
     int height, width, kernel, stride, padding;
@@ -643,6 +596,30 @@ struct SaturatingTable {
     __device__ long long operator()(int c, int n, int, int) const {
         const long long v = read(a, c, n);
         return v >= reach ? top : v < -reach ? 0 : table[v + reach];
+    }
+};
+struct Grow {
+    Small in;
+    const Scaled* scaled;
+    __device__ long long operator()(int c, int n, int, int) const {
+        const long long line = (n >> 3) * in.row;
+        int v = in.data[line + (c >> 4) * line_bytes + (n & 7) * 16 + (c & 15)];
+        if (in.plane != 0) {
+            const int both = in.data[in.plane + (line >> 1) + (c >> 5) * line_bytes + (n & 7) * 16 + ((c & 31) >> 3) * 4 + (c & 3)];
+            v = v * 256 + ((c & 4) != 0 ? both & 0xF0 : (both & 15) << 4);
+        }
+        if (scaled == nullptr) return in.plane != 0 ? v >> 4 : v;
+        const float y = __fmaf_rn(static_cast<float>(v), scaled[c].factor, scaled[c].constant);
+        return __float_as_int(__fadd_rn(fminf(fmaxf(y, -4194303.F), 4194303.F), 12582912.F)) - 0x4B400000;
+    }
+};
+struct Pixels {
+    Small in;
+    const int* starts;
+    int factor, width;
+    __device__ long long operator()(int plane, int, int y, int x) const {
+        const int c = starts[plane] + y % factor * factor + x % factor, n = y / factor * width + x / factor;
+        return in.data[(n >> 3) * in.row + (c >> 4) * line_bytes + (n & 7) * 16 + (c & 15)] + 128;
     }
 };
 struct Delta {
@@ -704,6 +681,15 @@ __global__ void fill_kernel(const Source source, const Target out, bool aligned,
 
 constexpr int narrow_threads = 256;
 constexpr int narrow_rounds = 8;
+constexpr int narrow_block = narrow_threads * narrow_rounds;
+__global__ void to_halves_kernel(const Values in, __half* halves, float one, int channels, int positions) {
+    const long long count = static_cast<long long>(channels) * positions;
+    for (int round = 0; round < narrow_rounds; ++round) {
+        const long long at = (static_cast<long long>(blockIdx.x) * narrow_rounds + round) * narrow_threads + threadIdx.x;
+        if (at >= count) break;
+        halves[at] = __float2half_rn(static_cast<float>(read(in, static_cast<int>(at / positions), at % positions)) / one);
+    }
+}
 __global__ void narrow_kernel(const Values in, unsigned char* bytes, bool with_sign, int channels, int positions,
                               unsigned* failed) {
     const long long count = static_cast<long long>(channels) * positions;
@@ -731,16 +717,20 @@ cudaError_t fill(const Source& source, const Target& out, const Run& run) {
 
 }  // namespace
 
-int resident_inputs(int fragments, int shared_bytes) { return (shared_bytes - teams * 2 * buffer_bytes) / (2 * 32 * fragments); }
+int resident_inputs(int fragments, int planes, int shared_bytes) {
+    return (shared_bytes - teams * 2 * buffer_bytes) / (planes * 32 * fragments);
+}
 
 cudaError_t prepare(int shared_bytes) {
     for (const int fragments : {2, 4}) {
         for (const int group : {1, 2, 4}) {
-            for (const bool rare : {false, true}) {
-                const auto status = with_kernel(fragments, group, rare, [&](auto kernel) {
-                    return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes);
-                });
-                if (status != cudaSuccess) return status;
+            for (const int planes : {1, 2}) {
+                for (const bool rare : {false, true}) {
+                    const auto status = with_kernel(fragments, group, planes, rare, [&](auto kernel) {
+                        return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes);
+                    });
+                    if (status != cudaSuccess) return status;
+                }
             }
         }
     }
@@ -752,12 +742,13 @@ cudaError_t product(const Product& layer, Digits x, const Values (&residuals)[2]
     p.position_tiles = (out.positions + tile_positions - 1) / tile_positions;
     static thread_local std::map<std::array<int, 3>, std::vector<int>> splits;
     auto& first = splits[{layer.row_tiles, p.position_tiles, run.cores}];
-    if (first.empty()) first = spread(layer.row_tiles, p.position_tiles, std::min(run.cores, most_blocks));
+    if (first.empty()) first = spread(layer.row_tiles, p.position_tiles, std::min(run.cores, most_blocks), teams);
     std::copy(first.begin(), first.end(), p.first_tile);
     const auto blocks = static_cast<unsigned>(first.size() - 1U);
-    return with_kernel(layer.fragments, layer.group, layer.fine || layer.check_rows || layer.check_sums, [&](auto kernel) {
+    const bool rare = layer.fine || layer.check_rows || layer.check_sums;
+    return with_kernel(layer.fragments, layer.group, layer.planes, rare, [&](auto kernel) {
         const int weights = layer.part == layer.inputs ? layer.part : 2 * layer.part;
-        kernel<<<blocks, teams * team_threads, shared_bytes(layer.fragments, weights), run.stream>>>(p);
+        kernel<<<blocks, teams * team_threads, shared_bytes(layer.fragments, layer.planes, weights), run.stream>>>(p);
         return cudaGetLastError();
     });
 }
@@ -780,11 +771,22 @@ cudaError_t widen(const void* bytes, bool with_sign, const Target& out, const Ru
     return fill(Widen{static_cast<const unsigned char*>(bytes), out.positions, with_sign}, out, run);
 }
 cudaError_t narrow(Values in, void* bytes, bool with_sign, int channels, int positions, const Run& run) {
-    constexpr int per_block = narrow_threads * narrow_rounds;
-    const auto blocks = (static_cast<long long>(channels) * positions + per_block - 1) / per_block;
+    const auto blocks = (static_cast<long long>(channels) * positions + narrow_block - 1) / narrow_block;
     narrow_kernel<<<static_cast<unsigned>(blocks), narrow_threads, 0, run.stream>>>(
         in, static_cast<unsigned char*>(bytes), with_sign, channels, positions, run.failed);
     return cudaGetLastError();
+}
+cudaError_t from_halves(const void* halves, float one, const Target& out, const Run& run) {
+    return fill(FromHalves{static_cast<const __half*>(halves), out.positions, one}, out, run);
+}
+cudaError_t to_halves(Values in, void* halves, float one, int channels, int positions, const Run& run) {
+    const auto blocks = (static_cast<long long>(channels) * positions + narrow_block - 1) / narrow_block;
+    to_halves_kernel<<<static_cast<unsigned>(blocks), narrow_threads, 0, run.stream>>>(in, static_cast<__half*>(halves), one,
+                                                                                       channels, positions);
+    return cudaGetLastError();
+}
+cudaError_t pad(Values in, int in_height, int in_width, const Target& out, const Run& run) {
+    return fill(Pad{in, in_height, in_width}, out, run);
 }
 cudaError_t unfold(Values in, int in_height, int in_width, int kernel, int stride, int padding, const Target& out,
                    const Run& run) {
@@ -806,6 +808,10 @@ cudaError_t clamp(Values a, int lo, int hi, const Target& out, const Run& run) {
 cudaError_t saturating_table(Values a, const std::int32_t* table, std::int64_t reach, int top, const Target& out,
                              const Run& run) {
     return fill(SaturatingTable{a, table, reach, top}, out, run);
+}
+cudaError_t grow(const Scaled* scaled, Small in, const Target& out, const Run& run) { return fill(Grow{in, scaled}, out, run); }
+cudaError_t pixels(Small in, const int* starts, int factor, int width, const Target& out, const Run& run) {
+    return fill(Pixels{in, starts, factor, width}, out, run);
 }
 cudaError_t delta(Values a, const std::int16_t* table, int reach, int shift, const Target& out, const Run& run) {
     return fill(Delta{a, table, reach, shift}, out, run);

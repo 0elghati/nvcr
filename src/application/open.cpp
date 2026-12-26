@@ -108,7 +108,8 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         auto configuration = dcvcuf::runtime_configuration(
             options.engine_dir, programs ? default_engine_root() : fs::path{});
         if (configuration && !options.provider_id.empty()) {
-            provider::select(configuration.value(), options.provider_id);
+            provider::select(configuration.value(), options.provider_id,
+                             configuration.value().artifacts.intra_engine_path);
         }
         return configuration;
     }
@@ -157,7 +158,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     // Bundles for these two have a manifest; other providers report their own
     // missing stage artifacts.
     RuntimeConfiguration configuration;
-    provider::select(configuration, provider_id);
+    provider::select(configuration, provider_id, engine_dir);
     if (provider_id == "cuda" && !provider::has_manifest(engine_dir, provider::cuda_manifest)) {
         return open_error(
             ErrorCode::dependency_unavailable,

@@ -151,6 +151,9 @@ FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": {"dcvcuf.fp16"}}
 CUDA_MANIFEST = "cuda_manifest.json"
 CUDA_SCHEMA = "nvcr.cuda-bundle.v1"
 CUDA_TABLES = {"dcvcrt": RUNTIME_ASSETS, "dcvcuf": ("tables.bin",)}
+CUDA_NUMERICS = ("nvcr.fx.v1", "nvcr.fx.v2")
+# A bundle for nvcr.fx.v2 also has these as programs for the exact kernels, though they are not normative.
+FX_V2_STAGES = ("p_encode", "p_display")
 # One archive per codec, in a release and a catalog of their own: installers refuse a whole engine
 # catalog if one entry has no GPU, CUDA and TensorRT version.
 CUDA_ASSET_RELEASE = "engine-assets-cuda"
@@ -403,6 +406,17 @@ def mlvc_bundle_files(root: Path, checksums: dict[str, str]) -> set[str]:
     return files
 
 
+def fx_program_data(path: Path) -> Path:
+    """The data of a program, which names its file and digest."""
+    data = load_json(path).get("data")
+    if not isinstance(data, dict):
+        raise ValidationError(f"{path.name} names no data")
+    file = path.parent / safe_bundle_name(str(data.get("file")), path)
+    if not file.is_file() or sha256(file) != data.get("sha256"):
+        raise ValidationError(f"{file.name} is not the data of {path.name}")
+    return file
+
+
 def validate_fx_programs(root: Path, backend: str) -> None:
     """normative/ must have every program, each with the data it names."""
     normative = root / "normative"
@@ -411,13 +425,7 @@ def validate_fx_programs(root: Path, backend: str) -> None:
     if missing:
         raise ValidationError(f"normative/ is incomplete; missing={missing}")
     for stage in FX_STAGES[backend]:
-        path = normative / f"{stage}.fxprog.json"
-        data = load_json(path).get("data")
-        if not isinstance(data, dict):
-            raise ValidationError(f"normative/{path.name} names no data")
-        file = normative / safe_bundle_name(str(data.get("file")), path)
-        if not file.is_file() or sha256(file) != data.get("sha256"):
-            raise ValidationError(f"normative/{file.name} is not the data of {path.name}")
+        fx_program_data(normative / f"{stage}.fxprog.json")
 
 
 def bundle_backend(manifest: dict[str, Any]) -> str:
@@ -551,13 +559,14 @@ def validate_engine_bundle(root: Path) -> dict[str, Any]:
     return manifest
 
 
-def cuda_bundle_files(backend: str) -> set[str]:
+def cuda_bundle_files(backend: str, numerics: str = CUDA_NUMERICS[0]) -> set[str]:
     """Files the manifest of a cuda bundle lists."""
     return {
         *CUDA_TABLES[backend],
         *FP16_PACKS[backend],
         "normative/fx_entropy.json",
         *(f"normative/{stage}.fxprog.json" for stage in FX_STAGES[backend]),
+        *(f"{stage}.fxprog.json" for stage in FX_V2_STAGES if numerics == "nvcr.fx.v2"),
     }
 
 
@@ -567,13 +576,14 @@ def validate_cuda_bundle(root: Path) -> dict[str, Any]:
         raise ValidationError(f"{CUDA_MANIFEST} must use {CUDA_SCHEMA}")
     backend = MODEL_BACKENDS.get(str(manifest.get("model_profile_id")))
     if backend not in CUDA_TABLES:
-        raise ValidationError(f"{CUDA_MANIFEST} names no model with nvcr.fx.v1 programs")
-    if manifest.get("numerics_profile") != "nvcr.fx.v1":
-        raise ValidationError(f"{CUDA_MANIFEST} must select nvcr.fx.v1")
+        raise ValidationError(f"{CUDA_MANIFEST} names no model with exact programs")
+    numerics = manifest.get("numerics_profile")
+    if numerics not in CUDA_NUMERICS:
+        raise ValidationError(f"{CUDA_MANIFEST} must select one of {', '.join(CUDA_NUMERICS)}")
     if manifest.get("shape_profile") != "any":
         raise ValidationError(f"{CUDA_MANIFEST} must allow pictures of any size")
     files = manifest.get("files")
-    expected = cuda_bundle_files(backend)
+    expected = cuda_bundle_files(backend, numerics)
     if not isinstance(files, dict) or set(files) != expected:
         listed = set(files) if isinstance(files, dict) else set()
         raise ValidationError(
@@ -585,6 +595,11 @@ def validate_cuda_bundle(root: Path) -> dict[str, Any]:
         if not path.is_file() or sha256(path) != digest:
             raise ValidationError(f"SHA-256 mismatch: {name}")
     validate_fx_programs(root, backend)
+    for name in files:
+        if name.endswith(".fxprog.json") and str(load_json(root / name).get("profile", numerics)) > numerics:
+            raise ValidationError(f"{name} is not a program for {numerics}")
+        if name.endswith(".fxprog.json") and "/" not in name:
+            fx_program_data(root / name)
     if backend == "dcvcrt":
         validate_model_manifests(root, require_graphs=False)
     return manifest

@@ -41,7 +41,7 @@ void register_codec() {
             .supports_delayed_output = true,
             .min_qp = 0,
             .max_qp = 63,
-            .numerics_profiles = {numerics::native, numerics::fx_v1},
+            .numerics_profiles = {numerics::native, numerics::fx_v1, numerics::fx_v2},
             .stream_profile = payload_profile,
         },
         codec::OptionSchema{{
@@ -121,7 +121,7 @@ Result<RuntimeConfiguration> runtime_configuration(
     // provider reads it from the single artifact slot.
     configuration.artifacts.intra_engine_path = bundle;
     configuration.codec.id = codec_descriptor().id;
-    provider::select(configuration, provider.empty() ? kProviderId : provider);
+    provider::select(configuration, provider.empty() ? kProviderId : provider, bundle);
     configuration.artifacts.model_id = model_id;
     configuration.stream.bitstream_model_id = model_id;
     return configuration;

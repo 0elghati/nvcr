@@ -4,6 +4,7 @@
 #include "../common/sha256.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -21,7 +22,7 @@ Error invalid(std::string message) {
 }
 
 Error stage_failure(std::string message) {
-    return Error(ErrorCode::malformed_bitstream, "nvcr.fx.v1: " + std::move(message), std::string(subsystem));
+    return Error(ErrorCode::malformed_bitstream, "exact numerics: " + std::move(message), std::string(subsystem));
 }
 
 Result<std::int64_t> integer(const Json& object, std::string_view key) {
@@ -70,7 +71,10 @@ const std::map<std::string, Op, std::less<>> op_names{
     {"delta", Op::delta}, {"clamp", Op::clamp}, {"concat", Op::concat}, {"slice", Op::slice},
     {"pixel_shuffle", Op::pixel_shuffle}, {"pixel_unshuffle", Op::pixel_unshuffle}, {"im2col", Op::im2col},
     {"param_row", Op::param_row}, {"crop_like", Op::crop_like},
+    {"gemm8", Op::gemm8}, {"depthwise8", Op::depthwise8}, {"rescale", Op::rescale}, {"pixels", Op::pixels},
+    {"from_pixels", Op::from_pixels}, {"pad", Op::pad},
 };
+const std::map<std::string, Type, std::less<>> type_names{{"int32", Type::int32}, {"wide", Type::wide}, {"byte", Type::byte}};
 
 std::size_t input_count(Op op) {
     switch (op) {
@@ -81,6 +85,143 @@ std::size_t input_count(Op op) {
         return 2;
     default:
         return 1;
+    }
+}
+
+std::int64_t highest(Type type) { return type == Type::int32 ? stored_max : type == Type::wide ? wide_max : 127; }
+std::int64_t lowest(Type type) { return type == Type::int32 ? -stored_max : type == Type::wide ? wide_min : -128; }
+
+bool moderate(const std::vector<float>& values) {
+    return std::all_of(values.begin(), values.end(), [](float v) { return std::fabs(v) <= gemm8_reach; });
+}
+
+// The ops of nvcr.fx.v2.
+Result<void> parse_on_bytes(const Json& json, const Program& program, const std::string& data, Node& node) {
+    const auto type = [&](std::size_t k) { return program.type(node.inputs[k]); };
+    const auto out = program.type(node.output);
+    const auto channels = static_cast<std::size_t>(program.tensor_channels[node.output]);
+    if (node.op == Op::pixels) {
+        auto factor = small(json, "factor", 4, 16);
+        auto starts = array<std::int32_t>(json, "starts", data);
+        if (!factor) return factor.error();
+        if (!starts) return starts.error();
+        const auto f = factor.value(), given = program.tensor_channels[node.inputs[0]];
+        const bool alike = std::all_of(node.inputs.begin(), node.inputs.end(), [&](std::size_t id) {
+            return program.type(id) == Type::byte && program.tensor_channels[id] == given;
+        });
+        const bool inside = std::all_of(starts.value().begin(), starts.value().end(), [&](std::int32_t start) {
+            return start >= 0 && start % 16 == 0 && start <= given - f * f;
+        });
+        if ((f != 4 && f != 8 && f != 16) || !alike || !inside || out != Type::int32 ||
+            channels != node.inputs.size() * starts.value().size()) {
+            return invalid("pixels parameters do not match its tensors");
+        }
+        node.pixels = {f, std::move(starts.value())};
+        return {};
+    }
+    if (node.op == Op::from_pixels || node.op == Op::pad) {
+        const bool pad = node.op == Op::pad;
+        auto factor = small(json, "factor", pad ? 2 : 4, 16);
+        if (!factor) return factor.error();
+        node.factor = factor.value();
+        const auto cells = pad ? 1U : static_cast<std::size_t>(node.factor * node.factor);
+        if ((!pad && node.factor != 4 && node.factor != 8 && node.factor != 16) || type(0) != Type::int32 ||
+            out != (pad ? Type::int32 : Type::byte) ||
+            channels != cells * static_cast<std::size_t>(program.tensor_channels[node.inputs[0]])) {
+            return invalid("from_pixels or pad parameters do not match its tensors");
+        }
+        return {};
+    }
+    if (node.op != Op::rescale) {
+        auto weights = array<std::int8_t>(json, "weights", data);
+        if (!weights) return weights.error();
+        (node.op == Op::gemm8 ? node.gemm8.weights : node.depthwise8.weights) = std::move(weights.value());
+    }
+    auto factor = array<float>(json, "factor", data);
+    auto constant = array<float>(json, "constant", data);
+    if (!factor) return factor.error();
+    if (!constant) return constant.error();
+    if (!moderate(factor.value()) || !moderate(constant.value())) return invalid("a factor or constant is too large");
+    switch (node.op) {
+    case Op::gemm8: {
+        auto& g = node.gemm8;
+        auto in = small(json, "in_channels", 1, gemm8_inputs);
+        auto rows = small(json, "out_channels", 1, 1 << 20);
+        auto group = small(json, "group", 1, 4);
+        for (const auto* check : {&in, &rows, &group}) {
+            if (!*check) return check->error();
+        }
+        g.in_channels = in.value();
+        g.out_channels = rows.value();
+        g.group = group.value();
+        g.factor = std::move(factor.value());
+        g.constant = std::move(constant.value());
+        g.curve = json.find("slope") != nullptr;
+        const auto count = static_cast<std::size_t>(g.out_channels);
+        // Which set of factors a last layer uses can depend on one more input.
+        const bool chosen = node.inputs.size() > 1U && type(node.inputs.size() - 1U) == Type::int32;
+        const auto residuals = node.inputs.size() - (chosen ? 2U : 1U);
+        if (g.curve) {
+            auto slope = array<float>(json, "slope", data);
+            auto scale = array<float>(json, "scale", data);
+            auto offset = array<float>(json, "offset", data);
+            for (const auto* check : {&slope, &scale, &offset}) {
+                if (!*check) return check->error();
+                if (!moderate(check->value())) return invalid("a slope, scale or offset is too large");
+            }
+            if (slope.value().size() != 1U) return invalid("gemm8 has one slope");
+            g.slope = slope.value()[0];
+            g.scale = std::move(scale.value());
+            g.offset = std::move(offset.value());
+        } else if (residuals > 0U) {
+            auto ratio = array<float>(json, "ratio", data);
+            if (!ratio) return ratio.error();
+            if (!moderate(ratio.value())) return invalid("a ratio is too large");
+            g.ratio = std::move(ratio.value());
+        }
+        const auto shared = g.curve ? (count + gemm8_shared - 1U) / gemm8_shared : 0U;
+        const auto one_set = count * static_cast<std::size_t>(g.in_channels);
+        const auto sets = chosen ? g.factor.size() / count : 1U;
+        if (g.group == 3 || g.out_channels % g.group != 0 || channels * static_cast<std::size_t>(g.group) != count ||
+            sets == 0U || (g.weights.size() != one_set && g.weights.size() != sets * one_set) || g.factor.size() != sets * count ||
+            g.constant.size() != sets * count || g.ratio.size() != residuals * count || g.scale.size() != shared || g.offset.size() != shared ||
+            (!g.curve && g.group != 1) || (chosen && program.tensor_channels[node.inputs.back()] != 1)) {
+            return invalid("gemm8 parameters do not match its shape");
+        }
+        const bool plain = std::all_of(node.inputs.begin() + 1, node.inputs.end() - (chosen ? 1 : 0),
+                                       [&](std::size_t id) { return program.type(id) == Type::wide; });
+        const bool last = !g.curve && out != Type::wide;  // reads all bits: of wide numbers, if it makes bytes
+        if (type(0) == Type::int32 || (last && out == Type::byte && type(0) != Type::wide) || !plain ||
+            (g.curve && out != Type::byte) || (out != Type::wide && residuals > 0U) || (chosen && !last)) {
+            return invalid("gemm8 between tensors of the wrong types");
+        }
+        return {};
+    }
+    case Op::depthwise8: {
+        auto outside = array<std::int8_t>(json, "outside", data);
+        if (!outside) return outside.error();
+        auto& d = node.depthwise8;
+        d.factor = std::move(factor.value());
+        d.constant = std::move(constant.value());
+        d.outside = std::move(outside.value());
+        if (d.weights.size() != 9U * channels || d.factor.size() != channels || d.constant.size() != channels ||
+            d.outside.size() != channels || type(0) != Type::byte || out != Type::byte) {
+            return invalid("depthwise8 parameters do not match its tensors");
+        }
+        return {};
+    }
+    default: {
+        auto& r = node.rescale;
+        r.factor = std::move(factor.value());
+        r.constant = std::move(constant.value());
+        const bool chosen = node.inputs.size() == 2U;
+        if (r.factor.empty() || r.factor.size() % channels != 0U || r.constant.size() != r.factor.size() ||
+            (!chosen && r.factor.size() != channels) ||
+            (chosen && (type(1) != Type::int32 || program.tensor_channels[node.inputs[1]] != 1))) {
+            return invalid("rescale parameters do not match its tensors");
+        }
+        return {};
+    }
     }
 }
 
@@ -100,13 +241,35 @@ Result<Node> parse_node(const Json& json, const Program& program, const std::str
         }
         node.inputs.push_back(static_cast<std::size_t>(*input.integer_value));
     }
-    const std::size_t extra = node.op == Op::gemm ? 2 : 0;  // gemm: up to two residuals
+    // Up to two residuals, or the index of a set of factors; the index of a row of scales; more pictures.
+    const std::size_t extra = node.op == Op::gemm || node.op == Op::gemm8 ? 2 : node.op == Op::rescale ? 1
+        : node.op == Op::pixels ? 63 : 0;
     if (node.inputs.size() < input_count(node.op) || node.inputs.size() > input_count(node.op) + extra) {
         return invalid("wrong number of node inputs");
     }
     auto output = small(json, "output", 0, static_cast<std::int64_t>(program.tensor_names.size()) - 1);
     if (!output) return output.error();
     node.output = static_cast<std::size_t>(output.value());
+    if (node.op >= Op::gemm8) {
+        if (auto parsed = parse_on_bytes(json, program, data, node); !parsed) return parsed.error();
+        return node;
+    }
+    // All of nvcr.fx.v1's ops are on int32. Those that only move numbers can do that with others too, which are put
+    // together in whole groups of 32 channels. Bytes and the upper bytes of wide numbers can lie side by side.
+    const auto from = program.type(node.inputs[0]), to = program.type(node.output);
+    bool fits = std::all_of(node.inputs.begin(), node.inputs.end(), [&](std::size_t id) { return program.type(id) == to; });
+    switch (node.op) {
+    case Op::concat:
+        if (to == Type::byte) fits = from != Type::int32 && program.type(node.inputs[1]) != Type::int32;
+        fits = fits && (to == Type::int32 || program.tensor_channels[node.inputs[0]] % 32 == 0);
+        break;
+    case Op::crop_like: fits = from == to; break;  // of the other input only the size matters
+    case Op::im2col: break;
+    case Op::pixel_shuffle:
+    case Op::pixel_unshuffle: fits = fits && to != Type::wide; break;
+    default: fits = fits && to == Type::int32;
+    }
+    if (!fits) return invalid("a node of nvcr.fx.v1 on tensors of the wrong types");
     const auto delta_ok = [&](int index) { return index >= -1 && index < static_cast<int>(program.delta_tables.size()); };
 
     switch (node.op) {
@@ -254,19 +417,32 @@ Result<Node> parse_node(const Json& json, const Program& program, const std::str
         node.kernel = kernel.value();
         node.stride = stride.value();
         if (node.kernel == 2 && node.stride != 2) return invalid("im2col 2x2 needs stride 2");
+        if (to != Type::int32) {
+            auto outside = array<std::int32_t>(json, "outside", data);
+            if (!outside) return outside.error();
+            node.outside = std::move(outside.value());
+            if (node.outside.size() != static_cast<std::size_t>(program.tensor_channels[node.inputs[0]]) ||
+                !within(node.outside, lowest(to), highest(to))) {
+                return invalid("im2col has the wrong numbers around its picture");
+            }
+        }
         break;
     }
     case Op::add:
     case Op::concat:
     case Op::crop_like:
+    default:
         break;
     }
     return node;
 }
 
-Tensor concat(const Tensor& a, const Tensor& b) {
-    Tensor y{a.channels + b.channels, a.height, a.width, a.values};
-    y.values.insert(y.values.end(), b.values.begin(), b.values.end());
+// Of what is wide, the `drop` lowest bits stay behind.
+Tensor concat(const Tensor& a, int drop_a, const Tensor& b, int drop_b) {
+    Tensor y{a.channels + b.channels, a.height, a.width, {}};
+    y.values.reserve(a.values.size() + b.values.size());
+    for (const auto v : a.values) y.values.push_back(v >> drop_a);
+    for (const auto v : b.values) y.values.push_back(v >> drop_b);
     return y;
 }
 
@@ -307,8 +483,8 @@ Tensor shuffle(const Tensor& x, int r, bool up) {
     return y;
 }
 
-// Channels (c, i, j) of the k x k taps; zero outside. 3x3: padding 1; 2x2: padding 0.
-Tensor im2col(const Tensor& x, int k, int stride) {
+// Channels (c, i, j) of the k x k taps; zero outside unless there are numbers for that. 3x3: padding 1; 2x2: padding 0.
+Tensor im2col(const Tensor& x, int k, int stride, const std::vector<std::int32_t>& outside) {
     const int pad = k == 3 ? 1 : 0;
     const int h = (x.height + 2 * pad - k) / stride + 1;
     const int w = (x.width + 2 * pad - k) / stride + 1;
@@ -318,6 +494,9 @@ Tensor im2col(const Tensor& x, int k, int stride) {
         for (int i = 0; i < k; ++i) {
             for (int j = 0; j < k; ++j) {
                 const auto out_c = static_cast<std::size_t>((c * k + i) * k + j);
+                if (!outside.empty()) {
+                    std::fill_n(y.values.begin() + static_cast<std::ptrdiff_t>(out_c * y.plane()), y.plane(), outside[static_cast<std::size_t>(c)]);
+                }
                 for (int oy = 0; oy < h; ++oy) {
                     for (int ox = 0; ox < w; ++ox) {
                         const int iy = oy * stride - pad + i;
@@ -339,16 +518,20 @@ Result<std::string> program_digest(const std::filesystem::path& directory, std::
     return detail::sha256_file(directory / (std::string(stage) + ".fxprog.json"), subsystem);
 }
 
-Result<Program> load_program(const std::filesystem::path& directory, std::string_view stage) {
+Result<Program> load_program(const std::filesystem::path& directory, std::string_view stage, std::string_view profile) {
     auto json = detail::json::parse_file(directory / (std::string(stage) + ".fxprog.json"), subsystem);
     if (!json) return json.error();
     const auto& root = json.value();
     const auto* format_value = root.find("format");
-    const auto* profile = root.find("profile");
+    const auto* made_for = root.find("profile");
     const auto* data_info = root.find("data");
-    if (format_value == nullptr || format_value->string_value != format || profile == nullptr ||
-        profile->string_value != "nvcr.fx.v1" || data_info == nullptr) {
-        return invalid("not an nvcr.fx-program.v1 program for nvcr.fx.v1");
+    if (format_value == nullptr || format_value->string_value != format || data_info == nullptr || made_for == nullptr ||
+        !numerics::is_fx(made_for->string_value)) {
+        return invalid("not an nvcr.fx-program.v1 program for nvcr.fx.v1 or nvcr.fx.v2");
+    }
+    const bool second = made_for->string_value == numerics::fx_v2;
+    if (second && profile != numerics::fx_v2) {
+        return invalid(std::string(stage) + " is a program for nvcr.fx.v2, not for " + std::string(profile));
     }
     const auto* file = data_info->find("file");
     const auto* sha = data_info->find("sha256");
@@ -378,8 +561,12 @@ Result<Program> load_program(const std::filesystem::path& directory, std::string
         const auto* name = tensor.find("name");
         auto channels = small(tensor, "channels", 1, 1 << 20);
         if (name == nullptr || !channels) return invalid("tensor needs a name and channels");
+        const auto* type = tensor.find("type");
+        const auto known = type == nullptr ? type_names.find("int32") : type_names.find(type->string_value);
+        if (known == type_names.end() || (known->second != Type::int32 && !second)) return invalid("tensor of an unknown type");
         program.tensor_names.push_back(name->string_value);
         program.tensor_channels.push_back(channels.value());
+        program.tensor_types.push_back(known->second);
     }
     for (const auto* key : {"inputs", "outputs"}) {
         const auto* list = root.find(key);
@@ -411,6 +598,7 @@ Result<Program> load_program(const std::filesystem::path& directory, std::string
     for (const auto& json_node : nodes->array_value) {
         auto node = parse_node(json_node, program, data);
         if (!node) return node.error();
+        if (node.value().op >= Op::gemm8 && !second) return invalid("an op of nvcr.fx.v2 in a program for nvcr.fx.v1");
         program.nodes.push_back(std::move(node.value()));
     }
     return program;
@@ -443,8 +631,9 @@ Result<std::vector<Tensor>> run(const Program& program, std::span<const Tensor> 
         if (x.channels != program.tensor_channels[id] || x.values.size() != static_cast<std::size_t>(x.channels) * x.plane()) {
             return invalid(program.name + ": input " + program.tensor_names[id] + " has the wrong shape");
         }
+        const auto type = program.type(id);
         for (const auto v : x.values) {
-            if (v > stored_max || v < -stored_max) return stage_failure(program.name + ": input value out of range");
+            if (v > highest(type) || v < lowest(type)) return stage_failure(program.name + ": input value out of range");
         }
         tensors[id] = x;
     }
@@ -455,7 +644,22 @@ Result<std::vector<Tensor>> run(const Program& program, std::span<const Tensor> 
             in.push_back(&*tensors[id]);
         }
         const Tensor& x = *in[0];
-        const bool sized = node.op == Op::gemm || node.op == Op::add || node.op == Op::concat;
+        const bool sized = node.op == Op::gemm || node.op == Op::gemm8 || node.op == Op::add || node.op == Op::concat ||
+            node.op == Op::pixels;
+        // Which row or set of parameters a node uses, where one more input says so.
+        const bool chosen = (node.op == Op::rescale || node.op == Op::gemm8) && in.size() > 1U &&
+            program.type(node.inputs.back()) == Type::int32;
+        std::size_t set = 0;
+        if (chosen) {
+            const auto rows = (node.op == Op::gemm8 ? node.gemm8.factor.size() : node.rescale.factor.size()) /
+                static_cast<std::size_t>(program.tensor_channels[node.output]);
+            const std::int32_t row = in.back()->values.size() == 1U ? in.back()->values[0] : -1;
+            if (row < 0 || static_cast<std::size_t>(row) >= rows) {
+                return stage_failure(program.name + ": qp outside the parameter table");
+            }
+            set = static_cast<std::size_t>(row);
+            in.pop_back();
+        }
         for (const auto* t : in) {
             if (sized && (t->height != x.height || t->width != x.width)) {
                 return invalid(program.name + ": node inputs differ in size");
@@ -520,7 +724,11 @@ Result<std::vector<Tensor>> run(const Program& program, std::span<const Tensor> 
         case Op::sat_table: y = sat_table(x, node.table, static_cast<std::int32_t>(node.hi)); break;
         case Op::delta: y = delta(x, program.delta_tables[static_cast<std::size_t>(node.delta_table)]); break;
         case Op::clamp: y = clamp(x, static_cast<std::int32_t>(node.lo), static_cast<std::int32_t>(node.hi)); break;
-        case Op::concat: y = concat(x, *in[1]); break;
+        case Op::concat: {
+            const auto drop = [&](std::size_t k) { return program.type(node.inputs[k]) == program.type(node.output) ? 0 : 4; };
+            y = concat(x, drop(0), *in[1], drop(1));
+            break;
+        }
         case Op::slice: y = slice(x, node.begin, node.end); break;
         case Op::pixel_shuffle:
         case Op::pixel_unshuffle: {
@@ -532,7 +740,34 @@ Result<std::vector<Tensor>> run(const Program& program, std::span<const Tensor> 
             y = shuffle(x, r, up);
             break;
         }
-        case Op::im2col: y = im2col(x, node.kernel, node.stride); break;
+        case Op::im2col: y = im2col(x, node.kernel, node.stride, node.outside); break;
+        case Op::gemm8:
+            if (x.channels != node.gemm8.in_channels) return invalid(program.name + ": gemm8 input channels");
+            for (std::size_t r = 1; r < in.size(); ++r) {
+                if (in[r]->channels != node.gemm8.out_channels) return invalid(program.name + ": residual channels");
+            }
+            y = gemm8(node.gemm8, set, x, program.type(node.inputs[0]), program.type(node.output),
+                      std::span<const Tensor* const>(in).subspan(1));
+            break;
+        case Op::depthwise8:
+            if (x.channels != program.tensor_channels[node.output]) return invalid(program.name + ": depthwise8 channels");
+            y = depthwise8(node.depthwise8, x);
+            break;
+        case Op::pixels:
+            for (const auto* t : in) {
+                if (t->channels != program.tensor_channels[node.inputs[0]]) return invalid(program.name + ": pixels channels");
+            }
+            y = pixels(node.pixels, in);
+            break;
+        case Op::from_pixels:
+            if (x.height % node.factor != 0 || x.width % node.factor != 0) return invalid(program.name + ": from_pixels size");
+            y = from_pixels(x, node.factor);
+            break;
+        case Op::pad: y = pad(x, node.factor); break;
+        case Op::rescale:
+            if (x.channels != program.tensor_channels[node.output]) return invalid(program.name + ": rescale channels");
+            y = rescale(node.rescale, set, x, program.type(node.inputs[0]), program.type(node.output));
+            break;
         }
         if (!y) return y.error();
         if (y.value().channels != program.tensor_channels[node.output]) {

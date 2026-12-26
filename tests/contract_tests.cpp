@@ -439,8 +439,8 @@ void numerics_profile_contract() {
     if (auto dcvcrt = registry.find_codec("dcvc-rt")) {
         expect(dcvcrt->capabilities.numerics_profiles ==
                    std::vector<std::string_view>{nvcr::numerics::native, nvcr::numerics::intconv_v1,
-                                                 nvcr::numerics::fx_v1},
-               "dcvc-rt declares native (its default), nvcr.intconv.v1 and nvcr.fx.v1");
+                                                 nvcr::numerics::fx_v1, nvcr::numerics::fx_v2},
+               "dcvc-rt declares native (its default), nvcr.intconv.v1, nvcr.fx.v1 and nvcr.fx.v2");
     }
 
     nvcr::RuntimeConfiguration configuration;

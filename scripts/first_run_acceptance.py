@@ -865,7 +865,7 @@ cd {CASES}/repair/bundles/dcvcuf/cuda/any/*
             ("no usable GPU", f"CUDA_VISIBLE_DEVICES= {encode} -o {CASES}/no-gpu.nvcr",
              ("no CUDA-capable device",), f"{CASES}/no-gpu.nvcr"),
             ("native numerics", f"{encode} --numerics native -o {CASES}/native.nvcr",
-             ("the cuda provider runs nvcr.fx.v1 only",), f"{CASES}/native.nvcr"),
+             ("the cuda provider runs nvcr.fx.v1 and nvcr.fx.v2 only",), f"{CASES}/native.nvcr"),
             ("damaged stream", f"head -c 200 {WORK}/small-dcvc-uf.nvcr >{CASES}/short.nvcr\n"
              f"{PREFIX}/bin/nvcr decode --codec dcvc-uf -i {CASES}/short.nvcr -o {CASES}/short.yuv",
              ("malformed bitstream",), f"{CASES}/none"),

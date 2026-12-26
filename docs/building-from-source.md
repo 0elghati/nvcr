@@ -101,7 +101,7 @@ provider decodes on another without an error but reconstructs the wrong frames.
 
 ## CUDA build without TensorRT (experimental)
 
-The `cuda` provider runs DCVC-RT and DCVC-UF under `nvcr.fx.v1` on NVCR's own kernels.
+The `cuda` provider runs DCVC-RT and DCVC-UF under the exact profiles on NVCR's own kernels.
 Building it needs the CUDA toolkit (12.x, for `portable` 12.8); running it needs only an NVIDIA driver and a GPU
 from Ampere (SM 8.0) on:
 

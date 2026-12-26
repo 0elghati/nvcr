@@ -45,8 +45,8 @@ public:
         const RuntimeConfiguration& configuration,
         std::shared_ptr<provider::experimental::IProviderSession>
             provider_session) override {
-        // Under nvcr.fx.v1 one provider-neutral flow serves every provider that implements it.
-        if (configuration.codec.numerics_profile == numerics::fx_v1) {
+        // Under nvcr.fx.v1 and v2 one provider-neutral flow serves every provider that implements them.
+        if (numerics::is_fx(configuration.codec.numerics_profile)) {
             auto backend = make_fx_backend(std::move(provider_session));
             if (!backend) return backend.error();
             return make_sessions(configuration, std::move(backend.value()));
