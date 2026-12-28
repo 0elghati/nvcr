@@ -213,6 +213,66 @@ Add `--numerics nvcr.fx.v1` when encoding for an exact stream.
 
 ## Results
 
+### Speed by provider
+
+Pictures per second on an RTX 4070. **These are the speeds on record, not one campaign:** compare rows only where the
+settings are the same. "Exact" is `nvcr.fx.v1`, and "n/a" means that no speed is on record.
+
+| Codec | Provider | Numerics | 1080p encode | 1080p decode | 720p encode | 720p decode | QP, keyframes |
+|---|---|---|---:|---:|---:|---:|---|
+| DCVC-RT | `tensorrt`, plans ([record][speed-rt]) | native | 52 | 57 | 125 | 137 | 21, every 100 |
+| | `tensorrt`, [FP16 programs](docs/spec/fp16-pack.md) ([record][speed-rt]) | native | 107 | 98 | 237 | 215 | 21, every 100 |
+| | `cuda`, the same programs ([record][speed-rt-cuda]) | native | 102 | 90 | n/a | n/a | 42, every 97 |
+| | `tensorrt` ([record][speed-exact]) | exact | 59 | 57 | 135 | 130 | 21, every 32 |
+| | `cuda` ([record][speed-exact]) | exact | 59 | 57 | 135 | 129 | 21, every 32 |
+| | `onnxruntime` | any | n/a | n/a | n/a | n/a | |
+| | None: Microsoft's PyTorch code ([encode][speed-python], [decode][speed-matched]) | native | 52 | 45 | n/a | 105 | 21, every 100 |
+| DCVC-UF | `dcvcuf-upstream-cuda`, Microsoft's kernels ([record][speed-uf]) | native | 157–160 | 123–124 | n/a | n/a | 32, one in 100 |
+| | `tensorrt` ([record][speed-uf]) | native | 112–113 | 89 | n/a | n/a | 32, one in 100 |
+| | `cuda` | native | not supported | not supported | not supported | not supported | |
+| | `tensorrt` ([record][speed-uf-exact]) | exact | 141 | 125 | 311 | 281 | 21, every 96 |
+| | `tensorrt` ([record][speed-exact]) | exact | 121 | 110 | 272 | 249 | 21, every 32 |
+| | `cuda` ([record][speed-exact]) | exact | 121 | 110 | 270 | 252 | 21, every 32 |
+| | `onnxruntime` | any | n/a | n/a | n/a | n/a | |
+| | None: Microsoft's PyTorch code | native | n/a | n/a | n/a | n/a | |
+
+- Most rows are the codec time that `nvcr` prints. Native DCVC-RT on `cuda` is the time of the whole process without its
+  start; measured that way, `tensorrt` with the same programs reaches 104 and 89.
+- The PyTorch rows wait for the GPU after every picture. Encoding converts chroma on the GPU, not on the CPU as upstream
+  does.
+- For DCVC-UF at 1080p Microsoft's own timer reads 253 and 183. It covers only the calls that compress and decompress, so
+  it does not compare with these rows ([record][speed-uf-timer]).
+
+Other devices, and MLVC, which has no 720p or 1080p model:
+
+| Device | Codec | Provider | Numerics | Sizes | Encode | Decode |
+|---|---|---|---|---|---:|---:|
+| Jetson Orin Nano Super | DCVC-RT | `cuda` ([record][speed-orin]) | exact | 1080p / 720p | 6.4 / 14.3 | 6.3 / 13.9 |
+| | DCVC-UF | `cuda` ([record][speed-orin]) | exact | 1080p / 720p | 13.5 / 31.5 | 12.2 / 28.1 |
+| Jetson Orin | DCVC-RT | `tensorrt`, September 2026 ([record][speed-orin-matched]) | native | 1080p / 720p | 5.6 / 12.8 | 6.4 / 14.1 |
+| | DCVC-RT | None: Microsoft's PyTorch code ([record][speed-orin-python]) | native | 1080p / 720p | n/a | 6.2 / 13.5 |
+| RTX 5060 Laptop | MLVC | `tensorrt` ([record][speed-mlvc]) | native | 960x540 / 640x360 | 160 / 304 | 174–176 / 337–367 |
+| Processor of the same laptop | MLVC | `onnxruntime` ([record][speed-mlvc]) | native | 960x540 / 640x360 | 6.5 / 20 | 8.7–8.8 / 13–15 |
+| Galaxy S25, NPU | MLVC | `onnxruntime` with QNN ([record][speed-mlvc-npu]) | native | 960x540 / 640x360 | 123–138 / 270–320 | 111–118 / 242–303 |
+| | DCVC-RT | `onnxruntime` with QNN ([record][speed-rt-npu]) | native | 640x360 | 4.0 | 4.9 |
+
+[speed-rt]: evidence/dcvcrt-fp16-programs-rtx4070-20261224.md#speed
+[speed-rt-cuda]: evidence/cuda-native-dcvcrt-rtx4070-20261228.md#time
+[speed-exact]: evidence/cuda-provider-rtx4070-20261224.md#speed
+[speed-python]: evidence/dcvcrt-upstream-gap-rtx4070-20261223.md#speed
+[speed-matched]: results/rtx4070/measurement/condition-statistics.csv
+[speed-uf]: evidence/phase-c11-dcvcuf-tensorrt-20261102.md#1080p-speed-rtx-4070-idle-1080p-bundle-builder-level-5
+[speed-uf-timer]: evidence/phase-c7-dcvcuf-export-20261031.md
+[speed-uf-exact]: evidence/fx-dcvcuf-ahead-rtx4070-20261224.md#speed
+[speed-orin]: evidence/cuda-provider-orin-20261226.md#speed
+[speed-orin-matched]: results/jetson-orin/measurement/condition-statistics.csv
+[speed-orin-python]: results/jetson-orin/measurement/python-reference/condition-statistics.csv
+[speed-mlvc]: evidence/phase-c12-mlvc-tensorrt-20261104.md#phase-3-speed-diagnostic
+[speed-mlvc-npu]: evidence/phase-c10-mlvc-codec-20261102.md
+[speed-rt-npu]: evidence/phase-c9-snapdragon-qnn-20261101.md#npu-throughput-per-resolution
+
+### Matched comparison with Python
+
 The matched evaluation compares NVCR/TensorRT FP16 with Python/PyTorch FP16
 on RTX 4070 and Jetson Orin. Each platform covers 6 resolutions, QPs
 0/21/42/63 and GOPs 1/30/100, with 10 independent process executions per
