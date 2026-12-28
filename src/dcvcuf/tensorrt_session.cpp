@@ -51,16 +51,6 @@ Result<void> check(cudaError_t status, const char* operation) {
 
 int ceil_to(int value, int multiple) { return (value + multiple - 1) / multiple * multiple; }
 
-nvinfer1::Dims dims(int channels, int height, int width) {
-    nvinfer1::Dims shape{};
-    shape.nbDims = 4;
-    shape.d[0] = 1;
-    shape.d[1] = channels;
-    shape.d[2] = height;
-    shape.d[3] = width;
-    return shape;
-}
-
 int channels(const DeviceTensor& tensor) { return static_cast<int>(tensor.shape.d[1]); }
 int height(const DeviceTensor& tensor) { return static_cast<int>(tensor.shape.d[2]); }
 int width(const DeviceTensor& tensor) { return static_cast<int>(tensor.shape.d[3]); }
@@ -238,7 +228,7 @@ private:
         w16_ = ceil_to(width_, 16) / 16;
         const auto host_masks = masks(h16_, w16_);
         for (std::size_t step = 0; step < 4; ++step) {
-            auto mask = trt::allocate_device_tensor("mask", dims(ch_y, h16_, w16_));
+            auto mask = trt::allocate_device_tensor("mask", trt::make_dims(ch_y, h16_, w16_));
             if (!mask) return mask.error();
             auto copied = trt::copy_async(mask.value().storage.data, host_masks[step].data(),
                                           host_masks[step].size(), cudaMemcpyHostToDevice,
@@ -247,7 +237,7 @@ private:
             masks_[step] = std::move(mask.value());
         }
         auto scratch = trt::allocate_device_tensor(
-            "scratch", dims(1, 1, glue::conditional_scratch_ints * 2));
+            "scratch", trt::make_dims(1, 1, glue::conditional_scratch_ints * 2));
         if (!scratch) return scratch.error();
         scratch_ = std::move(scratch.value());
         auto ones = upload_row(std::vector<Half>(ch_y, 0x3c00), "ones");
@@ -265,7 +255,7 @@ private:
     int* scratch() const { return static_cast<int*>(scratch_->storage.data); }
 
     Result<DeviceTensor> tensor(const char* name, int c, int h, int w) {
-        return trt::allocate_device_tensor(name, dims(c, h, w));
+        return trt::allocate_device_tensor(name, trt::make_dims(c, h, w));
     }
 
     Result<DeviceTensor> upload_row(const std::vector<Half>& row, const char* name) {
@@ -353,7 +343,7 @@ private:
     Result<void> observe(diag::Direction direction, const char* name, const DeviceTensor& value) {
         auto* sink = diag::observer();
         if (sink == nullptr) return {};
-        std::array<std::int64_t, nvinfer1::Dims::MAX_DIMS> shape{};
+        std::array<std::int64_t, trt::Dims::MAX_DIMS> shape{};
         std::size_t elements = 1;
         for (int axis = 0; axis < value.shape.nbDims; ++axis) {
             shape[static_cast<std::size_t>(axis)] = value.shape.d[axis];

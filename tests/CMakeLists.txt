@@ -376,6 +376,15 @@ if(NVCR_ENABLE_CUDA)
         add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
     endif()
 
+    add_executable(nvcr_cuda_ops_tests cuda_ops_tests.cpp)
+    target_include_directories(
+        nvcr_cuda_ops_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/dcvcrt/backend/cuda"
+            "${PROJECT_SOURCE_DIR}/src/dcvcrt")
+    target_link_libraries(nvcr_cuda_ops_tests PRIVATE NVCR::nvcr ${NVCR_CUDA_RUNTIME})
+    nvcr_set_project_warnings(nvcr_cuda_ops_tests)
+    add_test(NAME nvcr_cuda_ops COMMAND nvcr_cuda_ops_tests)
+
     # How a bundle selects the cuda provider and what that refuses, without a GPU. NVCR_CUDA_BUNDLE_DIRS (optional):
     # bundles of scripts/backends/cuda_bundle.py, in which pictures of several sizes make a round trip on the GPU.
     add_executable(nvcr_cuda_provider_tests cuda_provider_tests.cpp)
@@ -407,15 +416,6 @@ if(NVCR_ENABLE_CUDA)
 endif()
 
 if(NVCR_ENABLE_TENSORRT)
-    add_executable(nvcr_cuda_ops_tests cuda_ops_tests.cpp)
-    target_include_directories(
-        nvcr_cuda_ops_tests PRIVATE
-            "${PROJECT_SOURCE_DIR}/src/dcvcrt/backend/tensorrt"
-            "${PROJECT_SOURCE_DIR}/src/dcvcrt")
-    target_link_libraries(nvcr_cuda_ops_tests PRIVATE NVCR::nvcr CUDA::cudart)
-    nvcr_set_project_warnings(nvcr_cuda_ops_tests)
-    add_test(NAME nvcr_cuda_ops COMMAND nvcr_cuda_ops_tests)
-
     add_executable(nvcr_tensorrt_engine_tests tensorrt_engine_tests.cpp)
     target_link_libraries(nvcr_tensorrt_engine_tests PRIVATE NVCR::nvcr)
     nvcr_set_project_warnings(nvcr_tensorrt_engine_tests)

@@ -15,10 +15,6 @@
 
 namespace nvcr::tensorrt {
 
-thread_local bool cuda_graphs_allowed = false;
-thread_local std::string_view allocation_owner_id;
-thread_local DeviceScratchArena* active_scratch_arena = nullptr;
-
 Result<ContextPolicy> determine_context_policy(const RuntimeConfiguration& configuration) {
     if (configuration.provider.tensorrt_execution_mode ==
         TensorRTExecutionMode::low_memory) {
@@ -75,7 +71,6 @@ std::string_view context_policy_name(ContextPolicy policy) noexcept {
     return "unknown";
 }
 
-
 Result<nvinfer1::IExecutionContext*> acquire_context(EngineInstance& instance) {
     if (!instance.low_memory_mode) {
         if (!instance.context) {
@@ -111,7 +106,6 @@ Result<nvinfer1::IExecutionContext*> acquire_context(EngineInstance& instance) {
 Error backend_error(std::string message) {
     return Error(ErrorCode::backend_error, std::move(message), std::string(subsystem));
 }
-
 
 Result<std::vector<std::byte>> read_binary(const fs::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
@@ -533,7 +527,6 @@ Result<EngineManifest> validate_engine_manifest(
     return std::move(manifest.value());
 }
 
-
 std::string dimensions_string(const nvinfer1::Dims& dimensions) {
     std::string output;
     for (std::int32_t index = 0; index < dimensions.nbDims; ++index) {
@@ -624,34 +617,6 @@ Result<EngineInstance> load_engine(
     return EngineInstance{path, std::move(engine), nullptr, {}};
 }
 
-
-Result<CudaAllocation> allocate_cuda_scratch(std::size_t bytes) {
-    if (active_scratch_arena != nullptr && active_scratch_arena->initialized()) {
-        auto allocation = active_scratch_arena->allocate(bytes);
-        if (allocation) return allocation;
-    }
-    return allocate_cuda(bytes);
-}
-
-Result<std::size_t> tensor_bytes(
-    const nvinfer1::Dims& shape, session_api::TensorDataType data_type) {
-    std::size_t elements = 1;
-    for (std::int32_t index = 0; index < shape.nbDims; ++index) {
-        if (shape.d[index] <= 0) return backend_error("TensorRT produced an unresolved shape");
-        const auto dimension = static_cast<std::size_t>(shape.d[index]);
-        if (elements > std::numeric_limits<std::size_t>::max() / dimension) {
-            return backend_error("TensorRT tensor size overflow");
-        }
-        elements *= dimension;
-    }
-    const auto element_bytes = tensor_element_bytes(data_type);
-    if (element_bytes == 0U) return backend_error("TensorRT tensor data type is unsupported");
-    if (elements > std::numeric_limits<std::size_t>::max() / element_bytes) {
-        return backend_error("TensorRT tensor byte size overflow");
-    }
-    return elements * element_bytes;
-}
-
 Result<void> warm_up_engine(
     EngineInstance& instance, const TensorRTStageSpec& specification, cudaStream_t stream) {
     auto context_result = acquire_context(instance);
@@ -679,7 +644,7 @@ Result<void> warm_up_engine(
     for (const auto& tensor : specification.tensors) {
         const std::string name(tensor.name);
         const auto shape = context->getTensorShape(name.c_str());
-        auto bytes = tensor_bytes(shape, tensor.data_type);
+        auto bytes = tensor_bytes(device_shape(shape), tensor.data_type);
         if (!bytes) return bytes.error();
         auto allocation = allocate_cuda(bytes.value());
         if (!allocation) return allocation.error();
@@ -705,38 +670,6 @@ Result<void> warm_up_engine(
     if (instance.low_memory_mode) instance.context.reset();
     return {};
 }
-
-
-const DeviceTensor* find_device_tensor(
-    std::span<const DeviceTensor* const> tensors, std::string_view name) {
-    for (const auto* tensor : tensors) {
-        if (tensor != nullptr && tensor->name == name) return tensor;
-    }
-    return nullptr;
-}
-
-Result<DeviceTensor> allocate_device_tensor(
-    std::string name, nvinfer1::Dims shape, session_api::TensorDataType data_type) {
-    auto bytes = tensor_bytes(shape, data_type);
-    if (!bytes) return bytes.error();
-    auto storage = allocate_cuda(bytes.value());
-    if (!storage) return storage.error();
-    return DeviceTensor{
-        std::move(name), shape,
-        DeviceTensor::Storage(std::move(storage.value())), data_type};
-}
-
-Result<DeviceTensor> allocate_device_tensor_scratch(
-    std::string name, nvinfer1::Dims shape, session_api::TensorDataType data_type) {
-    auto bytes = tensor_bytes(shape, data_type);
-    if (!bytes) return bytes.error();
-    auto storage = allocate_cuda_scratch(bytes.value());
-    if (!storage) return storage.error();
-    return DeviceTensor{
-        std::move(name), shape,
-        DeviceTensor::Storage(std::move(storage.value())), data_type};
-}
-
 
 Result<void> enqueue_engine(
     EngineInstance& instance, nvinfer1::IExecutionContext& context,
@@ -823,7 +756,7 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
                                  " missing device input " + std::string(tensor.name));
         }
         const std::string name(tensor.name);
-        if (!context->setInputShape(name.c_str(), input->shape)) {
+        if (!context->setInputShape(name.c_str(), plan_shape(input->shape))) {
             return backend_error(std::string(specification.filename) +
                                  " rejected device input shape for " + name);
         }
@@ -836,7 +769,7 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
         if (tensor.mode == nvinfer1::TensorIOMode::kINPUT) {
             continue;
         }
-        const auto shape = context->getTensorShape(name.c_str());
+        const auto shape = device_shape(context->getTensorShape(name.c_str()));
         auto output = output_storage == EngineOutputStorage::scratch ?
             allocate_device_tensor_scratch(name, shape, tensor.data_type) :
             allocate_device_tensor(name, shape, tensor.data_type);
@@ -892,12 +825,8 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
     std::span<const DeviceTensor* const> inputs,
     EngineOutputStorage output_storage,
     std::span<const std::string_view> wanted) {
-    if (const auto program = std::dynamic_pointer_cast<const cuda::Fp16Stage>(stage)) {
-        if (program->owner_id() != owner_id_) {
-            return Error(ErrorCode::invalid_argument, "TensorRT stage belongs to another provider session",
-                         std::string(subsystem));
-        }
-        return run_fp16_stage(*program, inputs, output_storage, wanted);
+    if (std::dynamic_pointer_cast<const cuda::Fp16Stage>(stage)) {
+        return ProgramSession::run_stage(stage, inputs, output_storage, wanted);
     }
     if (const auto exact = std::dynamic_pointer_cast<const TensorRTExactStage>(stage)) {
         if (exact->owner_id() != owner_id_) {
@@ -914,15 +843,6 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_stage(
             std::string(subsystem));
     }
     return run_stage(concrete->engine_index(), inputs, output_storage);
-}
-
-Result<std::vector<DeviceTensor>> run_device_stage(
-    TensorRTExecutionSession& session,
-    const session_api::ExecutableStage& stage,
-    std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage,
-    std::span<const std::string_view> wanted) {
-    return session.run_stage(stage, inputs, output_storage, wanted);
 }
 
 Result<session_api::Completion> TensorRTExecutionSession::submit(
@@ -1281,58 +1201,6 @@ Result<session_api::ExecutableStage> TensorRTExecutionSession::load_exact_stage(
     return session_api::ExecutableStage(stage);
 }
 
-Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_fp16_stage(
-    const cuda::Fp16Stage& stage,
-    std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage,
-    std::span<const std::string_view> wanted) {
-    const auto& program = stage.program();
-    std::vector<cuda::Fp16Tensor> given;
-    for (const auto* input : inputs) {
-        const auto& shape = input->shape;
-        if (shape.nbDims != 4 || shape.d[0] != 1 || input->data_type != session_api::TensorDataType::float16) {
-            return backend_error(program.name + " needs rank-4 batch-1 FP16 inputs");
-        }
-        given.push_back({input->name, static_cast<int>(shape.d[1]),
-                         {static_cast<int>(shape.d[2]), static_cast<int>(shape.d[3])}, input->storage.data});
-    }
-    std::vector<std::string_view> names(wanted.begin(), wanted.end());
-    if (names.empty()) {
-        for (const auto id : program.outputs) names.push_back(program.tensor_names[id]);
-    }
-    auto extents = stage.executor().extents(program, given, names);
-    if (!extents) return extents.error();
-    std::vector<DeviceTensor> outputs;
-    std::vector<cuda::Fp16Tensor> views;
-    for (std::size_t index = 0; index < names.size(); ++index) {
-        const auto& extent = extents.value()[index];
-        const int channels = program.channels[program.find(names[index])];
-        const auto shape = make_dims(channels, extent.height, extent.width);
-        auto output = output_storage == EngineOutputStorage::scratch ?
-            allocate_device_tensor_scratch(std::string(names[index]), shape) :
-            allocate_device_tensor(std::string(names[index]), shape);
-        if (!output) return output.error();
-        views.push_back({names[index], channels, extent, output.value().storage.data});
-        outputs.push_back(std::move(output.value()));
-    }
-
-    const bool profiled = active_profiler != nullptr && active_profiler->enabled();
-    std::pair<cudaEvent_t, cudaEvent_t> events{};
-    if (profiled) {
-        auto created = create_profile_events("cudaEventCreate program profile");
-        if (!created) return created.error();
-        events = created.value();
-        static_cast<void>(cudaEventRecord(events.first, stream_));
-    }
-    auto ran = stage.executor().run(program, given, views);
-    if (profiled) {
-        static_cast<void>(cudaEventRecord(events.second, stream_));
-        active_profiler->record_cuda_stage(program.name + ".fp16", events.first, events.second);
-    }
-    if (!ran) return ran.error();
-    return outputs;
-}
-
 Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_exact_stage(
     const TensorRTExactStage& stage,
     std::span<const DeviceTensor* const> inputs,
@@ -1358,12 +1226,7 @@ Result<std::vector<DeviceTensor>> TensorRTExecutionSession::run_exact_stage(
     outputs.reserve(program.outputs.size());
     for (std::size_t slot = 0; slot < program.outputs.size(); ++slot) {
         const auto& extent = output_extents.value()[slot];
-        nvinfer1::Dims shape{};
-        shape.nbDims = 4;
-        shape.d[0] = 1;
-        shape.d[1] = extent.channels;
-        shape.d[2] = extent.height;
-        shape.d[3] = extent.width;
+        const auto shape = make_dims(extent.channels, extent.height, extent.width);
         const auto& name = program.tensor_names[program.outputs[slot]];
         auto output = output_storage == EngineOutputStorage::scratch ?
             allocate_device_tensor_scratch(name, shape) : allocate_device_tensor(name, shape);
@@ -1510,10 +1373,7 @@ Result<session_api::ExecutableStage> TensorRTExecutionSession::load_validated_st
 Result<void> TensorRTExecutionSession::reset() {
     // Codecs that use only the generic contract finalize on their first
     // submission; before it the session has run nothing.
-    if (!initialized_) return {};
-    if (auto synchronized = ProgramSession::reset(); !synchronized) return synchronized;
-    scratch_arena_.reset();
-    return {};
+    return initialized_ ? ProgramSession::reset() : Result<void>{};
 }
 
 Result<void> TensorRTExecutionSession::initialize(
@@ -1604,7 +1464,6 @@ Result<void> TensorRTExecutionSession::finalize_stages() {
     initialized_ = true;
     return {};
 }
-
 
 provider::ProviderDescriptor provider_descriptor() {
     return {

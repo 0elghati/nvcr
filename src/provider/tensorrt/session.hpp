@@ -18,6 +18,7 @@
 #include <NvInfer.h>
 #include <cuda_runtime_api.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -42,17 +43,40 @@ inline constexpr std::string_view subsystem = "tensorrt";
 
 using cuda::active_profiler;
 using cuda::allocate_cuda;
+using cuda::allocate_device_tensor;
+using cuda::allocate_device_tensor_scratch;
 using cuda::copy_async;
 using cuda::create_profile_events;
 using cuda::cuda_error;
+using cuda::cuda_graphs_allowed;
 using cuda::CudaAllocation;
 using cuda::CudaEvent;
+using cuda::DeviceTensor;
+using cuda::Dims;
+using cuda::EngineOutputStorage;
+using cuda::find_device_tensor;
+using cuda::make_dims;
 using cuda::record_cuda_event;
 using cuda::synchronize_event;
 using cuda::synchronize_stream;
+using cuda::tensor_bytes;
 using cuda::tensor_element_bytes;
 
 [[nodiscard]] Error backend_error(std::string message);
+
+[[nodiscard]] inline Dims device_shape(const nvinfer1::Dims& shape) {
+    static_assert(Dims::MAX_DIMS == nvinfer1::Dims::MAX_DIMS);
+    Dims result{shape.nbDims, {}};
+    std::copy_n(shape.d, Dims::MAX_DIMS, result.d);
+    return result;
+}
+
+[[nodiscard]] inline nvinfer1::Dims plan_shape(const Dims& shape) {
+    nvinfer1::Dims result{};
+    result.nbDims = shape.nbDims;
+    std::copy_n(shape.d, Dims::MAX_DIMS, result.d);
+    return result;
+}
 
 class TensorRTLogger final : public nvinfer1::ILogger {
 public:
@@ -132,241 +156,9 @@ struct TensorRTStageSpec final {
     std::vector<TensorRTTensorSpec> tensors;
 };
 
-
-extern thread_local bool cuda_graphs_allowed;
-extern thread_local std::string_view allocation_owner_id;
-class DeviceScratchArena;
-extern thread_local DeviceScratchArena* active_scratch_arena;
-
-class CpuProfileScope final {
-public:
-    explicit CpuProfileScope(std::string_view name)
-        : profiler_(active_profiler),
-          enabled_(profiler_ != nullptr && profiler_->enabled()) {
-        if (enabled_) {
-            name_ = name;
-            start_ = std::chrono::steady_clock::now();
-        }
-    }
-    ~CpuProfileScope() {
-        if (!enabled_) return;
-        const auto elapsed = std::chrono::steady_clock::now() - start_;
-        profiler_->record_cpu_stage(
-            std::move(name_), std::chrono::duration<double, std::milli>(elapsed).count());
-    }
-    CpuProfileScope(const CpuProfileScope&) = delete;
-    CpuProfileScope& operator=(const CpuProfileScope&) = delete;
-
-private:
-    cuda::BackendProfiler* profiler_{};
-    std::string name_;
-    bool enabled_{};
-    std::chrono::steady_clock::time_point start_;
-};
-
-class CudaAllocationScope final {
-public:
-    CudaAllocationScope(
-        cudaStream_t stream, cuda::BackendProfiler* profiler, DeviceScratchArena* arena,
-        bool allow_cuda_graphs = false, std::string_view owner_id = {},
-        std::shared_ptr<cuda::CudaStreamOwner> stream_owner = {})
-        : stream_scope_(stream, profiler, std::move(stream_owner)),
-          previous_arena_(std::exchange(active_scratch_arena, arena)),
-          previous_cuda_graphs_allowed_(
-              std::exchange(cuda_graphs_allowed, allow_cuda_graphs)),
-          previous_owner_id_(std::exchange(allocation_owner_id, owner_id)) {}
-    ~CudaAllocationScope() {
-        active_scratch_arena = previous_arena_;
-        cuda_graphs_allowed = previous_cuda_graphs_allowed_;
-        allocation_owner_id = previous_owner_id_;
-    }
-    CudaAllocationScope(const CudaAllocationScope&) = delete;
-    CudaAllocationScope& operator=(const CudaAllocationScope&) = delete;
-
-private:
-    cuda::AllocationScope stream_scope_;
-    DeviceScratchArena* previous_arena_{};
-    bool previous_cuda_graphs_allowed_{};
-    std::string_view previous_owner_id_;
-};
-
-class DeviceScratchArena final {
-public:
-    ~DeviceScratchArena() {
-        if (data_ != nullptr) static_cast<void>(cudaFree(data_));
-    }
-    DeviceScratchArena() = default;
-    DeviceScratchArena(DeviceScratchArena&& other) noexcept
-        : data_(std::exchange(other.data_, nullptr)),
-          capacity_(std::exchange(other.capacity_, 0)),
-          reserved_(std::exchange(other.reserved_, 0)),
-          offset_(std::exchange(other.offset_, 0)) {}
-    DeviceScratchArena& operator=(DeviceScratchArena&& other) noexcept {
-        if (this != &other) {
-            if (data_ != nullptr) static_cast<void>(cudaFree(data_));
-            data_ = std::exchange(other.data_, nullptr);
-            capacity_ = std::exchange(other.capacity_, 0);
-            reserved_ = std::exchange(other.reserved_, 0);
-            offset_ = std::exchange(other.offset_, 0);
-        }
-        return *this;
-    }
-    DeviceScratchArena(const DeviceScratchArena&) = delete;
-    DeviceScratchArena& operator=(const DeviceScratchArena&) = delete;
-
-    Result<void> initialize(std::size_t byte_count) {
-        if (byte_count == 0) return {};
-        void* pointer = nullptr;
-        const auto status = cudaMalloc(&pointer, byte_count);
-        if (status != cudaSuccess) return cuda_error("cudaMalloc device scratch arena", status);
-        data_ = static_cast<std::byte*>(pointer);
-        capacity_ = byte_count;
-        reserved_ = 0;
-        offset_ = 0;
-        return {};
-    }
-
-    Result<void*> reserve(std::size_t bytes) noexcept {
-        constexpr std::size_t alignment = 256;
-        const auto aligned_bytes = (bytes + alignment - 1) & ~(alignment - 1);
-        if (data_ == nullptr || aligned_bytes > capacity_) {
-            return Error(
-                ErrorCode::resource_exhausted,
-                "device scratch arena cannot reserve TensorRT context workspace",
-                std::string(subsystem));
-        }
-        reserved_ = aligned_bytes;
-        offset_ = reserved_;
-        return data_;
-    }
-
-    void reset() noexcept { offset_ = reserved_; }
-
-    Result<CudaAllocation> allocate(std::size_t bytes) noexcept {
-        constexpr std::size_t alignment = 256;
-        const auto aligned = (offset_ + alignment - 1) & ~(alignment - 1);
-        if (data_ == nullptr || bytes > capacity_ || aligned > capacity_ - bytes) {
-            return Error(
-                ErrorCode::resource_exhausted,
-                "device scratch arena capacity exceeded",
-                std::string(subsystem));
-        }
-        offset_ = aligned + bytes;
-        return CudaAllocation(data_ + aligned, bytes, nullptr, false);
-    }
-
-    [[nodiscard]] bool initialized() const noexcept { return data_ != nullptr; }
-
-private:
-    std::byte* data_{};
-    std::size_t capacity_{};
-    std::size_t reserved_{};
-    std::size_t offset_{};
-};
-
-template <typename T>
-struct PinnedHostBuffer final {
-    ~PinnedHostBuffer() {
-        if (data != nullptr) static_cast<void>(cudaFreeHost(data));
-    }
-    PinnedHostBuffer(const PinnedHostBuffer&) = delete;
-    PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
-    PinnedHostBuffer() = default;
-    PinnedHostBuffer(PinnedHostBuffer&& other) noexcept
-        : data(std::exchange(other.data, nullptr)),
-          capacity(std::exchange(other.capacity, 0)) {}
-    PinnedHostBuffer& operator=(PinnedHostBuffer&& other) noexcept {
-        if (this != &other) {
-            if (data != nullptr) static_cast<void>(cudaFreeHost(data));
-            data = std::exchange(other.data, nullptr);
-            capacity = std::exchange(other.capacity, 0);
-        }
-        return *this;
-    }
-
-    Result<void> ensure(std::size_t required_count, std::string_view name) {
-        if (required_count <= capacity) return {};
-        if (data != nullptr) {
-            static_cast<void>(cudaFreeHost(data));
-            data = nullptr;
-            capacity = 0;
-        }
-        void* pointer = nullptr;
-        const auto status = cudaMallocHost(&pointer, required_count * sizeof(T));
-        if (status != cudaSuccess) {
-            return backend_error(
-                std::string("cudaMallocHost failed for ") + std::string(name) +
-                ": " + cudaGetErrorString(status));
-        }
-        data = static_cast<T*>(pointer);
-        capacity = required_count;
-        return {};
-    }
-
-    T* data{};
-    std::size_t capacity{};
-};
-
-
-inline nvinfer1::Dims make_dims(
-    std::int32_t channels, std::int32_t height, std::int32_t width) {
-    nvinfer1::Dims shape{};
-    shape.nbDims = 4;
-    shape.d[0] = 1;
-    shape.d[1] = channels;
-    shape.d[2] = height;
-    shape.d[3] = width;
-    return shape;
-}
-
-inline std::size_t element_count(const nvinfer1::Dims& shape) {
-    std::size_t count = 1;
-    for (std::int32_t index = 0; index < shape.nbDims; ++index) {
-        count *= static_cast<std::size_t>(shape.d[index]);
-    }
-    return count;
-}
-
-struct DeviceTensor final {
-    std::string name;
-    nvinfer1::Dims shape;
-    struct Storage final {
-        explicit Storage(CudaAllocation allocation)
-            : buffer(std::make_shared<cuda::SessionBuffer>(
-                  std::move(allocation), std::string(allocation_owner_id))),
-              data(buffer->data()),
-              bytes(buffer->size_bytes()) {}
-
-        std::shared_ptr<cuda::SessionBuffer> buffer;
-        void* data{};
-        std::size_t bytes{};
-    } storage;
-    session_api::TensorDataType data_type{session_api::TensorDataType::float16};
-};
-
-enum class EngineOutputStorage {
-    owned,
-    scratch,
-};
-
-
-
 [[nodiscard]] Result<std::string> read_text_file(const fs::path& path);
 [[nodiscard]] Result<std::string> read_json_string(std::string_view text, std::string_view key);
 bool valid_sha256(std::string_view value);
-[[nodiscard]] Result<CudaAllocation> allocate_cuda_scratch(std::size_t bytes);
-[[nodiscard]] Result<std::size_t> tensor_bytes(
-    const nvinfer1::Dims& shape,
-    session_api::TensorDataType data_type = session_api::TensorDataType::float16);
-[[nodiscard]] const DeviceTensor* find_device_tensor(
-    std::span<const DeviceTensor* const> tensors, std::string_view name);
-[[nodiscard]] Result<DeviceTensor> allocate_device_tensor(
-    std::string name, nvinfer1::Dims shape,
-    session_api::TensorDataType data_type = session_api::TensorDataType::float16);
-[[nodiscard]] Result<DeviceTensor> allocate_device_tensor_scratch(
-    std::string name, nvinfer1::Dims shape,
-    session_api::TensorDataType data_type = session_api::TensorDataType::float16);
-
 class TensorRTStage final : public session_api::IExecutableStage {
 public:
     TensorRTStage(
@@ -423,8 +215,6 @@ private:
     std::shared_ptr<deterministic::CudaExecutor> executor_;
 };
 
-class SessionExecutionScope;
-
 // Adds TensorRT plans and nvcr.intconv.v1 stages to what a program session runs.
 class TensorRTExecutionSession final : public cuda::ProgramSession {
 public:
@@ -442,11 +232,6 @@ public:
 
     [[nodiscard]] std::string_view execution_mode() const noexcept {
         return context_policy_name(context_policy_);
-    }
-    // Routes CUDA allocations made outside a submission to this session.
-    [[nodiscard]] CudaAllocationScope allocation_scope() {
-        return CudaAllocationScope(
-            stream_, nullptr, &scratch_arena_, false, owner_id_, stream_owner_);
     }
 
     [[nodiscard]] Result<session_api::ExecutableStage> load_stage(
@@ -471,15 +256,13 @@ public:
         const session_api::ExecutableStage& stage,
         std::span<const DeviceTensor* const> inputs,
         EngineOutputStorage output_storage = EngineOutputStorage::owned,
-        std::span<const std::string_view> wanted = {});
+        std::span<const std::string_view> wanted = {}) override;
 
     [[nodiscard]] std::vector<session_api::ExecutableStage> loaded_stages() const {
         return {stages_.begin(), stages_.end()};
     }
 
 private:
-    friend class SessionExecutionScope;
-
     [[nodiscard]] Result<session_api::Completion> submit_impl(
         const std::shared_ptr<const TensorRTStage>& stage,
         std::span<const session_api::TensorView> tensors,
@@ -494,11 +277,6 @@ private:
         const TensorRTExactStage& stage,
         std::span<const DeviceTensor* const> inputs,
         EngineOutputStorage output_storage);
-    [[nodiscard]] Result<std::vector<DeviceTensor>> run_fp16_stage(
-        const cuda::Fp16Stage& stage,
-        std::span<const DeviceTensor* const> inputs,
-        EngineOutputStorage output_storage,
-        std::span<const std::string_view> wanted);
 
     TensorRTLogger logger_;
     std::unique_ptr<nvinfer1::IRuntime> runtime_;
@@ -506,56 +284,12 @@ private:
     std::vector<TensorRTStageSpec> stage_specs_;
     std::vector<std::shared_ptr<const TensorRTStage>> stages_;
     std::vector<std::shared_ptr<const TensorRTExactStage>> exact_stages_;
-    DeviceScratchArena scratch_arena_;
     ContextPolicy context_policy_{ContextPolicy::per_engine};
     bool ready_{};
     bool initialized_{};
     bool profiling_enabled_{};
     bool fixed_shape_profile_{};
 };
-
-class SessionExecutionScope final {
-public:
-    SessionExecutionScope(
-        TensorRTExecutionSession& session,
-        std::string operation,
-        FrameType frame_type,
-        std::uint64_t frame_index,
-        bool allow_cuda_graphs)
-        : session_(session),
-          allocation_scope_(
-              session.stream_, &session.profiler_, &session.scratch_arena_,
-              allow_cuda_graphs, session.owner_id_, session.stream_owner_) {
-        session_.scratch_arena_.reset();
-        session_.profiler_.begin(std::move(operation), frame_type, frame_index);
-    }
-
-    ~SessionExecutionScope() { finish(); }
-
-    SessionExecutionScope(const SessionExecutionScope&) = delete;
-    SessionExecutionScope& operator=(const SessionExecutionScope&) = delete;
-
-    void finish() noexcept {
-        if (finished_) return;
-        session_.profiler_.finish();
-        finished_ = true;
-    }
-
-private:
-    TensorRTExecutionSession& session_;
-    CudaAllocationScope allocation_scope_;
-    bool finished_{};
-};
-
-
-// `wanted` names the outputs to compute; empty means all. Only stages of an FP16 pack can compute
-// a part: others return all their outputs, so callers look at what they got.
-[[nodiscard]] Result<std::vector<DeviceTensor>> run_device_stage(
-    TensorRTExecutionSession& session,
-    const session_api::ExecutableStage& stage,
-    std::span<const DeviceTensor* const> inputs,
-    EngineOutputStorage output_storage = EngineOutputStorage::owned,
-    std::span<const std::string_view> wanted = {});
 
 [[nodiscard]] provider::ProviderDescriptor provider_descriptor();
 // Creates a session with a validated bundle and no stages; the codec loads its
