@@ -7,8 +7,10 @@
 #include "nvcr/dcvcuf/backend.hpp"
 #endif
 #include "nvcr/mlvc/codec.hpp"
+#include "nvcr/numerics/profiles.hpp"
 #include "nvcr/runtime/registry.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <string_view>
 #include <system_error>
@@ -93,24 +95,50 @@ void register_builtin_components() {
 #endif
 }
 
+CodecName resolve_codec_name(std::string_view name) {
+    constexpr std::string_view edge = "-edge";
+    if (name.ends_with(edge)) {
+        const auto codec = runtime::Registry::instance().find_codec(name.substr(0, name.size() - edge.size()));
+        if (codec && std::ranges::find(codec->capabilities.numerics_profiles, numerics::fx_v2) !=
+                         codec->capabilities.numerics_profiles.end()) {
+            return {codec->descriptor.id, std::string(numerics::fx_v2)};
+        }
+    }
+    return {codec_of(std::string(name)), {}};
+}
+
 Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
-    const auto codec_id = codec_of(options.codec_id);
+    const auto [codec_id, named_numerics] = resolve_codec_name(options.codec_id);
     if (!runtime::Registry::instance().find_codec(codec_id)) {
         return open_error(
             ErrorCode::dependency_unavailable,
             "codec " + codec_id +
                 " is not registered in this NVCR build; see: nvcr codec list");
     }
+    if (!named_numerics.empty() && !options.numerics_profile.empty() && options.numerics_profile != named_numerics) {
+        return open_error(
+            ErrorCode::invalid_argument,
+            options.codec_id + " runs under " + named_numerics + ", not " + options.numerics_profile);
+    }
+    std::string provider_id = options.provider_id;
+    // The models of such a name are programs, which no TensorRT engine has. With an engine it would mean the normal ones.
+    if (!named_numerics.empty() && !provider_id.empty() && provider_id != "cuda") {
+        return open_error(
+            ErrorCode::invalid_argument, options.codec_id + " runs with the provider cuda, not " + provider_id);
+    }
+    const auto& numerics_profile = named_numerics.empty() ? options.numerics_profile : named_numerics;
+    const bool edge = numerics_profile == numerics::fx_v2;
 #ifdef NVCR_HAS_DCVC_UF
     // Opt-in codec modules own their artifact, provider, and model identities.
     if (codec_id == dcvcuf::codec_descriptor().id) {
-        const bool programs = options.provider_id.empty() || options.provider_id == "cuda";
+        if (edge && provider_id.empty()) provider_id = "cuda";
+        const bool programs = provider_id.empty() || provider_id == "cuda";
         auto configuration = dcvcuf::runtime_configuration(
-            options.engine_dir, programs ? default_engine_root() : fs::path{});
-        if (configuration && !options.provider_id.empty()) {
-            provider::select(configuration.value(), options.provider_id,
-                             configuration.value().artifacts.intra_engine_path);
-        }
+            options.engine_dir, programs ? default_engine_root() : fs::path{}, numerics_profile);
+        if (!configuration) return configuration;
+        auto& selected = configuration.value();
+        if (!provider_id.empty()) provider::select(selected, provider_id, selected.artifacts.intra_engine_path);
+        if (!numerics_profile.empty()) selected.codec.numerics_profile = numerics_profile;
         return configuration;
     }
 #endif
@@ -128,9 +156,9 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         : options.engine_profile;
     const bool tensorrt = runtime::Registry::instance().find_provider("tensorrt").has_value();
     const bool cuda = runtime::Registry::instance().find_provider("cuda").has_value();
-    std::string provider_id = options.provider_id;
     // MLVC defaults to the validated ONNX Runtime CPU provider.
     if (mlvc && provider_id.empty()) provider_id = "onnxruntime-cpu";
+    if (edge && provider_id.empty()) provider_id = "cuda";
     if (engine_dir.empty()) {
         const auto installed = [&](std::string_view name) {
             return engine_profile_dir(
@@ -138,7 +166,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         };
         const auto plans = profile.empty() ? fs::path{} : installed(profile);
         // Programs run at any size: with only them in this build, or only them installed, they are the default.
-        const auto programs = installed("any");
+        const auto programs = installed(edge ? "edge" : "any");
         if (provider_id.empty() && cuda &&
             (!tensorrt || (!provider::has_manifest(plans, provider::tensorrt_manifest) &&
                            provider::has_manifest(programs, provider::cuda_manifest)))) {
@@ -163,7 +191,8 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         return open_error(
             ErrorCode::dependency_unavailable,
             "no engine bundle for the cuda provider in " + engine_dir.string() + " (" +
-                std::string(provider::cuda_manifest) + "); install it: nvcr-artifacts install --provider cuda");
+                std::string(provider::cuda_manifest) + "); install it: nvcr-artifacts install --provider cuda" +
+                (edge ? " --backend dcvcrt-edge" : ""));
     }
     if (provider_id == "tensorrt" && !provider::has_manifest(engine_dir, provider::tensorrt_manifest)) {
         return open_error(
@@ -173,6 +202,7 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     }
     configuration.artifacts.intra_engine_path = std::move(engine_dir);
     configuration.codec.id = codec_id;
+    if (!numerics_profile.empty()) configuration.codec.numerics_profile = numerics_profile;
     if (mlvc) {
         configuration.codec.gop_size = mlvc::use_model_iframe_period;
         // MLVC engine bundles name this model profile (scripts/backends/mlvc/build_tensorrt_bundle.py).

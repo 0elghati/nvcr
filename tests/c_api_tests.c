@@ -223,6 +223,15 @@ static void arguments(void) {
     expect(nvcr_open(&options, &context, message, sizeof message) < 0 &&
                strstr(message, "any_mlvc_bundle") == NULL,
            "also when it names an MLVC bundle and canvas");
+    options.codec = "dcvc-rt-edge";
+    options.numerics = "nvcr.fx.v1";
+    expect(nvcr_open(&options, &context, message, sizeof message) == NVCR_ERROR_INVALID_ARGUMENT &&
+               strstr(message, "nvcr.fx.v2") != NULL,
+           "a codec's 8-bit models have numerics of their own");
+    options.numerics = NULL;
+    expect(nvcr_open(&options, &context, message, sizeof message) == NVCR_ERROR_NOT_FOUND &&
+               strstr(message, "dcvcrt-edge") != NULL,
+           "without them a message says what to install");
     nvcr_options_init(&options);
     options.width = 4096;
     options.height = 2160;
