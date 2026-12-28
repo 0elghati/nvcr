@@ -1001,6 +1001,12 @@ class FxArtifactTests(unittest.TestCase):
             self.assertEqual(artifacts.inspect_bundle(bundle)["kind"], "cuda")
             self.assertEqual({path.name for path in bundle.iterdir()},
                              {"cuda_manifest.json", "dcvcuf.fp16", "tables.bin", "normative"})
+            self.assertNotIn("native.fp16", artifacts.validate_cuda_bundle(bundle)["files"])
+            # The networks for native streams are there if a source has them.
+            (root / "native").mkdir()
+            (root / "native/native.fp16").write_text("networks")
+            self.assertEqual(build(root / "native", root / "engine").returncode, 0)
+            self.assertIn("native.fp16", artifacts.validate_cuda_bundle(bundle)["files"])
             manifest = json.loads((bundle / "cuda_manifest.json").read_text())
             for change, error in (({"schema": "other"}, "must use"), ({"shape_profile": "fixed"}, "any size"),
                                   ({"model_profile_id": "mlvc"}, "no model"),
@@ -1018,9 +1024,10 @@ class FxArtifactTests(unittest.TestCase):
                 (root / "engine" / f"{stage}.fxw").write_text(stage)
                 (root / "engine" / f"{stage}.fxprog.json").write_text(json.dumps(
                     {"profile": "nvcr.fx.v2", "data": {"file": f"{stage}.fxw", "sha256": sha256_bytes(stage.encode())}}))
-            self.assertEqual(build(root / "engine").returncode, 0)
+            self.assertEqual(build(root / "native", root / "engine").returncode, 0)
             manifest = artifacts.validate_cuda_bundle(bundle)
             self.assertEqual(manifest["numerics_profile"], "nvcr.fx.v2")
+            self.assertNotIn("native.fp16", manifest["files"])  # which the provider does not run with these programs
             files = {name: digest for name, digest in manifest["files"].items()
                      if name in artifacts.cuda_bundle_files("dcvcuf")}
             (bundle / "cuda_manifest.json").write_text(

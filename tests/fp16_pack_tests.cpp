@@ -60,10 +60,10 @@ int main() {
     require(!Fp16Pack::load("/nonexistent/pack.fp16"), "accepted a missing file");
     require(!Fp16Pack::load(write_pack(valid, 512, 'X')), "accepted a file that is not a pack");
     require(!Fp16Pack::load(write_pack(valid, 448)), "accepted a truncated file");
-    rejects("fp16-pack.v3", "fp16-pack.v4", "another format version");
-    for (const std::string older : {"pack.v1", "pack.v2"}) {
+    rejects("fp16-pack.v3", "fp16-pack.v5", "another format version");
+    for (const std::string other : {"pack.v1", "pack.v2", "pack.v4"}) {
         auto changed = valid;
-        require(static_cast<bool>(Fp16Pack::load(write_pack(changed.replace(changed.find("pack.v3"), 7, older)))), older + " is read");
+        require(static_cast<bool>(Fp16Pack::load(write_pack(changed.replace(changed.find("pack.v3"), 7, other)))), other + " is read");
     }
     rejects("[0,4]", "[0,4096]", "kernel code outside the file");
     rejects("[64,288]", "[400,288]", "weights that run past the file");
@@ -110,6 +110,45 @@ int main() {
     require(!accepts("\"inputs\":[0,1,4,4]", "\"inputs\":[0,1,4]"), "accepted an update without indexes");
     require(!accepts("\"inputs\":[8]", "\"inputs\":[4]"), "accepted a picture of eight channels");
     require(!accepts(",\"shift\":14}]", "}]"), "accepted a picture of integers without their unit");
+
+    // A native stage: a latent from its symbols, cropped, and what the next step codes with.
+    const std::string native = R"({"format":"nvcr.fp16-pack.v4","data_bytes":64,"kernels":[],"programs":[{"name":"native",
+"tensors":[{"name":"symbols","channels":2,"type":"int32"},{"name":"means","channels":2,"type":"int32"},
+{"name":"before","channels":8,"type":"int32"},{"name":"steps","channels":8,"type":"int32"},{"name":"like","channels":1,"type":"int32"},
+{"name":"next","channels":8,"type":"int32"},{"name":"latent","channels":8},{"name":"small","channels":8},
+{"name":"mean","channels":2,"type":"int32"},{"name":"index","channels":4,"type":"int32"}],
+"inputs":[0,1,2,3,4],"outputs":[5,7,8,9],
+"steps":[{"op":"restore","inputs":[0,1],"output":5,"shift":14,"groups":[0,1,2,3]},
+{"op":"restore","inputs":[0,1,2,3],"output":6,"shift":14,"groups":[3,2,1,0]},
+{"op":"crop","inputs":[6,4],"output":7},
+{"op":"fixed","inputs":[7],"output":8,"shift":14,"first":0,"groups":[0,1,2,3],"least":-8},
+{"op":"index","inputs":[7],"output":9,"shift":14,"first":4,"edges":[0,16],"threshold":0,"skipped":255}]}]})";
+    const auto reads = [&](const std::string& from, const std::string& to) {
+        auto changed = native;
+        const auto at = changed.find(from);
+        require(at != std::string::npos, "a native test changes nothing");
+        return Fp16Pack::load(write_pack(changed.replace(at, from.size(), to), 64));
+    };
+    const auto stage = reads("native", "native");
+    require(static_cast<bool>(stage), stage ? "" : stage.error().describe());
+    require(!reads("\"inputs\":[0,1],\"output\":5", "\"inputs\":[0,2],\"output\":5"), "accepted means for other channels than the symbols");
+    require(!reads("\"inputs\":[0,1,2,3],\"output\":6", "\"inputs\":[0,1,0,3],\"output\":6"), "accepted a part of a latent as the one before");
+    require(!reads("\"groups\":[3,2,1,0]", "\"groups\":[3,2,1,4]"), "accepted a group beyond the fourth");
+    require(!reads("\"inputs\":[7],\"output\":8", "\"inputs\":[5],\"output\":8"), "accepted integers to round");
+    require(!reads("\"first\":4", "\"first\":5"), "accepted scales that do not exist");
+    require(!reads("\"first\":0,\"groups\":[0,1,2,3]", "\"first\":2,\"groups\":[0,1,2,3]"), "accepted a group that does not exist");
+    require(!reads("\"edges\":[0,16]", "\"edges\":[0,128]"), "accepted edges outside the file");
+    require(!reads("\"edges\":[0,16]", "\"edges\":[0,15]"), "accepted a part of an edge");
+    require(!reads("\"inputs\":[6,4]", "\"inputs\":[6,6]"), "accepted halves for a size");
+    {
+        const auto& crops = stage.value().programs.at(0);
+        const std::vector<std::size_t> cropped{2};
+        const auto to = [&](Extent like) {
+            return infer_extents(crops, cropped, std::vector<GivenExtent>{{6, {8, 12}}, {4, like}});
+        };
+        require(to({7, 9}) && to({7, 9}).value()[7] == Extent{7, 9}, "a crop takes the other tensor's size");
+        require(!to({9, 9}), "accepted a crop to a larger size");
+    }
 
     // Running a part: from the start to `middle`, and from there on.
     const auto id = [&](const char* name) { return program.find(name); };

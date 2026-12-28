@@ -145,6 +145,8 @@ FX_FP16_PLANS = {
 }
 # FP16 programs that replace the plans (scripts/backends/<codec>/export_fp16_pack.py).
 FP16_PACKS = {"dcvcrt": {"dcvcrt.fp16"}, "dcvcuf": {"dcvcuf.fp16"}}
+# A cuda bundle for nvcr.fx.v1 can also have the networks that only native streams need; DCVC-RT's pack has them anyway.
+NATIVE_PACKS = {"dcvcrt": set(), "dcvcuf": {"native.fp16"}}
 
 # The cuda provider's bundle: only programs and tables, for any picture size and every GPU from
 # Ampere on (docs/spec/cuda-bundle.md). Its programs name their own data in normative/.
@@ -587,11 +589,12 @@ def validate_cuda_bundle(root: Path) -> dict[str, Any]:
         raise ValidationError(f"{CUDA_MANIFEST} must allow pictures of any size")
     files = manifest.get("files")
     expected = cuda_bundle_files(backend, numerics)
-    if not isinstance(files, dict) or set(files) != expected:
-        listed = set(files) if isinstance(files, dict) else set()
+    listed = set(files) if isinstance(files, dict) else set()
+    optional = NATIVE_PACKS[backend] if numerics == CUDA_NUMERICS[0] else set()
+    if not expected <= listed <= expected | optional:
         raise ValidationError(
             f"{CUDA_MANIFEST} file set mismatch; missing={sorted(expected - listed)}, "
-            f"extra={sorted(listed - expected)}"
+            f"extra={sorted(listed - expected - optional)}"
         )
     for name, digest in files.items():
         path = root / name

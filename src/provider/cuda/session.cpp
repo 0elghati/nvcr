@@ -2,6 +2,7 @@
 
 #include "../../deterministic/parallel.hpp"
 #include "../program_bundle.hpp"
+#include "fp16_ops.hpp"
 #include "memory.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
@@ -388,13 +389,17 @@ Result<session_api::ExecutableStage> ProgramSession::find_program(
     if (!pack_programs_) {
         pack_programs_.emplace();
         for (const auto& [file, digest] : bundle_files_) {
-            if (!file.ends_with(".fp16") || !runs_fp16_packs()) continue;
-            auto stages = load_fp16_pack(file);
-            if (!stages) return stages.error();
-            for (auto& stage : stages.value()) {
-                const auto name = std::dynamic_pointer_cast<const Fp16Stage>(stage)->program().name;
-                pack_programs_->emplace(name, std::move(stage));
-            }
+            if (file.ends_with(".fp16") && runs_fp16_packs()) unread_packs_.push_back(file);
+        }
+    }
+    // One pack after the other, so that one with stages nobody asks for takes no memory.
+    while (!pack_programs_->contains(component) && !unread_packs_.empty()) {
+        auto stages = load_fp16_pack(unread_packs_.front());
+        if (!stages) return stages.error();
+        unread_packs_.pop_front();
+        for (auto& stage : stages.value()) {
+            const auto name = std::dynamic_pointer_cast<const Fp16Stage>(stage)->program().name;
+            pack_programs_->emplace(name, std::move(stage));
         }
     }
     const auto found = pack_programs_->find(descriptor.artifact.component_id);
@@ -570,6 +575,8 @@ Result<session_api::Completion> ProgramSession::submit(
     std::vector<session_api::BufferHandle> retained;
     struct Download final { void* host; const void* device; std::size_t bytes; };
     std::vector<Download> downloads;
+    struct Bytes final { int channels; Extent extent; std::int32_t* numbers; std::uint8_t* bytes; };
+    std::vector<Bytes> narrowed;  // the outputs of a program of halves that the host takes as bytes
     for (const auto& tensor : tensors) {
         const auto buffer = std::dynamic_pointer_cast<SessionBuffer>(tensor.storage.buffer);
         if (!buffer || buffer->owner_id() != owner_id_ || buffer->domain() == session_api::MemoryDomain::host) {
@@ -581,8 +588,9 @@ Result<session_api::Completion> ProgramSession::submit(
             if (id == half->program().types.size()) return invalid(tensor, "no such tensor");
             expected = data_type_of(half->program().types[id]);
         }
-        // The host can exchange the integers of an exact stage as bytes.
-        const bool bytes_only = exact != nullptr && buffer->domain() == session_api::MemoryDomain::pinned_host &&
+        // The host can exchange the integers of a stage as bytes.
+        const bool bytes_only = expected == session_api::TensorDataType::int32 &&
+            buffer->domain() == session_api::MemoryDomain::pinned_host &&
             (tensor.data_type == session_api::TensorDataType::int8 || tensor.data_type == session_api::TensorDataType::uint8);
         // A stage that is not normative can exchange FP16 numbers with others.
         const bool halves = exact != nullptr && stage->descriptor().numerics_profile.empty() &&
@@ -610,8 +618,9 @@ Result<session_api::Completion> ProgramSession::submit(
             const auto held = exact != nullptr ? fx_executor_->type(exact->program(), tensor.name) : FxTensor::Type::int32;
             const auto packed = held == FxTensor::Type::wide ? Layout::wide : Layout::byte;
             if (!reads) {
-                const bool whole = tensor.data_type == session_api::TensorDataType::int32 && offset == 0U &&
-                    FxTensor::can_interleave(channels);
+                // Planes suit programs of halves better, so without exact stages there is nothing else.
+                const bool whole = fx_executor_ != nullptr && tensor.data_type == session_api::TensorDataType::int32 &&
+                    offset == 0U && FxTensor::can_interleave(channels);
                 buffer->set_layout(!whole ? Layout::planar : held != FxTensor::Type::int32 &&
                                    FxTensor::packed_bytes(held, channels, extent) <= buffer->size_bytes() ? packed : Layout::interleaved);
             }
@@ -637,6 +646,20 @@ Result<session_api::Completion> ProgramSession::submit(
                 downloads.push_back({address, device.value(), bytes});
             }
             address = device.value();
+            if (half != nullptr && bytes_only) {
+                auto numbers = staging(stage_id + "/" + std::string(tensor.name) + "/int32", elements * sizeof(std::int32_t));
+                if (!numbers) return numbers.error();
+                auto* values = reinterpret_cast<std::int32_t*>(numbers.value());
+                auto* packed = reinterpret_cast<std::uint8_t*>(address);
+                if (reads) {
+                    const auto status = ops::widen(packed, tensor.data_type == session_api::TensorDataType::int8, channels,
+                                                   extent.height, extent.width, {values, 1, extent.height * extent.width}, stream_);
+                    if (status != cudaSuccess) return cuda_error("bytes of a stage input", status);
+                } else {
+                    narrowed.push_back({channels, extent, values, packed});
+                }
+                address = numbers.value();
+            }
         }
         if (halves) special[address] = FxTensor::Type::half;
         if (bytes_only) {
@@ -675,6 +698,11 @@ Result<session_api::Completion> ProgramSession::submit(
         active_profiler->record_cuda_stage(stage_id, events.first, events.second);
     }
     if (!ran) return ran.error();
+    for (const auto& [channels, extent, numbers, bytes] : narrowed) {
+        const auto status = ops::narrow({numbers, 1, extent.height * extent.width}, channels, extent.height, extent.width,
+                                        bytes, stream_);
+        if (status != cudaSuccess) return cuda_error("bytes of a stage output", status);
+    }
     for (const auto& output : downloads) {
         auto copied = copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost, stream_, "stage output");
         if (!copied) return copied.error();

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -277,7 +278,8 @@ void edges(int height, int width, bool interleaved) {
     const auto lumas = tensor("lumas", 2, uint8), chromas = tensor("chromas", 4, uint8), drawn = tensor("drawn", 3, int32),
                even = tensor("even", 1, int32), single = tensor("single", 1, int32), means_64 = tensor("means_64", 64, int32),
                indexes_64 = tensor("indexes_64", 64, int32);
-    program.inputs = {luma, chroma, fixed, steps, means, indexes, lumas, chromas, drawn, even, single, means_64, indexes_64};
+    const auto like = tensor("like", 1, int32);
+    program.inputs = {luma, chroma, fixed, steps, means, indexes, lumas, chromas, drawn, even, single, means_64, indexes_64, like};
     const auto frame = tensor("frame", 3, half), y = tensor("y", 64, half), wide = tensor("wide", 64, half),
                whole = tensor("whole", 64, int32), symbols = tensor("symbols", 32, int32), rows = tensor("rows", 32, int16),
                shown = tensor("shown", 1, uint8), colors = tensor("colors", 2, uint8);
@@ -285,8 +287,12 @@ void edges(int height, int width, bool interleaved) {
                exact = tensor("exact", 1, uint8), nearest = tensor("nearest", 2, uint8), plain = tensor("plain", 2, uint8),
                evenly = tensor("evenly", 32, int32), singly = tensor("singly", 32, int32), before = tensor("before", 64, int32),
                after = tensor("after", 64, int32);
+    // The other way round: integers from halves, entropy indexes from scales, latents from their symbols, a crop.
+    const auto taken = tensor("taken", 32, int32), scales = tensor("scales", 16, int32), started = tensor("started", 128, int32),
+               grown = tensor("grown", 128, half), scaled = tensor("scaled", 64, half), corner = tensor("corner", 64, half);
     program.outputs = {frame, y, wide, whole, symbols, rows, shown, colors,
-                       frames, shown_2, colors_2, exact, nearest, plain, evenly, singly, before, after};
+                       frames, shown_2, colors_2, exact, nearest, plain, evenly, singly, before, after,
+                       taken, scales, started, grown, scaled, corner};
     const std::array<int, 4> groups{1, 0, 0, 1};
     const auto step = [&](Fp16Step::Op op, std::vector<std::size_t> inputs, std::size_t output, int factor, int first, int by) {
         Fp16Step next;
@@ -328,8 +334,28 @@ void edges(int height, int width, bool interleaved) {
     program.steps.back().groups = quarters[1];
     program.steps.back().skipped = skipped;
     program.steps.back().lowest = lowest;
+    constexpr int least = -(3 << shift) + 1, most = 50 << shift, threshold = -(100 << shift);
+    const std::array<int, 4> thirds{2, 1, 0, 1};
+    const std::array<std::int32_t, 3> bounds{-(20 << shift), 1, 90 << shift};
+    step(Fp16Step::Op::fixed, {y}, taken, 1, 0, shift);
+    program.steps.back().least = least;
+    program.steps.back().most = most;
+    step(Fp16Step::Op::index, {y}, scales, 1, 16, shift);
+    program.steps.back().groups = thirds;
+    program.steps.back().edges = 0;
+    program.steps.back().edge_count = static_cast<int>(bounds.size());
+    program.steps.back().threshold = threshold;
+    program.steps.back().skipped = skipped;
+    step(Fp16Step::Op::restore, {indexes, means}, started, 1, 0, shift);
+    program.steps.back().groups = quarters[0];
+    step(Fp16Step::Op::restore, {indexes, means, started}, grown, 1, 0, shift);
+    program.steps.back().groups = quarters[1];
+    step(Fp16Step::Op::restore, {indexes_64, means_64, fixed, steps}, scaled, 1, 0, shift);
+    program.steps.back().groups = quarters[1];
+    step(Fp16Step::Op::crop, {y, like}, corner, 1, 0, 0);
     pack.programs.push_back(program);
     pack.data.resize(64);
+    std::memcpy(pack.data.data(), bounds.data(), sizeof(bounds));
     cudaStream_t stream{};
     require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
     auto created = Fp16Executor::create(std::move(pack), stream);
@@ -423,6 +449,40 @@ void edges(int height, int width, bool interleaved) {
         }
     }
 
+    std::vector<int> e_taken, e_scales, e_started;
+    for (int c = 0; c < 32; ++c) {
+        for (int n = 0; n < plane; ++n) {
+            const int from = groups[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 32 + c;
+            e_taken.push_back(std::clamp(static_cast<int>(std::nearbyint(e_y.at(from, n / width, n % width) * (1 << shift))), least, most));
+        }
+    }
+    for (int c = 0; c < 16; ++c) {
+        for (int n = 0; n < plane; ++n) {
+            const int from = 16 + thirds[static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] * 16 + c;
+            const int value = static_cast<int>(std::nearbyint(e_y.at(from, n / width, n % width) * (1 << shift)));
+            e_scales.push_back(value <= threshold ? skipped : static_cast<int>(std::count_if(
+                bounds.begin(), bounds.end(), [&](std::int32_t bound) { return bound <= value; })));
+        }
+    }
+    const auto is_active = [&](int step_index, int channels, int c, int n) {
+        return quarters[static_cast<std::size_t>(step_index)][static_cast<std::size_t>(2 * (n / width % 2) + n % width % 2)] == c / (channels / 4);
+    };
+    const auto part = [&](int c, int n) { return at(v_indexes, c % 32, n) * (1 << shift) + at(v_means, c % 32, n); };
+    for (int c = 0; c < 128; ++c) {
+        for (int n = 0; n < plane; ++n) e_started.push_back(is_active(0, 128, c, n) ? part(c, n) : 0);
+    }
+    auto e_grown = fill(128, height, width, [&](int c, int r, int k) {
+        const int n = r * width + k;
+        return as_half(static_cast<float>(is_active(1, 128, c, n) ? part(c, n) : at(e_started, c, n)) * unit);
+    });
+    auto e_scaled = fill(64, height, width, [&](int c, int r, int k) {
+        const int n = r * width + k;
+        const int value = is_active(1, 64, c, n) ? at(v_indexes_64, c, n) * (1 << shift) + at(v_means_64, c, n) : at(v_fixed, c, n);
+        return as_half(static_cast<float>(value) * unit * (static_cast<float>(at(v_steps, c, n)) * unit));
+    });
+    const Extent cut{height - 1, width - 3};
+    auto e_corner = fill(64, cut.height, cut.width, [&](int c, int r, int k) { return e_y.at(c, r, k); });
+
     const Extent full{height, width}, small{height / 2, width / 2}, big{tall, broad};
     const std::vector<Fp16Tensor> inputs{
         {"luma", 1, full, put(v_luma, 1, std::uint8_t{}, false), false}, {"chroma", 2, small, put(v_chroma, 2, std::uint8_t{}, false), false},
@@ -432,7 +492,8 @@ void edges(int height, int width, bool interleaved) {
         {"drawn", 3, full, put(v_drawn, 3, int{}, interleaved), interleaved}, {"even", 1, full, put(v_even, 1, int{}, interleaved), interleaved},
         {"single", 1, {1, 1}, put({1 << shift}, 1, int{}, interleaved), interleaved},
         {"means_64", 64, full, put(v_means_64, 64, int{}, interleaved), interleaved},
-        {"indexes_64", 64, full, put(v_indexes_64, 64, int{}, interleaved), interleaved}};
+        {"indexes_64", 64, full, put(v_indexes_64, 64, int{}, interleaved), interleaved},
+        {"like", 1, cut, put(std::vector<int>(static_cast<std::size_t>(cut.height * cut.width)), 1, int{}, interleaved), interleaved}};
     const auto room = [&](int channels, Extent extent, std::size_t bytes) {
         void* pointer = nullptr;
         require(cudaMalloc(&pointer, static_cast<std::size_t>(channels * extent.height * extent.width) * bytes) == cudaSuccess, "cudaMalloc");
@@ -445,7 +506,10 @@ void edges(int height, int width, bool interleaved) {
         {"frames", 6, full, room(6, full, 2), false}, {"shown_2", 2, full, room(2, full, 1), false}, {"colors_2", 4, small, room(4, small, 1), false},
         {"exact", 1, full, room(1, full, 1), false}, {"nearest", 2, small, room(2, small, 1), false}, {"plain", 2, small, room(2, small, 1), false},
         {"evenly", 32, full, room(32, full, 4), interleaved}, {"singly", 32, full, room(32, full, 4), interleaved},
-        {"before", 64, full, room(64, full, 4), interleaved}, {"after", 64, full, room(64, full, 4), interleaved}};
+        {"before", 64, full, room(64, full, 4), interleaved}, {"after", 64, full, room(64, full, 4), interleaved},
+        {"taken", 32, full, room(32, full, 4), interleaved}, {"scales", 16, full, room(16, full, 4), interleaved},
+        {"started", 128, full, room(128, full, 4), interleaved}, {"grown", 128, full, room(128, full, 2), false},
+        {"scaled", 64, full, room(64, full, 2), false}, {"corner", 64, cut, room(64, cut, 2), false}};
     auto status = created.value()->run(created.value()->programs()[0], inputs, outputs);
     require(static_cast<bool>(status), (status ? "" : status.error().describe()) + size);
     require(cudaStreamSynchronize(stream) == cudaSuccess, "edges" + size);
@@ -467,6 +531,31 @@ void edges(int height, int width, bool interleaved) {
     same(outputs[15].data, e_singly, 32, int{}, interleaved, "choose with one step");
     same(outputs[16].data, e_updates[0], 64, int{}, interleaved, "update");
     same(outputs[17].data, e_updates[1], 64, int{}, interleaved, "second update");
+    same(outputs[18].data, e_taken, 32, int{}, interleaved, "fixed");
+    same(outputs[19].data, e_scales, 16, int{}, interleaved, "index");
+    same(outputs[20].data, e_started, 128, int{}, interleaved, "restore");
+    compare(outputs[21].data, plane, e_grown, 0.0F, "restore of a part" + size);
+    compare(outputs[22].data, plane, e_scaled, 0.0F, "restore with steps" + size);
+    compare(outputs[23].data, cut.height * cut.width, e_corner, 0.0F, "crop" + size);
+    require(!created.value()->run(created.value()->programs()[0], inputs, std::vector{outputs[21]}),
+            "accepted integers inside a program without memory for them");
+
+    // The host's bytes, with and without a sign.
+    std::vector<int> bytes;
+    for (const int value : e_symbols) bytes.push_back(value & 255);
+    auto* packed = static_cast<std::uint8_t*>(room(32, full, 1));
+    auto* unpacked = static_cast<std::int32_t*>(room(32, full, 4));
+    const fx::Values from{static_cast<std::int32_t*>(outputs[4].data), interleaved ? 32 : 1, interleaved ? 1 : plane};
+    const fx::Values into{unpacked, 1, plane};
+    require(ops::narrow(from, 32, height, width, packed, stream) == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess, "narrow");
+    same(packed, bytes, 32, std::uint8_t{}, false, "narrow");
+    for (const bool with_sign : {true, false}) {
+        require(ops::widen(packed, with_sign, 32, height, width, into, stream) == cudaSuccess &&
+                    cudaStreamSynchronize(stream) == cudaSuccess, "widen");
+        same(unpacked, with_sign ? e_symbols : bytes, 32, int{}, false, "widen");
+    }
+    cudaFree(packed);
+    cudaFree(unpacked);
     for (const auto* list : {&inputs, &outputs}) {
         for (const auto& t : *list) cudaFree(t.data);
     }

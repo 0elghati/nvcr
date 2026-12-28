@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -406,7 +407,8 @@ public:
         : data_(std::exchange(other.data_, nullptr)),
           capacity_(std::exchange(other.capacity_, 0)),
           reserved_(std::exchange(other.reserved_, 0)),
-          offset_(std::exchange(other.offset_, 0)) {}
+          offset_(std::exchange(other.offset_, 0)),
+          expected_(std::exchange(other.expected_, 0)) {}
     DeviceScratchArena& operator=(DeviceScratchArena&& other) noexcept {
         if (this != &other) {
             if (data_ != nullptr) static_cast<void>(cudaFree(data_));
@@ -414,6 +416,7 @@ public:
             capacity_ = std::exchange(other.capacity_, 0);
             reserved_ = std::exchange(other.reserved_, 0);
             offset_ = std::exchange(other.offset_, 0);
+            expected_ = std::exchange(other.expected_, 0);
         }
         return *this;
     }
@@ -432,6 +435,9 @@ public:
         return {};
     }
 
+    // The same once something is allocated here, which not every codec does.
+    void expect(std::size_t byte_count) noexcept { expected_ = byte_count; }
+
     Result<void*> reserve(std::size_t bytes) noexcept {
         constexpr std::size_t alignment = 256;
         const auto aligned_bytes = (bytes + alignment - 1) & ~(alignment - 1);
@@ -449,6 +455,9 @@ public:
     void reset() noexcept { offset_ = reserved_; }
 
     Result<CudaAllocation> allocate(std::size_t bytes) noexcept {
+        if (expected_ > 0) {
+            if (auto ready = initialize(std::exchange(expected_, 0)); !ready) return ready.error();
+        }
         constexpr std::size_t alignment = 256;
         const auto aligned = (offset_ + alignment - 1) & ~(alignment - 1);
         if (data_ == nullptr || bytes > capacity_ || aligned > capacity_ - bytes) {
@@ -461,13 +470,14 @@ public:
         return CudaAllocation(data_ + aligned, bytes, nullptr, false);
     }
 
-    [[nodiscard]] bool initialized() const noexcept { return data_ != nullptr; }
+    [[nodiscard]] bool initialized() const noexcept { return data_ != nullptr || expected_ > 0; }
 
 private:
     std::byte* data_{};
     std::size_t capacity_{};
     std::size_t reserved_{};
     std::size_t offset_{};
+    std::size_t expected_{};
 };
 
 template <typename T>
@@ -758,6 +768,7 @@ private:
     [[nodiscard]] Result<void> create_fx_executor();
 
     std::optional<std::map<std::string, session_api::ExecutableStage, std::less<>>> pack_programs_;  // see find_program()
+    std::deque<std::string> unread_packs_;
     std::vector<std::shared_ptr<std::uint32_t>> fx_reports_;  // pinned: whether a stage failed; free when only listed here
     std::map<std::string, CudaAllocation> staging_;  // see staging(), per stage and tensor
 };

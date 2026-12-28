@@ -28,6 +28,10 @@
 //
 // A chunk's stages are submitted ahead of the host: while it codes symbols or
 // returns pictures, the provider works on the reference of this or the next chunk.
+//
+// Native streams take the same way with the same stages as FP16 networks, whose
+// tensors are the same integers. Only the providers that also choose the
+// encoder's symbols run those.
 
 namespace nvcr::dcvcuf {
 namespace {
@@ -113,6 +117,32 @@ private:
     std::size_t usual_{0};  // 0: not known yet
 };
 
+// The exact stages as FP16 networks, with rows of factors in place of the QP and without the masks.
+std::vector<codec::fx::Fp16Stage> native_stages() {
+    std::vector<codec::fx::Fp16Stage> stages;
+    for (const auto& [component, inputs, outputs] : fx_stage_tensors) {
+        codec::fx::Fp16Stage stage{std::string(component), {}};
+        const auto add = [&](std::string_view name, api::TensorAccess access) {
+            if (name.empty() || name == "qp" || name == "parity") return;
+            stage.tensors.push_back({std::string(name), api::TensorDataType::int32, access,
+                                     {{1, 1}, {1, 65535}, {1, 65535}, {1, 65535}}});
+        };
+        for (const auto name : inputs) add(name, api::TensorAccess::read);
+        for (const auto name : outputs) add(name, api::TensorAccess::write);
+        using codec::fx::factors;
+        if (component == "i_synthesis") {
+            stage.tensors.push_back(factors("q_scale_y_dec", ch_y));
+            stage.tensors.push_back(factors("q_scale_dec", 384));
+        } else if (component == "p_prior") {
+            stage.tensors.push_back(factors("q_feature", ch_feature));
+        } else if (component == "p_synthesis") {
+            stage.tensors.push_back(factors("q_decoder", ch_feature));
+        }
+        stages.push_back(std::move(stage));
+    }
+    return stages;
+}
+
 class FxSession final : public ExecutionSession {
 public:
     explicit FxSession(std::shared_ptr<api::IProviderSession> session)
@@ -122,12 +152,14 @@ public:
         try {
             auto normative = normative_stages(configuration);
             if (!normative) return normative.error();
-            if (!normative.value()) return fail("the fx session needs the profile nvcr.fx.v1 or nvcr.fx.v2");
-            auto exact = session_->load_stages(normative.value()->descriptors);
-            if (!exact) return exact.error();
-            for (auto& stage : exact.value()) {
-                const auto id = stage->descriptor().stage_id;
-                stages_[id] = std::move(stage);
+            native_ = !normative.value();
+            if (!native_) {
+                auto exact = session_->load_stages(normative.value()->descriptors);
+                if (!exact) return exact.error();
+                for (auto& stage : exact.value()) {
+                    const auto id = stage->descriptor().stage_id;
+                    stages_[id] = std::move(stage);
+                }
             }
             using codec::fx::factors, codec::fx::reads, codec::fx::writes;
             using enum api::TensorDataType;
@@ -153,7 +185,15 @@ public:
                 if (k > 0) whole.back().tensors.push_back(reads("before", int32, ch_y));
                 if (k == 3) whole.back().tensors.push_back(writes("rows", int16, ch_y));
             }
-            whole_units_ = static_cast<bool>(codec::fx::load(*session_, configuration, "dcvc-uf", whole, stages_));
+            const auto loads_whole = codec::fx::load(*session_, configuration, "dcvc-uf", whole, stages_);
+            whole_units_ = static_cast<bool>(loads_whole);
+            if (native_) {
+                if (!whole_units_) return loads_whole.error();
+                if (auto loaded = codec::fx::load(*session_, configuration, "dcvc-uf", native_stages(), stages_); !loaded) {
+                    return Error(loaded.error().code(), "native DCVC-UF needs the networks in native.fp16, which not every "
+                                 "model directory has: " + std::string(loaded.error().message()), std::string(subsystem));
+                }
+            }
             const std::vector<codec::fx::Fp16Stage> needed{
                 {"p_display", {reads("feature", int32, ch_feature), writes("luma", uint8, group), writes("chroma", uint8, 2 * group)}}};
             if (auto loaded = codec::fx::load(*session_, configuration, "dcvc-uf", needed, stages_); !loaded) return loaded.error();
@@ -201,7 +241,10 @@ public:
     Result<void> rewind_encoder(std::size_t units) override { return encoder_before_.restore(units, encoder_); }
     Result<void> rewind_decoder(std::size_t units) override { return decoder_before_.restore(units, decoder_); }
 
-    void set_decoder_skips_latents(bool skips) override { decoder_lowest_ = skips ? fx_lowest_coded_index : 0; }
+    bool set_decoder_skips_latents(bool skips) override {
+        decoder_lowest_ = skips ? fx_lowest_coded_index : 0;
+        return true;
+    }
 
     Result<Encoded> encode_intra(const Frame& frame, std::uint32_t qp) override {
         if (!encodes_) return encodes_.error();
@@ -533,8 +576,9 @@ private:
         auto common = take(g.latent(ch_y), false);
         auto indexes = ahead ? take(reduced, false) : take(reduced, true, for_indexes);
         auto means = take(reduced, host);
-        auto last = submit("i_prior", {{"z_fixed", &z}, {"latent_ref", &ref}, {"parity", &par}},
-                           {{"common", &common}, {"indexes", &indexes}, {"means", &means}});
+        std::vector<Bind> given{{"z_fixed", &z}, {"latent_ref", &ref}};
+        if (!native_) given.push_back({"parity", &par});
+        auto last = submit("i_prior", given, {{"common", &common}, {"indexes", &indexes}, {"means", &means}});
         Coded result;
         std::optional<Buffer> y_hat;
         for (int k = 0;; ++k) {
@@ -554,17 +598,23 @@ private:
                 if (codec != nullptr) check(codec->finish_decode());
                 // Without a stage for that, the host converts the decoder's picture.
                 result.reference = take({1, 3, g.ph, g.pw}, codec != nullptr && !whole_units_);
-                auto qp_t = constant({1, 1, 1, 1}, static_cast<std::int32_t>(qp));
-                result.done = submit("i_synthesis",
-                                     {{"y_hat", &*y_hat}, {"symbols", &symbols}, {"symbol_means", &means}, {"qp", &qp_t},
-                                      {"parity", &par}},
-                                     {{"frame", &result.reference}});
+                std::vector<Bind> in{{"y_hat", &*y_hat}, {"symbols", &symbols}, {"symbol_means", &means}};
+                std::vector<Buffer> by_qp;
+                if (native_) {
+                    by_qp = {q_row(image_, "q_scale_y_dec", qp), q_row(image_, "q_scale_dec", qp)};
+                    in.insert(in.end(), {{"q_scale_y_dec", &by_qp[0]}, {"q_scale_dec", &by_qp[1]}});
+                } else {
+                    by_qp = {constant({1, 1, 1, 1}, static_cast<std::int32_t>(qp))};
+                    in.insert(in.end(), {{"qp", by_qp.data()}, {"parity", &par}});
+                }
+                result.done = submit("i_synthesis", in, {{"frame", &result.reference}});
                 return result;
             }
             auto next = take(g.latent(ch_y), false);
             auto next_indexes = ahead ? take(reduced, false) : take(reduced, true, for_indexes);
             auto next_means = take(reduced, host);
-            std::vector<Bind> in{{"symbols", &symbols}, {"symbol_means", &means}, {"common", &common}, {"parity", &par}};
+            std::vector<Bind> in{{"symbols", &symbols}, {"symbol_means", &means}, {"common", &common}};
+            if (!native_) in.push_back({"parity", &par});
             if (y_hat) in.push_back({"y_hat", &*y_hat});
             last = submit("i_spatial_prior_" + std::to_string(k + 1), in,
                           {{"y_hat_next", &next}, {"indexes", &next_indexes}, {"means", &next_means}});
@@ -709,14 +759,16 @@ private:
         const bool host = y != nullptr && y->host;    // the host does, from the step sizes and the means
         const auto latent = g.latent(ch_y);
         auto ref = constant(g.latent(1), 0);
-        auto qp_t = constant({1, 1, 1, 1}, static_cast<std::int32_t>(qp));
+        // The QP, or natively its factors for the prior and for the synthesis.
+        auto by_qp = native_ ? q_row(video_, "q_feature", qp) : constant({1, 1, 1, 1}, static_cast<std::int32_t>(qp));
         const auto& par = parity(g);
         auto q_dec = take(latent, host);
         auto indexes = ahead ? take(latent, false) : take(latent, true, for_indexes);
         auto means = take(latent, host);
         auto reduced = take(latent, false);
         auto last = submit("p_prior",
-                           {{"z_fixed", &z}, {"memory", &*reference.memory}, {"qp", &qp_t}, {"latent_ref", &ref}},
+                           {{"z_fixed", &z}, {"memory", &*reference.memory}, {native_ ? "q_feature" : "qp", &by_qp},
+                            {"latent_ref", &ref}},
                            {{"q_dec", &q_dec}, {"indexes", &indexes}, {"means", &means}, {"reduced", &reduced}});
         add_context(reference, g);
         Coded result;
@@ -744,17 +796,23 @@ private:
             if (k == 3) break;
             auto next = take(latent, false);
             auto next_means = take(latent, host);
-            std::vector<Bind> in{{"symbols", &symbols}, {"symbol_means", &means}, {"reduced", &reduced}, {"parity", &par}};
+            std::vector<Bind> in{{"symbols", &symbols}, {"symbol_means", &means}, {"reduced", &reduced}};
+            if (!native_) in.push_back({"parity", &par});
             if (y_hat) in.push_back({"y_hat", &*y_hat});
             last = submit("p_spatial_prior_" + std::to_string(k + 1), in, {{"y_hat_next", &next}, {"means", &next_means}});
             y_hat = std::move(next);
             means = std::move(next_means);
         }
         result.reference = take(g.feature(ch_feature), false);
-        result.done = submit("p_synthesis",
-                             {{"y_hat", &*y_hat}, {"symbols", &symbols}, {"symbol_means", &means}, {"q_dec", &q_dec},
-                              {"context", &*reference.context}, {"qp", &qp_t}, {"parity", &par}},
-                             {{"feature", &result.reference}});
+        std::vector<Bind> in{{"y_hat", &*y_hat}, {"symbols", &symbols}, {"symbol_means", &means}, {"q_dec", &q_dec},
+                             {"context", &*reference.context}};
+        if (native_) {
+            by_qp = q_row(video_, "q_decoder", qp);
+            in.push_back({"q_decoder", &by_qp});
+        } else {
+            in.insert(in.end(), {{"qp", &by_qp}, {"parity", &par}});
+        }
+        result.done = submit("p_synthesis", in, {{"feature", &result.reference}});
         if (host) {
             const auto symbol = symbols.as<std::int8_t>();
             const auto index = indexes.as<std::uint8_t>();
@@ -870,6 +928,7 @@ private:
     Cadence encoder_cadence_;
     Cadence decoder_cadence_;
     int decoder_lowest_{0};  // the entropy index from which on the decoded sequence codes its elements
+    bool native_{};  // the stages are FP16 networks instead of exact programs
     bool whole_units_{};  // whether the provider also chooses the encoder's symbols and converts I-frames
     Result<void> encodes_;  // or why it can only decode
 };

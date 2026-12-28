@@ -169,7 +169,8 @@ coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 `--numerics nvcr.fx.v1` makes a DCVC-RT or DCVC-UF stream that decodes on every
 provider with that profile. The engine must carry its programs; see
 [cross-target decode](cross-target-decode.md#using-it). The `cuda` provider encodes this way
-unless `--numerics native` asks for DCVC-RT's native numerics, which it refuses for DCVC-UF.
+unless you ask for native numerics with `--numerics native`. For DCVC-UF that needs a directory
+with [`native.fp16`](spec/cuda-bundle.md#what-the-provider-runs), which is not published yet.
 Decode reads the profile from the stream.
 
 `--codec dcvc-uf` selects the experimental DCVC-UF codec. NVCR finds its directory for the

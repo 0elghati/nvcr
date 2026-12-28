@@ -1,6 +1,7 @@
 #pragma once
 
-// DCVC-UF under nvcr.fx.v1 and v2, on any provider session that implements the profile.
+// DCVC-UF under nvcr.fx.v1 and v2, on any provider session that implements the profile, and natively on one that runs
+// its stages as FP16 networks.
 
 #include "execution_session.hpp"
 

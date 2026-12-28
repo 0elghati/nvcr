@@ -129,10 +129,12 @@ or target:
 | TensorRT, RTX 4070 | TensorRT, same RTX 4070 and plans | `native`, bit-identical | `exact` |
 | TensorRT, RTX 4070 | ONNX Runtime CPU, same host | `unsupported` (no native path) | `exact` |
 | ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (no native path) | `exact` |
-| TensorRT, RTX 4070 | `cuda`, RTX 4070 | `unsupported` (refused) | `exact` |
+| `cuda`, RTX 4070 | `cuda`, same RTX 4070 | `native`, bit-identical | `exact` |
+| TensorRT, RTX 4070 | `cuda`, RTX 4070 | `unsupported` (desync detected) | `exact` |
 | `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `exact` |
-| `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `unsupported` (refused) | `exact` |
-| `cuda` | ONNX Runtime CPU, or `cuda` on any other GPU | `unsupported` (refused) | `untested` |
+| `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `untested` | `exact` |
+| `cuda` | `cuda` on any other GPU | `untested` | `untested` |
+| `cuda` | ONNX Runtime CPU | `unsupported` (no native path) | `untested` |
 | Any | `vulkan` | `unsupported` (refused) | `unsupported` (as for DCVC-RT) |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 Laptop | `unsupported` (desync detected) | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `unsupported` | `unsupported` (profile not implemented; fails before decode) |
@@ -146,7 +148,8 @@ the [FP16 pack](spec/fp16-pack.md), against 90.9 and 113.5 fps native on TensorR
 DCVC-UF's default.
 Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 [its speed and CPU streams](../evidence/fx-dcvcuf-ahead-rtx4070-20261224.md),
-the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224.md) and
+the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224.md),
+[with native numerics](../evidence/cuda-native-dcvcuf-rtx4070-20261228.md) and
 [on the Jetson](../evidence/cuda-provider-orin-20261226.md),
 [C13 cross-decode](../evidence/phase-c11-dcvcuf-tensorrt-20261102.md#cross-decode-of-identical-bytes-c13-c11-g4--2026-11-08).
 

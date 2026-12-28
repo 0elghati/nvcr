@@ -5,7 +5,10 @@ None of it is normative: the analysis networks, the encoder's symbol choices and
 the place of the plans of the same name (add_fx_plans.py) and read the pinned cvpr2026 checkpoints with DCVC-UF's own
 model code. The pack does not depend on the picture size or the GPU, so every bundle takes the same one.
 
-usage: export_fp16_pack.py --dcvcuf-root DIR [--checkpoints DIR] --output FILE [--bundle DIR ...]
+With --native it also writes the exact stages themselves as networks of halves, which native streams need: a pack of its
+own, native.fp16 in a bundle for the cuda provider, because nothing else reads it.
+
+usage: export_fp16_pack.py --dcvcuf-root DIR [--checkpoints DIR] --output FILE [--native FILE] [--bundle DIR ...]
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from add_fx_plans import IMAGE_SHA256, VIDEO_SHA256  # noqa: E402
+from export_fx_programs import entropy_assets  # noqa: E402
 from fp16_pack import Pack, Program  # noqa: E402
 from fx_bundle import list_files, sha256  # noqa: E402
 
@@ -78,8 +82,9 @@ def p_symbols(p, net, step):
         p.output(p.rows(symbols, indexes), "rows")
 
 
-def draw(p, net, feature):
+def p_display(p, net):
     head, pictures = net.recon_head, []
+    feature = p.real(p.input("feature", 512, "int32"), FA)
     for i in range(FRAMES):
         if i % 2 == 0:
             common = p.run(head.conv1[i // 2], feature)
@@ -89,55 +94,99 @@ def draw(p, net, feature):
     p.output(p.bytes(frames, 1, 2 * FRAMES, 2, centered=True), "chroma")
 
 
-def p_display(p, net):
-    draw(p, net, p.real(p.input("feature", 512, "int32"), FA))
+# The stages of export_fx_programs.py as networks of halves, for native streams. Their tensors are the same integers, so
+# that one flow runs both, and what one stage hands to the next is the same wherever a run stops. Rows of factors take
+# the place of the QP, groups that of the parity masks.
+def restore(p, step, channels, q_dec=None, kind="half"):
+    """The latent once the symbols of a spatial step are known."""
+    before = p.input("y_hat", 256, "int32") if step else None
+    symbols, means = p.input("symbols", channels, "int32"), p.input("symbol_means", channels, "int32")
+    return p.restore(symbols, means, before, 256, FA, GROUPS[step], q_dec, kind)
 
 
-# The networks of a native stream between two keyframes.
-def remember(p, net, memory):
-    p.output(p.run(net.feature_extractor.conv, p.output(memory, "memory_next")), "context")
+def emit(p, step, params, edges):
+    """What a keyframe's spatial step codes with: indexes from the scales, the first 256 channels, and the means."""
+    p.output(p.index(params, FA, *edges, SKIPPED, channels=64, groups=GROUPS[step]), "indexes")
+    p.output(p.fixed(params, FA, first=256, channels=64, groups=GROUPS[step]), "means")
 
 
-def p_native_first_memory(p, net):
-    """After a keyframe or a reset: `feature` is the picture, unshuffled."""
-    remember(p, net, p.run(net.feature_adaptor_i.conv, p.input("feature", 192)))
+def i_prior(p, net, edges):
+    params = p.run(net.y_prior_fusion.conv, p.run(net.hyper_dec.conv, p.real(p.input("z_fixed", 128, "int32"), FA)))
+    params = p.crop(params, p.input("latent_ref", 1, "int32"))
+    p.output(p.fixed(p.run(net.y_spatial_prior_reduction, params), FA), "common")
+    emit(p, 0, params, edges)
 
 
-def p_native_memory(p, net):
-    remember(p, net, p.run(net.feature_adaptor_m.conv, (p.input("memory", 512), p.input("feature", 512))))
+def spatial_prior(p, net, step, channels, common):
+    y_hat = p.output(restore(p, step - 1, channels, kind="int32"), "y_hat_next")
+    x = p.real(y_hat, FA), p.real(p.input(common, 256, "int32"), FA)
+    return p.run(net.y_spatial_prior.conv, p.block(getattr(net, f"y_spatial_prior_adaptor_{step}"), x))
 
 
-def p_native_encode(p, net):
-    frames, context, e = pictures(p, FRAMES), p.input("context", 512), net.encoder
-    x = p.run(e.conv1[1:], p.run(e.conv1[0], (p.unshuffle(frames, 8), context)), p.input("q_encoder", 512))
-    y = p.output(p.run(e.down, x), "y")
-    p.output(p.run(net.hyper_encoder.conv, p.pad(y, 4)), "z")
+def i_spatial_prior(p, net, step, edges):
+    emit(p, step, spatial_prior(p, net, step, 64, "common"), edges)
 
 
-def p_native_prior(p, net):
-    z_hat, memory = p.input("z_hat", 128), p.scale(p.input("memory", 512), p.input("q_feature", 512))
-    temporal = p.run(net.temporal_prior_encoder.conv, memory)
-    params = p.output(p.run(net.y_prior_fusion.conv, p.concat(p.run(net.hyper_decoder.conv, z_hat), temporal)), "params")
-    p.output(p.run(net.y_spatial_prior_reduction, params), "common")
+def i_synthesis(p, net):
+    y = p.scale(restore(p, 3, 64), p.input("q_scale_y_dec", 256))
+    x = p.shuffle(p.run(net.dec.dec_2, p.run(net.dec.dec_1, y, p.input("q_scale_dec", 384))), 8)
+    p.output(p.fixed(x, FA, least=-2 ** (FA - 1), most=2 ** (FA - 1)), "frame")
 
 
-def p_native_spatial_prior(p, net, step):
-    adaptor = getattr(net, f"y_spatial_prior_adaptor_{step}")
-    p.output(p.run(net.y_spatial_prior.conv, p.block(adaptor, (p.input("y_hat", 256), p.input("common", 256)))), "means")
+def remember(p, net, memory, name="memory"):
+    memory = p.real(p.output(p.fixed(memory, FA), name), FA)
+    p.output(p.fixed(p.run(net.feature_extractor.conv, memory), FA), "context")
 
 
-def p_native_synthesis(p, net):
-    y_hat, context, d = p.input("y_hat", 256), p.input("context", 512), net.decoder
-    p.output(p.run(d.conv1, (p.run(d.up, y_hat), context), p.input("q_decoder", 512)), "feature")
+def p_reference_frame(p, net):
+    remember(p, net, p.run(net.feature_adaptor_i.conv, p.unshuffle(p.real(p.input("frame", 3, "int32"), FA), 8)))
 
 
-def p_native_display(p, net):
-    draw(p, net, p.input("feature", 512))
+def p_reset_reference(p, net):
+    head, feature = net.recon_head, p.real(p.input("feature", 512, "int32"), FA)
+    remember(p, net, p.run(net.feature_adaptor_i.conv, p.run(head.conv2[-1], p.run(head.conv1[-1], feature))))
 
 
-def p_native_reset(p, net):
-    r = net.recon_head
-    p.output(p.run(r.conv2[-1], p.run(r.conv1[-1], p.input("feature", 512))), "feature_i")
+def p_reference_memory(p, net):
+    x = p.real(p.input("memory", 512, "int32"), FA), p.real(p.input("feature", 512, "int32"), FA)
+    remember(p, net, p.run(net.feature_adaptor_m.conv, x), "memory_next")
+
+
+def p_prior(p, net, edges):
+    z, memory = p.real(p.input("z_fixed", 128, "int32"), FA), p.real(p.input("memory", 512, "int32"), FA)
+    temporal = p.run(net.temporal_prior_encoder.conv, p.scale(memory, p.input("q_feature", 512)))
+    hyper = p.crop(p.run(net.hyper_decoder.conv, z), p.input("latent_ref", 1, "int32"))
+    params = p.run(net.y_prior_fusion.conv, p.concat(hyper, temporal))
+    p.output(p.fixed(params, FA, channels=256, least=2 ** (FA - 1)), "q_dec")
+    p.output(p.index(params, FA, *edges, SKIPPED, first=256, channels=256), "indexes")
+    p.output(p.fixed(params, FA, first=512, channels=256), "means")
+    p.output(p.fixed(p.run(net.y_spatial_prior_reduction, params), FA), "reduced")
+
+
+def p_spatial_prior(p, net, step):
+    p.output(p.fixed(spatial_prior(p, net, step, 256, "reduced"), FA), "means")
+
+
+def p_synthesis(p, net):
+    d, context = net.decoder, p.real(p.input("context", 512, "int32"), FA)
+    y_hat = restore(p, 3, 256, p.input("q_dec", 256, "int32"))
+    p.output(p.fixed(p.run(d.conv1, (p.run(d.up, y_hat), context), p.input("q_decoder", 512)), FA), "feature")
+
+
+def native_pack(image, video):
+    # The entropy coder's tables, and which elements it skips, are those of exact streams.
+    rule = entropy_assets(video, {"fa": FA, "skip_threshold": 0})
+    edges = rule["index_edges"], rule["skip_threshold"]
+    pack = Pack()
+    i_prior(Program(pack, "i_prior"), image, edges)
+    i_synthesis(Program(pack, "i_synthesis"), image)
+    for stage in (p_reference_frame, p_reset_reference, p_reference_memory, p_synthesis):
+        stage(Program(pack, stage.__name__), video)
+    p_prior(Program(pack, "p_prior"), video, edges)
+    for step in (1, 2, 3):
+        i_spatial_prior(Program(pack, f"i_spatial_prior_{step}"), image, step, edges)
+        p_spatial_prior(Program(pack, f"p_spatial_prior_{step}"), video, step)
+    return pack
 
 
 def load(path: Path, expected: str, net):
@@ -154,6 +203,7 @@ def main():
     parser.add_argument("--dcvcuf-root", type=Path, required=True)
     parser.add_argument("--checkpoints", type=Path, help="default: <dcvcuf-root>/checkpoints")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--native", type=Path)
     parser.add_argument("--bundle", type=Path, action="append", default=[])
     args = parser.parse_args()
     sys.path.insert(0, str(args.dcvcuf_root))
@@ -166,17 +216,15 @@ def main():
     pack = Pack()
     for stage in (i_encode, i_display):
         stage(Program(pack, stage.__name__), image)
-    for stage in (p_encode, p_display, p_native_first_memory, p_native_memory, p_native_encode, p_native_prior,
-                  p_native_synthesis, p_native_display, p_native_reset):
+    for stage in (p_encode, p_display):
         stage(Program(pack, stage.__name__), video)
-    for step in (1, 2, 3):
-        p_native_spatial_prior(Program(pack, f"p_native_spatial_prior_{step}"), video, step)
     for step in range(len(GROUPS)):
         i_symbols(Program(pack, f"i_symbols_{step}"), image, step)
         p_symbols(Program(pack, f"p_symbols_{step}"), video, step)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    pack.write(args.output)
-    print(f"{args.output}: {len(pack.programs)} stages, {len(pack.kernels)} kernels, {args.output.stat().st_size} bytes")
+    for path, made in ((args.output, pack), *([(args.native, native_pack(image, video))] if args.native else [])):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        made.write(path)
+        print(f"{path}: {len(made.programs)} stages, {len(made.kernels)} kernels, {path.stat().st_size} bytes")
     for bundle in args.bundle:
         target = bundle / "dcvcuf.fp16"
         shutil.copyfile(args.output, target)

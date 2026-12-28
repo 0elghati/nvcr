@@ -62,6 +62,39 @@ struct Choice final {
 [[nodiscard]] cudaError_t choose(View in, const Choice& by, int channels, fx::Values out, cudaStream_t stream);
 // The same for all channels: the ones that are not active keep what `before` has, or become 0.
 [[nodiscard]] cudaError_t update(View in, const Choice& by, fx::Values out, cudaStream_t stream);
+// The reverse of `real`, rounded to the nearest and limited. Of the channels from `first` on, in the group of the
+// output's channels that `groups` names for the parity of row and column.
+struct Selection final {
+    int first{0};
+    std::array<int, 4> groups{};
+    int shift{0};
+    int least{0};
+    int most{0};
+};
+[[nodiscard]] cudaError_t fixed(View in, const Selection& of, int channels, fx::Values out, cudaStream_t stream);
+// How many of the `count` ascending edges are not above each scale, or `skipped` for scales up to the threshold.
+struct Edges final {
+    const std::int32_t* values{nullptr};
+    int count{0};
+    int threshold{0};
+    int skipped{0};
+};
+[[nodiscard]] cudaError_t index(View in, const Selection& of, const Edges& edges, int channels, fx::Values out,
+                                cudaStream_t stream);
+// `before`, or 0, with symbol + mean in place of the active values. Symbols and means have `given` channels: all of them
+// or a group's worth. As halves they are multiplied by `steps`, if there are any.
+struct Latent final {
+    fx::Values symbols, means, before, steps;
+    int given{0};
+    int shift{0};
+    std::array<int, 4> groups{};
+};
+[[nodiscard]] cudaError_t restore(const Latent& from, View out, cudaStream_t stream);
+[[nodiscard]] cudaError_t restore(const Latent& from, int channels, int height, int width, fx::Values out, cudaStream_t stream);
+// Integers from and to dense planes of bytes.
+[[nodiscard]] cudaError_t widen(const std::uint8_t* in, bool with_sign, int channels, int height, int width, fx::Values out,
+                                cudaStream_t stream);
+[[nodiscard]] cudaError_t narrow(fx::Values in, int channels, int height, int width, std::uint8_t* out, cudaStream_t stream);
 // symbol << 8 | index, as the entropy coder takes them
 [[nodiscard]] cudaError_t rows(fx::Values symbols, fx::Values indexes, View out, cudaStream_t stream);
 

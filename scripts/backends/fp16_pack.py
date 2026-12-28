@@ -18,6 +18,7 @@ import torch
 import fp16_kernels
 
 ALIGNMENT = 64
+NEWEST_STEPS = {"fixed", "index", "restore", "crop"}  # of version 4; older NVCR reads packs without them
 TARGET = ("cuda", 80, 32)  # Ampere: the oldest architecture the kernels are for
 # Within 3 % of the best tile for every DCVC-RT layer on an RTX 4070; few output channels need more tiles.
 # The tile does not change a single bit of the result.
@@ -93,7 +94,8 @@ class Pack:
         return self.kernel((tile["BN"], inner % 16 == 0, act, chunks, residuals, scaled, pair), build)
 
     def write(self, path: Path) -> None:
-        document = {"format": "nvcr.fp16-pack.v3", "data_bytes": len(self.data), "kernels": self.kernels,
+        newest = any(step["op"] in NEWEST_STEPS for program in self.programs for step in program.steps)
+        document = {"format": f"nvcr.fp16-pack.v{4 if newest else 3}", "data_bytes": len(self.data), "kernels": self.kernels,
                     "programs": [program.document() for program in self.programs]}
         header = json.dumps(document, separators=(",", ":")).encode()
         padding = bytes(-(16 + len(header)) % ALIGNMENT)
@@ -190,6 +192,29 @@ class Program:
     def real(self, x, shift) -> int:
         """Integers that count 2^-shift."""
         return self.step("real", [x], self.channels(x), shift=shift)
+
+    def fixed(self, x, shift, first=0, channels=None, groups=None, least=None, most=None) -> int:
+        """The reverse, of the channels from `first` on. `groups` as in choose(); the limits count 2^-shift too."""
+        limits = {name: value for name, value in (("least", least), ("most", most)) if value is not None}
+        return self.step("fixed", [x], channels or self.channels(x), "int32", shift=shift, first=first,
+                         **({} if groups is None else {"groups": groups}), **limits)
+
+    def index(self, x, shift, edges, threshold, skipped, first=0, channels=None, groups=None) -> int:
+        """How many edges are not above each scale, or `skipped` for scales up to the threshold; both count 2^-shift."""
+        return self.step("index", [x], channels or self.channels(x), "int32", shift=shift, first=first,
+                         edges=self.pack.blob(np.asarray(edges, np.int32).tobytes()), threshold=threshold, skipped=skipped,
+                         **({} if groups is None else {"groups": groups}))
+
+    def restore(self, symbols, means, before, channels, shift, groups, steps=None, kind="half") -> int:
+        """`before`, or 0, with symbol + mean in place of the active values, all of it times `steps`. Symbols and means
+        have all channels or only a group's worth. As halves or as integers that count 2^-shift."""
+        assert steps is None or before is not None
+        inputs = [x for x in (symbols, means, before, steps) if x is not None]
+        return self.step("restore", inputs, channels, kind, shift=shift, groups=groups)
+
+    def crop(self, x, like) -> int:
+        """The top left of x, with the size of `like`."""
+        return self.step("crop", [x, like], self.channels(x))
 
     def pad(self, x, multiple) -> int:
         return self.step("pad", [x], self.channels(x), factor=multiple)
