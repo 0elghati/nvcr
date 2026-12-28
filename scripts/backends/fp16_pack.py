@@ -139,6 +139,7 @@ class Program:
     def product(self, weight, bias, inputs, scale=None) -> int:
         """A 1x1 convolution of one tensor, or of two as if they were concatenated."""
         assert weight.shape[1] == sum(self.channels(x) for x in inputs)
+        bias = weight.new_zeros(weight.shape[0]) if bias is None else bias
         kernel = self.pack.conv_kernel(*weight.shape, scaled=scale is not None, pair=len(inputs) == 2)
         return self.step("conv", [*inputs] if scale is None else [*inputs, scale], weight.shape[0],
                          scaled=int(scale is not None), **self.layer(weight, bias, kernel))

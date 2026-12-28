@@ -78,9 +78,8 @@ def p_symbols(p, net, step):
         p.output(p.rows(symbols, indexes), "rows")
 
 
-def p_display(p, net):
+def draw(p, net, feature):
     head, pictures = net.recon_head, []
-    feature = p.real(p.input("feature", 512, "int32"), FA)
     for i in range(FRAMES):
         if i % 2 == 0:
             common = p.run(head.conv1[i // 2], feature)
@@ -88,6 +87,57 @@ def p_display(p, net):
     frames = p.concat(*pictures)
     p.output(p.bytes(frames, 0, FRAMES, 1, centered=True), "luma")
     p.output(p.bytes(frames, 1, 2 * FRAMES, 2, centered=True), "chroma")
+
+
+def p_display(p, net):
+    draw(p, net, p.real(p.input("feature", 512, "int32"), FA))
+
+
+# The networks of a native stream between two keyframes.
+def remember(p, net, memory):
+    p.output(p.run(net.feature_extractor.conv, p.output(memory, "memory_next")), "context")
+
+
+def p_native_first_memory(p, net):
+    """After a keyframe or a reset: `feature` is the picture, unshuffled."""
+    remember(p, net, p.run(net.feature_adaptor_i.conv, p.input("feature", 192)))
+
+
+def p_native_memory(p, net):
+    remember(p, net, p.run(net.feature_adaptor_m.conv, (p.input("memory", 512), p.input("feature", 512))))
+
+
+def p_native_encode(p, net):
+    frames, context, e = pictures(p, FRAMES), p.input("context", 512), net.encoder
+    x = p.run(e.conv1[1:], p.run(e.conv1[0], (p.unshuffle(frames, 8), context)), p.input("q_encoder", 512))
+    y = p.output(p.run(e.down, x), "y")
+    p.output(p.run(net.hyper_encoder.conv, p.pad(y, 4)), "z")
+
+
+def p_native_prior(p, net):
+    z_hat, memory = p.input("z_hat", 128), p.scale(p.input("memory", 512), p.input("q_feature", 512))
+    temporal = p.run(net.temporal_prior_encoder.conv, memory)
+    params = p.output(p.run(net.y_prior_fusion.conv, p.concat(p.run(net.hyper_decoder.conv, z_hat), temporal)), "params")
+    p.output(p.run(net.y_spatial_prior_reduction, params), "common")
+
+
+def p_native_spatial_prior(p, net, step):
+    adaptor = getattr(net, f"y_spatial_prior_adaptor_{step}")
+    p.output(p.run(net.y_spatial_prior.conv, p.block(adaptor, (p.input("y_hat", 256), p.input("common", 256)))), "means")
+
+
+def p_native_synthesis(p, net):
+    y_hat, context, d = p.input("y_hat", 256), p.input("context", 512), net.decoder
+    p.output(p.run(d.conv1, (p.run(d.up, y_hat), context), p.input("q_decoder", 512)), "feature")
+
+
+def p_native_display(p, net):
+    draw(p, net, p.input("feature", 512))
+
+
+def p_native_reset(p, net):
+    r = net.recon_head
+    p.output(p.run(r.conv2[-1], p.run(r.conv1[-1], p.input("feature", 512))), "feature_i")
 
 
 def load(path: Path, expected: str, net):
@@ -116,8 +166,11 @@ def main():
     pack = Pack()
     for stage in (i_encode, i_display):
         stage(Program(pack, stage.__name__), image)
-    for stage in (p_encode, p_display):
+    for stage in (p_encode, p_display, p_native_first_memory, p_native_memory, p_native_encode, p_native_prior,
+                  p_native_synthesis, p_native_display, p_native_reset):
         stage(Program(pack, stage.__name__), video)
+    for step in (1, 2, 3):
+        p_native_spatial_prior(Program(pack, f"p_native_spatial_prior_{step}"), video, step)
     for step in range(len(GROUPS)):
         i_symbols(Program(pack, f"i_symbols_{step}"), image, step)
         p_symbols(Program(pack, f"p_symbols_{step}"), video, step)
