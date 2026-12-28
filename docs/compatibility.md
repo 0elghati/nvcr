@@ -165,7 +165,7 @@ the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224
 |---|---|---|
 | DCVC-RT under `nvcr.fx.v1` | Yes: [`dcvc-rt.v1`](spec/dcvc-rt-v1.md) is frozen | By design; the tables above say what is tested |
 | DCVC-UF under `nvcr.fx.v1` | Yes: [`dcvc-uf.v1`](spec/dcvc-uf-v1.md) is frozen | Likewise |
-| Both under `nvcr.fx.v2` | No: the profile is a [draft](spec/numerics-fx-v2.md), and no models for it are published | Tested with the `cuda` provider between an RTX 4070 and a Jetson Orin Nano Super only: the same pictures ([evidence](../evidence/fx-v2-orin-20261226.md)) |
+| Both under `nvcr.fx.v2` (`dcvc-rt-edge`, `dcvc-uf-edge`) | No: the profile is a [draft](spec/numerics-fx-v2.md), and no models for it are published yet. Encoding warns, and no file gets the header of a final format | Tested with the `cuda` provider between an RTX 4070 and a Jetson Orin Nano Super only: the same pictures ([evidence](../evidence/edge-codecs-20261228.md)) |
 | Native, and `nvcr.intconv.v1` | Not promised; native needs the same engines | Native: no |
 | MLVC | Not promised | Drifts until the next keyframe |
 

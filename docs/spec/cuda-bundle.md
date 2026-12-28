@@ -25,6 +25,24 @@ python scripts/backends/cuda_bundle.py --backend dcvcrt --output bundles/dcvcrt 
 nvcr-artifacts validate bundles/dcvcrt
 ```
 
+### 8-bit models
+
+The models of `dcvc-rt-edge` and `dcvc-uf-edge`, for `nvcr.fx.v2`, are experimental and not published yet.
+They consist of 8-bit programs for the pictures between keyframes, and of the normal directory's files for
+everything else. The programs come from two checkpoints: Microsoft's, and a converted one, in which each
+tensor also has the scale of its 8-bit numbers. The exporters check the SHA-256 of both. The converted
+checkpoints are not published either, and how they were made is not part of NVCR.
+
+```bash
+python scripts/backends/dcvcuf/export_fx_v2_programs.py --dcvcuf-root DCVC-UF \
+  --converted CONVERTED.pt --config configs/numerics/dcvcuf-fx-v2.json --output-dir build/fx-v2-dcvcuf
+python scripts/backends/cuda_bundle.py --backend dcvcuf --output bundles/dcvcuf-edge \
+  build/fx-v2-dcvcuf bundles/dcvcuf
+```
+
+`DCVC-UF` is Microsoft's code with its `checkpoints/`. For DCVC-RT the names are `dcvcrt` and
+`--dcvcrt-root`. The first source that has a file counts, so the programs go before the normal directory.
+
 ## Manifest
 
 ```json
@@ -54,6 +72,9 @@ codec. DCVC-RT uses it when there is no TensorRT engine for the picture size, DC
 neither `--engine-dir` nor `NVCR_DCVCUF_BUNDLE` names one. A directory made by hand works with
 `--engine-dir`.
 
+One for `nvcr.fx.v2` goes into `profiles/<codec>/edge` instead (`--backend dcvcrt-edge` or `dcvcuf-edge`).
+NVCR looks there when the codec's name ends in `-edge`, and when the stream to decode names that profile.
+
 ## Archive and catalog
 
 [`package_engine_bundle.sh`](../../scripts/package_engine_bundle.sh) packs a directory as
@@ -73,6 +94,10 @@ another name, so a published archive never changes. The archives have a release 
   }]
 }
 ```
+
+Those for `nvcr.fx.v2` get another release of the same form, `engine-assets-cuda-edge`, because readers refuse
+a catalog with two entries for a `backend`. The installer refuses an archive whose manifest names the other
+numerics profile.
 
 They must not go into the catalogs of the other releases (`nvcr.engine-catalog.v1`): installers
 require a GPU, a CUDA and a TensorRT version in every entry there, and refuse the whole catalog
