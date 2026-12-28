@@ -207,6 +207,8 @@ if(NVCR_ENABLE_CUDA)
     target_sources(
         nvcr
         PRIVATE
+            src/dcvcrt/backend/cuda/backend.cpp
+            src/dcvcrt/backend/cuda/cuda_ops.cu
             src/provider/cuda/fp16_executor.cpp
             src/provider/cuda/fp16_ops.cu
             src/provider/cuda/fx_bytes.cu
@@ -231,7 +233,6 @@ if(NVCR_ENABLE_TENSORRT)
         nvcr
         PRIVATE
             src/provider/tensorrt/session.cpp
-            src/dcvcrt/backend/tensorrt/cuda_ops.cu
             src/dcvcrt/backend/tensorrt/engine_specs.cpp
             src/dcvcrt/backend/tensorrt/backend.cpp)
     target_link_libraries(nvcr PRIVATE TensorRT::TensorRT)

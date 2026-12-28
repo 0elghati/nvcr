@@ -168,8 +168,9 @@ coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 
 `--numerics nvcr.fx.v1` makes a DCVC-RT or DCVC-UF stream that decodes on every
 provider with that profile. The engine must carry its programs; see
-[cross-target decode](cross-target-decode.md#using-it). The `cuda` provider always encodes this
-way and refuses `--numerics native`; decode reads the profile from the stream.
+[cross-target decode](cross-target-decode.md#using-it). The `cuda` provider encodes this way
+unless `--numerics native` asks for DCVC-RT's native numerics, which it refuses for DCVC-UF.
+Decode reads the profile from the stream.
 
 `--codec dcvc-uf` selects the experimental DCVC-UF codec. NVCR finds its directory for the
 `cuda` provider by itself. A TensorRT engine is not selected by picture size: install it with

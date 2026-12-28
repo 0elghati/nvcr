@@ -9,12 +9,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 
 namespace nvcr::cuda {
 
 thread_local cudaStream_t allocation_stream = nullptr;
 thread_local BackendProfiler* active_profiler = nullptr;
 thread_local std::shared_ptr<CudaStreamOwner> allocation_stream_owner;
+thread_local bool cuda_graphs_allowed = false;
+thread_local std::string_view allocation_owner_id;
+thread_local DeviceScratchArena* active_scratch_arena = nullptr;
 
 Error cuda_error(std::string_view operation, cudaError_t status) {
     return Error(ErrorCode::backend_error,
@@ -62,6 +66,66 @@ Result<CudaAllocation> allocate_cuda(std::size_t bytes) {
     }
     if (active_profiler != nullptr) active_profiler->record_allocation(bytes);
     return CudaAllocation(pointer, bytes, stream);
+}
+
+Result<CudaAllocation> allocate_cuda_scratch(std::size_t bytes) {
+    if (active_scratch_arena != nullptr && active_scratch_arena->initialized()) {
+        auto allocation = active_scratch_arena->allocate(bytes);
+        if (allocation) return allocation;
+    }
+    return allocate_cuda(bytes);
+}
+
+Result<std::size_t> tensor_bytes(
+    const Dims& shape, session_api::TensorDataType data_type) {
+    const auto size_error = [](const std::string& problem) {
+        return Error(ErrorCode::backend_error, "device tensor: " + problem, "cuda");
+    };
+    std::size_t elements = 1;
+    for (std::int32_t index = 0; index < shape.nbDims; ++index) {
+        if (shape.d[index] <= 0) return size_error("unresolved shape");
+        const auto dimension = static_cast<std::size_t>(shape.d[index]);
+        if (elements > std::numeric_limits<std::size_t>::max() / dimension) {
+            return size_error("size overflow");
+        }
+        elements *= dimension;
+    }
+    const auto element_bytes = tensor_element_bytes(data_type);
+    if (element_bytes == 0U) return size_error("unsupported data type");
+    if (elements > std::numeric_limits<std::size_t>::max() / element_bytes) {
+        return size_error("size overflow");
+    }
+    return elements * element_bytes;
+}
+
+const DeviceTensor* find_device_tensor(
+    std::span<const DeviceTensor* const> tensors, std::string_view name) {
+    for (const auto* tensor : tensors) {
+        if (tensor != nullptr && tensor->name == name) return tensor;
+    }
+    return nullptr;
+}
+
+Result<DeviceTensor> allocate_device_tensor(
+    std::string name, Dims shape, session_api::TensorDataType data_type) {
+    auto bytes = tensor_bytes(shape, data_type);
+    if (!bytes) return bytes.error();
+    auto storage = allocate_cuda(bytes.value());
+    if (!storage) return storage.error();
+    return DeviceTensor{
+        std::move(name), shape,
+        DeviceTensor::Storage(std::move(storage.value())), data_type};
+}
+
+Result<DeviceTensor> allocate_device_tensor_scratch(
+    std::string name, Dims shape, session_api::TensorDataType data_type) {
+    auto bytes = tensor_bytes(shape, data_type);
+    if (!bytes) return bytes.error();
+    auto storage = allocate_cuda_scratch(bytes.value());
+    if (!storage) return storage.error();
+    return DeviceTensor{
+        std::move(name), shape,
+        DeviceTensor::Storage(std::move(storage.value())), data_type};
 }
 
 Result<void> copy_async(
@@ -374,7 +438,9 @@ Result<session_api::ExecutableStage> ProgramSession::load_stage(
 }
 
 Result<void> ProgramSession::reset() {
-    return synchronize_stream(stream_, "cudaStreamSynchronize session reset");
+    auto synchronized = synchronize_stream(stream_, "cudaStreamSynchronize session reset");
+    if (synchronized) scratch_arena_.reset();
+    return synchronized;
 }
 
 Result<void> ProgramSession::wait_for(std::span<const session_api::ExecutionDependency> dependencies) {
@@ -424,6 +490,62 @@ Result<std::byte*> ProgramSession::unpacked(const std::string& key, const FxTens
     to.interleaved = interleaved;
     if (auto copied = fx_executor_->copy(from, to); !copied) return copied.error();
     return device;
+}
+
+Result<std::vector<DeviceTensor>> ProgramSession::run_stage(
+    const session_api::ExecutableStage& stage,
+    std::span<const DeviceTensor* const> inputs,
+    EngineOutputStorage output_storage,
+    std::span<const std::string_view> wanted) {
+    const auto half = std::dynamic_pointer_cast<const Fp16Stage>(stage);
+    if (!half || half->owner_id() != owner_id_) {
+        return Error(ErrorCode::invalid_argument, "the stage belongs to another provider session", provider_);
+    }
+    const auto& program = half->program();
+    std::vector<Fp16Tensor> given;
+    for (const auto* input : inputs) {
+        const auto& shape = input->shape;
+        if (shape.nbDims != 4 || shape.d[0] != 1 || input->data_type != session_api::TensorDataType::float16) {
+            return Error(ErrorCode::backend_error, program.name + " needs rank-4 batch-1 FP16 inputs", provider_);
+        }
+        given.push_back({input->name, static_cast<int>(shape.d[1]),
+                         {static_cast<int>(shape.d[2]), static_cast<int>(shape.d[3])}, input->storage.data});
+    }
+    std::vector<std::string_view> names(wanted.begin(), wanted.end());
+    if (names.empty()) {
+        for (const auto id : program.outputs) names.push_back(program.tensor_names[id]);
+    }
+    auto extents = half->executor().extents(program, given, names);
+    if (!extents) return extents.error();
+    std::vector<DeviceTensor> outputs;
+    std::vector<Fp16Tensor> views;
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        const auto& extent = extents.value()[index];
+        const int channels = program.channels[program.find(names[index])];
+        const auto shape = make_dims(channels, extent.height, extent.width);
+        auto output = output_storage == EngineOutputStorage::scratch ?
+            allocate_device_tensor_scratch(std::string(names[index]), shape) :
+            allocate_device_tensor(std::string(names[index]), shape);
+        if (!output) return output.error();
+        views.push_back({names[index], channels, extent, output.value().storage.data});
+        outputs.push_back(std::move(output.value()));
+    }
+
+    const bool profiled = active_profiler != nullptr && active_profiler->enabled();
+    std::pair<cudaEvent_t, cudaEvent_t> events{};
+    if (profiled) {
+        auto created = create_profile_events("cudaEventCreate program profile");
+        if (!created) return created.error();
+        events = created.value();
+        static_cast<void>(cudaEventRecord(events.first, stream_));
+    }
+    auto ran = half->executor().run(program, given, views);
+    if (profiled) {
+        static_cast<void>(cudaEventRecord(events.second, stream_));
+        active_profiler->record_cuda_stage(program.name + ".fp16", events.first, events.second);
+    }
+    if (!ran) return ran.error();
+    return outputs;
 }
 
 // Programs leave tensors of 32-bit integers in device memory in the exact kernels' own ways, which only this session can see.
@@ -582,9 +704,7 @@ Result<session_api::Completion> ProgramSession::submit(
         };
     }
     cudaEvent_t finished{};
-    // The host sleeps while it waits. Otherwise a processor core would only spin for as long as the GPU works.
-    constexpr auto flags = cudaEventDisableTiming | cudaEventBlockingSync;
-    if (const auto status = cudaEventCreateWithFlags(&finished, flags); status != cudaSuccess) {
+    if (const auto status = cudaEventCreateWithFlags(&finished, waited_event_flags); status != cudaSuccess) {
         return cuda_error("cudaEventCreateWithFlags completion", status);
     }
     if (const auto status = cudaEventRecord(finished, stream_); status != cudaSuccess) {

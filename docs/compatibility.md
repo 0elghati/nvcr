@@ -92,10 +92,10 @@ Decoding a stream encoded on a different provider or target:
 | TensorRT, RTX 4070 | TensorRT, same RTX 4070 and plans | `native`, bit-identical | `exact` | `exact` |
 | TensorRT, RTX 4070 | ONNX Runtime CPU, same host | `unsupported` (desync detected) | `exact` | `exact` |
 | ONNX Runtime CPU | TensorRT, RTX 4070, same host | `unsupported` (desync detected) | `exact` | `exact` |
-| TensorRT, RTX 4070 | `cuda`, RTX 4070 | `unsupported` (refused) | `unsupported` (refused) | `exact` |
-| `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `unsupported` (refused) | `exact` |
-| `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `unsupported` (refused) | `unsupported` (refused) | `exact` |
-| `cuda` | ONNX Runtime CPU, or `cuda` on any other GPU | `unsupported` (refused) | `unsupported` (refused) | `untested` |
+| TensorRT with the [FP16 pack](spec/fp16-pack.md), RTX 4070 | `cuda`, same RTX 4070 | `native`, bit-identical | `unsupported` (refused) | `exact` |
+| `cuda`, RTX 4070 | TensorRT with the FP16 pack, same RTX 4070 | `native`, bit-identical | `unsupported` (refused) | `exact` |
+| `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `untested` | `unsupported` (refused) | `exact` |
+| `cuda` | ONNX Runtime CPU, or `cuda` on any other GPU | `untested` | `unsupported` (refused) | `untested` |
 | Any | `vulkan` | `unsupported` (refused) | `unsupported` (refused) | `unsupported` (the picture networks of these models are FP16; refused before the first picture) |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 | `untested` (issue #216 reports desync) | `untested` | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `untested` | `unsupported` (profile not implemented; fails before decode) | `unsupported` (profile not implemented; fails before decode) |
@@ -111,7 +111,8 @@ native (diagnostic, both with FP16 programs). Native remains DCVC-RT's default.
 Evidence: [issue #216](../evidence/issue-216-cross-hardware-fix-20261104.md),
 [`nvcr.fx.v1`](../evidence/fx-dcvcrt-rtx4070-20261112.md),
 [its speed](../evidence/fx-cuda-programs-rtx4070-20261224.md) and
-the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224.md) and
+the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224.md),
+[with native numerics](../evidence/cuda-native-dcvcrt-rtx4070-20261228.md) and
 [on the Jetson](../evidence/cuda-provider-orin-20261226.md).
 
 On NVIDIA GPUs from Ampere (SM 8.0) on, `nvcr.fx.v1` needs nothing but the programs in

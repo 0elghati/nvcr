@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.0](https://github.com/0elghati/nvcr/compare/v1.12.0...v1.13.0) (2026-12-28)
+
+
+### Features
+
+* select, install and rebuild the 8-bit models for small devices ([#356](https://github.com/0elghati/nvcr/issues/356)) ([dd75857](https://github.com/0elghati/nvcr/commit/dd758577e757cbb0eccd602f5f03b1b18d450d4d))
+
 ## [1.12.0](https://github.com/0elghati/nvcr/compare/v1.11.0...v1.12.0) (2026-12-28)
 
 

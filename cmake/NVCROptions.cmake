@@ -7,7 +7,7 @@ option(NVCR_FETCH_DEPENDENCIES "Download missing lightweight dependencies" OFF)
 option(NVCR_ENABLE_TENSORRT "Build the TensorRT/CUDA backend" OFF)
 option(NVCR_ENABLE_ONNXRUNTIME "Build the ONNX Runtime execution providers" OFF)
 # On its own it needs only the CUDA toolkit to build and only an NVIDIA driver to run.
-option(NVCR_ENABLE_CUDA "Build the cuda provider: nvcr.fx.v1 on NVCR's own kernels (implied by NVCR_ENABLE_TENSORRT)" OFF)
+option(NVCR_ENABLE_CUDA "Build the cuda provider: NVCR's own kernels, without TensorRT (implied by NVCR_ENABLE_TENSORRT)" OFF)
 if(NVCR_ENABLE_TENSORRT)
     set(NVCR_ENABLE_CUDA ON)
 endif()

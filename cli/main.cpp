@@ -933,6 +933,16 @@ int decode(const Options& options) {
             }
             decode_options.numerics_profile = identity.value().profile;
         }
+        // A stream that names none is native. A directory for the cuda provider would mean its exact programs.
+        if (decode_options.numerics_profile.empty()) {
+            nvcr::register_builtin_components();
+            const auto codec = nvcr::runtime::Registry::instance().find_codec(
+                nvcr::resolve_codec_name(decode_options.codec_id).codec_id);
+            if (codec && std::ranges::find(codec->capabilities.numerics_profiles, nvcr::numerics::native) !=
+                             codec->capabilities.numerics_profiles.end()) {
+                decode_options.numerics_profile = nvcr::numerics::native;
+            }
+        }
     }
     const auto initialization_started = std::chrono::steady_clock::now();
     auto runtime = create_runtime(decode_options, encoded_width, encoded_height);

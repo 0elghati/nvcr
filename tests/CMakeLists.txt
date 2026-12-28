@@ -405,12 +405,30 @@ if(NVCR_ENABLE_CUDA)
         add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
     endif()
 
+    add_executable(nvcr_cuda_ops_tests cuda_ops_tests.cpp)
+    target_include_directories(
+        nvcr_cuda_ops_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/dcvcrt/backend/cuda"
+            "${PROJECT_SOURCE_DIR}/src/dcvcrt")
+    target_link_libraries(nvcr_cuda_ops_tests PRIVATE NVCR::nvcr ${NVCR_CUDA_RUNTIME})
+    nvcr_set_project_warnings(nvcr_cuda_ops_tests)
+    add_test(NAME nvcr_cuda_ops COMMAND nvcr_cuda_ops_tests)
+
     # Stored streams in the frozen formats, on the GPU, for each codec whose bundle is in NVCR_DCVCRT_CUDA_BUNDLE or
     # NVCR_DCVCUF_CUDA_BUNDLE (optional).
     add_executable(nvcr_stream_format_tests stream_format_tests.cpp)
     target_include_directories(nvcr_stream_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(nvcr_stream_format_tests PRIVATE NVCR::nvcr)
     nvcr_set_project_warnings(nvcr_stream_format_tests)
+    if(NVCR_DCVCRT_CUDA_BUNDLE AND TARGET nvcr_cli)
+        add_test(NAME nvcr_cli_native
+            COMMAND "${CMAKE_COMMAND}"
+                -DNVCR_CLI=$<TARGET_FILE:nvcr_cli>
+                -DBUNDLE=${NVCR_DCVCRT_CUDA_BUNDLE}
+                -DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_native.cmake")
+        set_tests_properties(nvcr_cli_native PROPERTIES LABELS "gpu")
+    endif()
     if(NVCR_DCVCRT_CUDA_BUNDLE)
         add_test(NAME nvcr_stream_format
             COMMAND nvcr_stream_format_tests "${NVCR_DCVCRT_CUDA_BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}/streams/dcvc-rt-v1")
@@ -424,15 +442,6 @@ if(NVCR_ENABLE_CUDA)
 endif()
 
 if(NVCR_ENABLE_TENSORRT)
-    add_executable(nvcr_cuda_ops_tests cuda_ops_tests.cpp)
-    target_include_directories(
-        nvcr_cuda_ops_tests PRIVATE
-            "${PROJECT_SOURCE_DIR}/src/dcvcrt/backend/tensorrt"
-            "${PROJECT_SOURCE_DIR}/src/dcvcrt")
-    target_link_libraries(nvcr_cuda_ops_tests PRIVATE NVCR::nvcr CUDA::cudart)
-    nvcr_set_project_warnings(nvcr_cuda_ops_tests)
-    add_test(NAME nvcr_cuda_ops COMMAND nvcr_cuda_ops_tests)
-
     add_executable(nvcr_tensorrt_engine_tests tensorrt_engine_tests.cpp)
     target_link_libraries(nvcr_tensorrt_engine_tests PRIVATE NVCR::nvcr)
     nvcr_set_project_warnings(nvcr_tensorrt_engine_tests)
