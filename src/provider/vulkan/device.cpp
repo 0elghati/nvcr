@@ -206,7 +206,10 @@ Result<void> Device::initialize(std::int32_t index) {
     info.pQueueCreateInfos = &queue;
     info.enabledExtensionCount = products_extension ? 1U : 0U;
     info.ppEnabledExtensionNames = &extension;
-    if (const auto status = vk.CreateDevice(physical_, &info, nullptr, &handle); status != VK_SUCCESS) return error("vkCreateDevice", status);
+    // A desktop driver now and then loses a device while it creates it; the next one works.
+    auto created = VK_ERROR_DEVICE_LOST;
+    for (int tries = 0; created == VK_ERROR_DEVICE_LOST && tries < 3; ++tries) created = vk.CreateDevice(physical_, &info, nullptr, &handle);
+    if (created != VK_SUCCESS) return error("vkCreateDevice", created);
 #define NVCR_VULKAN_FUNCTION(function)                                                                                 \
     vk.function = reinterpret_cast<PFN_vk##function>(vk.GetDeviceProcAddr(handle, "vk" #function));                    \
     if (vk.function == nullptr) return unavailable(name_ + " has no vk" #function);

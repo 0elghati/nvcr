@@ -318,8 +318,11 @@ int main(int argc, char** argv) {
     Gpu gpu;
     auto device = vulkan::Device::open(index);
     if (!device) {
-        std::cout << device.error().describe() << "; skipping\n";
-        return 77;
+        // Only a computer without a fitting GPU skips; a GPU that fails is a failure.
+        const auto code = device.error().code();
+        const bool skip = code == nvcr::ErrorCode::dependency_unavailable || code == nvcr::ErrorCode::incompatible_target;
+        std::cout << device.error().describe() << (skip ? "; skipping\n" : "\n");
+        return skip ? 77 : 1;
     }
     gpu.device = std::move(device.value());
     gpu.executor = std::make_unique<vulkan::FxExecutor>(gpu.device);
