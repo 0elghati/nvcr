@@ -1,5 +1,6 @@
-// The cuda provider: which directories select it, what it refuses, and with bundles of scripts/backends/cuda_bundle.py
-// as arguments, round trips of pictures of several sizes on the GPU.
+// The provider that runs programs, cuda or in a build without it vulkan: which directories select it, what it refuses, and
+// with bundles of scripts/backends/cuda_bundle.py as arguments, round trips of pictures of several sizes on the GPU. vulkan
+// has no encoder and must say so.
 
 #include "common/sha256.hpp"
 
@@ -23,6 +24,7 @@ namespace {
 namespace fs = std::filesystem;
 
 int failures = 0;
+std::string programs;  // the provider
 
 void expect(bool condition, const std::string& message) {
     if (!condition) {
@@ -60,14 +62,14 @@ nvcr::OpenOptions options(const std::string& codec, const fs::path& directory, s
 
 void check_selection(const fs::path& root) {
     const auto& registry = nvcr::runtime::Registry::instance();
-    expect(registry.find_provider("cuda").has_value(), "cuda is registered");
+    expect(registry.find_provider(programs).has_value(), programs + " is registered");
     for (const auto& codec : codecs) {
         const auto bundle = root / codec.id;
         write(bundle / "tables.bin", "tables");
         write(bundle / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
         // No engine profile covers this size.
         auto found = nvcr::configuration_for(options(codec.id, bundle, 7680, 4320));
-        expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1" &&
+        expect(found && found.value().provider.id == programs && found.value().codec.numerics_profile == "nvcr.fx.v1" &&
                    found.value().artifacts.intra_engine_path == bundle && found.value().artifacts.model_id == codec.model,
                codec.id + ": a cuda manifest selects the provider and its numerics");
         write(bundle / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin", "nvcr.fx.v2"));
@@ -80,28 +82,28 @@ void check_selection(const fs::path& root) {
         write(both / "engine_manifest.json", "{}");
         found = nvcr::configuration_for(options(codec.id, both, 176, 144));
         const bool plans = registry.find_provider("tensorrt").has_value();
-        expect(found && found.value().provider.id == (plans ? "tensorrt" : "cuda") &&
+        expect(found && found.value().provider.id == (plans ? "tensorrt" : programs) &&
                    found.value().codec.numerics_profile.empty() == plans,
                codec.id + ": plans go to TensorRT where there is one");
         auto wanted = options(codec.id, both, 176, 144);
-        wanted.provider_id = "cuda";
+        wanted.provider_id = programs;
         found = nvcr::configuration_for(wanted);
-        expect(found && found.value().provider.id == "cuda" && found.value().codec.numerics_profile == "nvcr.fx.v1",
+        expect(found && found.value().provider.id == programs && found.value().codec.numerics_profile == "nvcr.fx.v1",
                codec.id + ": the provider can be asked for");
     }
 
     const auto direct = nvcr::dcvcuf::runtime_configuration(root / "dcvc-uf");
-    expect(direct && direct.value().provider.id == "cuda" && direct.value().codec.numerics_profile == "nvcr.fx.v1",
+    expect(direct && direct.value().provider.id == programs && direct.value().codec.numerics_profile == "nvcr.fx.v1",
            "DCVC-UF's own configuration names the numerics too");
 
     ::unsetenv("NVCR_ENGINE_DIR");
     ::setenv("NVCR_ENGINE_ROOT", (root / "installed").c_str(), 1);
     auto missing = options("dcvc-rt", {}, 7680, 4320);
-    missing.provider_id = "cuda";
+    missing.provider_id = programs;
     expect(!nvcr::configuration_for(missing), "without a bundle there is no configuration");
     write(root / "installed/profiles/dcvcrt/any/cuda_manifest.json", manifest(codecs[0].model, "any", "tables.bin"));
     const auto installed = nvcr::configuration_for(options("dcvc-rt", {}, 7680, 4320));
-    expect(installed && installed.value().provider.id == "cuda", "an installed bundle serves any size");
+    expect(installed && installed.value().provider.id == programs, "an installed bundle serves any size");
 
     ::unsetenv("NVCR_DCVCUF_BUNDLE");
     const auto uf = root / "installed/profiles/dcvcuf/any";
@@ -109,7 +111,7 @@ void check_selection(const fs::path& root) {
     write(uf / "cuda_manifest.json", manifest(codecs[1].model, "any", "tables.bin"));
     for (const auto& id : {codecs[1].id, codecs[1].model}) {
         const auto found = nvcr::configuration_for(options(id, {}, 7680, 4320));
-        expect(found && found.value().provider.id == "cuda" && found.value().artifacts.intra_engine_path == uf,
+        expect(found && found.value().provider.id == programs && found.value().artifacts.intra_engine_path == uf,
                id + ": DCVC-UF finds its installed bundle");
     }
     ::setenv("NVCR_DCVCUF_BUNDLE", (root / "dcvc-uf").c_str(), 1);
@@ -133,7 +135,7 @@ void check_edge(const fs::path& root) {
     };
     const auto finds = [](const nvcr::Result<nvcr::RuntimeConfiguration>& found, const std::string& codec,
                           const fs::path& directory, std::string_view numerics) {
-        return found && found.value().codec.id == codec && found.value().provider.id == "cuda" &&
+        return found && found.value().codec.id == codec && found.value().provider.id == programs &&
             found.value().artifacts.intra_engine_path == directory && found.value().codec.numerics_profile == numerics;
     };
     for (const auto& codec : codecs) {
@@ -175,7 +177,7 @@ void check_edge(const fs::path& root) {
         other_provider.provider_id = "tensorrt";
         const auto refused = nvcr::configuration_for(other_provider);
         expect(!refused && refused.error().code() == nvcr::ErrorCode::invalid_argument &&
-                   refused.error().describe().find("cuda, not tensorrt") != std::string::npos,
+                   refused.error().describe().find(programs + ", not tensorrt") != std::string::npos,
                edge + " with another provider is an error");
 
         // A named directory goes before the installed one, and one for the other profile is refused.
@@ -208,10 +210,10 @@ void check_edge(const fs::path& root) {
 void check_refusals(const fs::path& root) {
     const auto open = [&](std::string_view numerics) {
         nvcr::RuntimeConfiguration configuration;
-        configuration.provider.id = "cuda";
+        configuration.provider.id = programs;
         configuration.artifacts.intra_engine_path = root / "refused";
         configuration.codec.numerics_profile = numerics;
-        const auto session = nvcr::runtime::Registry::instance().find_provider("cuda")->session_factory(configuration);
+        const auto session = nvcr::runtime::Registry::instance().find_provider(programs)->session_factory(configuration);
         return session ? nvcr::ErrorCode::internal_error : session.error().code();
     };
     using enum nvcr::ErrorCode;
@@ -344,8 +346,19 @@ void check_recovery(const fs::path& bundle, const std::string& codec) {
 
 }  // namespace
 
+void check_no_encoder(const fs::path& bundle, const std::string& codec) {
+    auto runtime = value(nvcr::Runtime::create(value(nvcr::configuration_for(options(codec, bundle, 0, 0)))));
+    for (std::uint32_t index = 0; index < 2; ++index) {
+        const auto refused = runtime.send_frame(picture(176, 144, index));
+        expect(!refused && refused.error().code() == nvcr::ErrorCode::not_implemented &&
+                   refused.error().describe().find("vulkan can decode these streams but not encode them") != std::string::npos,
+               codec + ": encoding is refused");
+    }
+}
+
 int main(int argc, char* argv[]) {
     nvcr::register_builtin_components();
+    programs = nvcr::runtime::Registry::instance().find_provider("cuda") ? "cuda" : "vulkan";
     const auto root = fs::temp_directory_path() / ("nvcr-cuda-provider-" + std::to_string(std::rand()) + "-" +
                                                    std::to_string(reinterpret_cast<std::uintptr_t>(&failures)));
     try {
@@ -357,6 +370,10 @@ int main(int argc, char* argv[]) {
         for (int index = 1; index < argc; ++index) {
             const fs::path bundle = argv[index];
             const auto codec = fs::exists(bundle / "tables.bin") ? "dcvc-uf" : "dcvc-rt";
+            if (programs == "vulkan") {
+                check_no_encoder(bundle, codec);
+                continue;
+            }
             check_round_trips(bundle, codec);
             check_recovery(bundle, codec);
         }
@@ -364,6 +381,6 @@ int main(int argc, char* argv[]) {
         expect(false, exception.what());
     }
     fs::remove_all(root);
-    if (failures == 0) std::cout << "cuda provider checks passed\n";
+    if (failures == 0) std::cout << programs << " provider checks passed\n";
     return failures == 0 ? 0 : 1;
 }

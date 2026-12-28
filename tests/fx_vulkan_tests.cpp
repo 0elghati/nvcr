@@ -11,8 +11,10 @@
 #include "provider/vulkan/session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -228,6 +230,74 @@ void damage(Gpu& gpu, std::mt19937& rng) {
     }
 }
 
+// A session computes again what its checks call wrong, and everything after it, before anybody sees a number.
+void repairs(std::int32_t index, const std::filesystem::path& directory) {
+    namespace api = nvcr::provider::experimental;
+    const std::string component = "p_prior";  // both codecs have it, with quick layers
+    const auto program = must(det::load_program(directory, component), component);
+    std::mt19937 rng(11);
+    const auto inputs = nvcr::test::fx::stage_inputs(program, 176, 144, rng);
+    const auto expected = must(det::run(program, inputs, det::Kernels::tiled), component);
+    // It runs in two parts, with a tensor in the device's memory between them.
+    const auto stop = std::find_if(program.nodes.begin() + static_cast<std::ptrdiff_t>(program.nodes.size() / 2U), program.nodes.end(), [&](const auto& node) {
+        return node.op == det::Op::gemm8 && std::find(program.outputs.begin(), program.outputs.end(), node.output) == program.outputs.end();
+    });
+    if (stop == program.nodes.end()) return expect(false, component + " can be split");
+    auto half = program;
+    half.outputs = {stop->output};
+    const auto middle = must(det::run(half, inputs, det::Kernels::tiled), component)[0];
+
+    auto session = must(vulkan::Session::create(index), "a session");
+    session->open_bundle(directory, {{component + ".fxprog.json", ""}});
+    api::ExecutableStageDescriptor descriptor;
+    descriptor.stage_id = descriptor.artifact.component_id = component;
+    const auto stage = must(session->load_stage(std::move(descriptor)), component);
+    std::vector<api::BufferHandle> kept;
+    const auto view = [&](std::size_t tensor, const det::Tensor& shape, api::TensorAccess access, api::MemoryDomain domain) {
+        const auto bytes = static_cast<std::size_t>(shape.channels) * shape.plane() * 4U;
+        kept.push_back(must(session->allocate(bytes, domain), "memory"));
+        return api::TensorView{program.tensor_names[tensor], api::TensorDataType::int32, {1, shape.channels, shape.height, shape.width}, access, {kept.back(), 0, bytes}};
+    };
+    std::vector<api::TensorView> given;
+    for (std::size_t k = 0; k < inputs.size(); ++k) {
+        given.push_back(view(program.inputs[k], inputs[k], api::TensorAccess::read, api::MemoryDomain::host));
+        std::memcpy(kept.back()->host_bytes().data(), inputs[k].values.data(), inputs[k].values.size() * 4U);
+    }
+    // After three failed checks the session stays with the other shaders, which have nothing to repair.
+    int failed = 0, repeated = 0;
+    for (const auto report : {0U, vulkan::list_full, vulkan::check_failed, 0U, vulkan::check_failed, vulkan::check_failed, vulkan::check_failed, 0U}) {
+        const bool quick = session->device().quick() && failed < 3;
+        const auto what = "a report of " + std::to_string(report) + " after " + std::to_string(failed) + " failed checks";
+        auto first = given, second = given;
+        first.push_back(view(stop->output, middle, api::TensorAccess::write, api::MemoryDomain::provider_device));
+        second.push_back(first.back());
+        second.back().access = api::TensorAccess::read;
+        std::vector<api::BufferHandle> out;
+        for (std::size_t k = 0; k < expected.size(); ++k) {
+            second.push_back(view(program.outputs[k], expected[k], api::TensorAccess::write, api::MemoryDomain::host));
+            out.push_back(kept.back());
+        }
+        session->pretend(report);
+        const auto one = must(session->submit(stage, first, {}), what);
+        const auto two = must(session->submit(stage, second, std::array{api::ExecutionDependency{one}}), what);
+        expect(static_cast<bool>(two->wait()) && static_cast<bool>(one->wait()), what + ": ends well");
+        for (std::size_t k = 0; k < out.size(); ++k) {
+            expect(std::memcmp(out[k]->host_bytes().data(), expected[k].values.data(), expected[k].values.size() * 4U) == 0, what + ": bit-identical");
+        }
+        if (quick && report != 0U) ++repeated;
+        if (quick && report == vulkan::check_failed) ++failed;
+        expect(session->repeated() == repeated, what + ": " + std::to_string(session->repeated()) + " repeats, not " + std::to_string(repeated));
+    }
+    // A number that left the profile's range is the stream's fault. Nothing repeats that.
+    auto all = given;
+    for (std::size_t k = 0; k < expected.size(); ++k) all.push_back(view(program.outputs[k], expected[k], api::TensorAccess::write, api::MemoryDomain::host));
+    session->pretend(vulkan::out_of_range);
+    const auto refused = must(session->submit(stage, all, {}), component)->wait();
+    expect(!refused && refused.error().code() == nvcr::ErrorCode::malformed_bitstream, "a number out of range is an error");
+    expect(static_cast<bool>(must(session->submit(stage, all, {}), component)->wait()), "and the session goes on after it");
+    std::cout << component << ": " << session->repeated() << " repairs\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -263,6 +333,7 @@ int main(int argc, char** argv) {
     }
     if (!directory.empty()) {
         cases::stages(gpu, directory, sizes);
+        if (plain && quick) repairs(index, directory);
     } else {
         std::mt19937 rng(20261228);
         const auto part = [&](const char* name, auto&& run_it) {

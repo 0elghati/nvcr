@@ -370,6 +370,20 @@ if(NVCR_ENABLE_VULKAN)
     endforeach()
 endif()
 
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_VULKAN)
+    # How a bundle selects the provider that runs programs and what that refuses, without a GPU. NVCR_CUDA_BUNDLE_DIRS (optional):
+    # bundles of scripts/backends/cuda_bundle.py, in which pictures of several sizes make a round trip on the GPU.
+    add_executable(nvcr_cuda_provider_tests cuda_provider_tests.cpp)
+    target_include_directories(nvcr_cuda_provider_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(nvcr_cuda_provider_tests PRIVATE NVCR::nvcr)
+    nvcr_set_project_warnings(nvcr_cuda_provider_tests)
+    add_test(NAME nvcr_cuda_provider COMMAND nvcr_cuda_provider_tests)
+    if(NVCR_CUDA_BUNDLE_DIRS)
+        add_test(NAME nvcr_cuda_provider_roundtrip COMMAND nvcr_cuda_provider_tests ${NVCR_CUDA_BUNDLE_DIRS})
+        set_tests_properties(nvcr_cuda_provider_roundtrip PROPERTIES LABELS "gpu")
+    endif()
+endif()
+
 if(NVCR_ENABLE_CUDA)
     add_executable(nvcr_fp16_steps_tests fp16_steps_tests.cpp)
     target_include_directories(nvcr_fp16_steps_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -389,18 +403,6 @@ if(NVCR_ENABLE_CUDA)
     endif()
     if(NVCR_FX_DCVCUF_PROGRAM_DIR)
         add_test(NAME nvcr_fx_cuda_dcvcuf COMMAND nvcr_fx_cuda_tests ${NVCR_FX_DCVCUF_PROGRAM_DIR})
-    endif()
-
-    # How a bundle selects the cuda provider and what that refuses, without a GPU. NVCR_CUDA_BUNDLE_DIRS (optional):
-    # bundles of scripts/backends/cuda_bundle.py, in which pictures of several sizes make a round trip on the GPU.
-    add_executable(nvcr_cuda_provider_tests cuda_provider_tests.cpp)
-    target_include_directories(nvcr_cuda_provider_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(nvcr_cuda_provider_tests PRIVATE NVCR::nvcr)
-    nvcr_set_project_warnings(nvcr_cuda_provider_tests)
-    add_test(NAME nvcr_cuda_provider COMMAND nvcr_cuda_provider_tests)
-    if(NVCR_CUDA_BUNDLE_DIRS)
-        add_test(NAME nvcr_cuda_provider_roundtrip COMMAND nvcr_cuda_provider_tests ${NVCR_CUDA_BUNDLE_DIRS})
-        set_tests_properties(nvcr_cuda_provider_roundtrip PROPERTIES LABELS "gpu")
     endif()
 
     # Stored streams in the frozen formats, on the GPU, for each codec whose bundle is in NVCR_DCVCRT_CUDA_BUNDLE or
