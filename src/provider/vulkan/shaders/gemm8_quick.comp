@@ -1,0 +1,148 @@
+// A layer gemm8 of nvcr.fx.v2 in the GPU's own arithmetic, whose error is known to be small. Results that are closer than
+// that to a border between two integers go to a list, from which gemm8_fix.comp computes them exactly.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "gemm8.glsl"
+layout(local_size_x = 1, local_size_y = 64) in;  // x: a block of rows; y: places
+
+layout(constant_id = 0) const int STEPS = 4;     // inputs / 4
+const int PER = 65536 / (STEPS * 4 * R);         // blocks of rows in a window of weights
+
+layout(set = 0, binding = 9) uniform usamplerBuffer x_texels;
+layout(std430, set = 0, binding = 5) writeonly buffer Y { uvec4 y[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer YL { uvec4 y_lower[]; };
+layout(std140, set = 1, binding = 0) uniform W { uvec4 w[4096]; } windows[WINDOWS];  // all threads of a group read the same weights
+// Of two rows each: the factor, and what is left of the constant when a whole number of factors is in the sum's start.
+layout(std140, set = 1, binding = 1) uniform Pairs { vec4 pairs[2048]; };
+// Of 16 rows: scale and offset of activated results, and the largest error that does not grow with the result.
+layout(std140, set = 1, binding = 3) uniform Scales { vec4 scales[256]; };
+layout(std140, set = 1, binding = 4) uniform Ratios { vec4 ratios[2048]; };  // of four rows, times 2^-16
+layout(set = 1, binding = 5) uniform usamplerBuffer check_texels;  // for a block: inputs / 16 texels, and one more
+
+const float ULP = 5.9604645e-8;
+
+vec4 activation(ivec4 s, vec2 f) {
+    const vec4 v = fma(vec4(s), vec4(f.x), vec4(f.y)), a = abs(v);
+    vec4 t = clamp(fma(a, vec4(uintBitsToFloat(push.slope)), vec4(1.0)), 0.0, 1.0);
+    t = t * t;
+    return fma(a, fma(-t, t, vec4(1.0)), v);
+}
+#if RES > 0
+// A channel of a residual, times 2^20.
+vec4 residual(uvec4 bytes, uvec4 nibbles, int c, int i) {
+    return vec4(ivec4(bytes << 24 - c * 8 & 0xFF000000u | (i < 5 ? nibbles << 20 - i * 4 : nibbles >> i * 4 - 20) & 0xF00000u));
+}
+#endif
+
+void main() {
+    const int block = int(gl_WorkGroupID.x), place = int(gl_GlobalInvocationID.y);
+    if (place >= push.places) return;
+    const int mine = place * push.zero;  // with this in an index, each thread loads for itself
+    // Adreno drivers load what is the same for a group only once, but do not always wait until it is there. For the weights
+    // that is worth it: each thread also computes a row that is the sum of the block's weights, loaded for itself. All sums
+    // of the block must add up to it, modulo 256.
+    const int check_row = block * (STEPS / 4 + 1) + mine;
+    ivec4 check = ivec4(texelFetch(check_texels, check_row + STEPS / 4).x);
+    ivec4 s[R];
+    [[unroll]] for (int q = 0; q < R / 4; ++q) {
+        const ivec4 start = starts[block * (R / 4) + q];
+        [[unroll]] for (int r = 0; r < 4; ++r) s[q * 4 + r] = ivec4(start[r]);
+    }
+    const int window = block / PER, row_texels = block % PER * STEPS * (R / 4);
+    const int x_texel = texel(place, push.x_first, push.x_count);
+    for (int k4 = 0; k4 < STEPS; k4 += 4) {
+        const uvec4 check_weights = texelFetch(check_texels, check_row + k4 / 4);
+        [[unroll]] for (int k = k4; k < k4 + 4; ++k) {
+            const uvec4 x = texelFetch(x_texels, x_texel + k * 64);
+            [[unroll]] for (int p = 0; p < 4; ++p) check[p] = DOT4(check_weights[k - k4], x[p], check[p]);
+            [[unroll]] for (int q = 0; q < R / 4; ++q) {
+                const uvec4 w = windows[window].w[row_texels + k * (R / 4) + q];
+                [[unroll]] for (int r = 0; r < 4; ++r) [[unroll]] for (int p = 0; p < 4; ++p) s[q * 4 + r][p] = DOT4(w[r], x[p], s[q * 4 + r][p]);
+            }
+        }
+    }
+    [[unroll]] for (int r = 0; r < R; ++r) check -= s[r];
+    if (((check.x | check.y | check.z | check.w) & 255) != 0) atomicOr(report, CHECK_FAILED);
+
+    const int row0 = block * R;
+    const vec4 e = scales[block + mine];
+    // A group of threads that needs fewer registers has more of its kind running beside it. So everything is loaded just before
+    // it is used: `now` is 0 too, but known only when the results before it are.
+    int now = mine;
+    [[unroll]] for (int q = 0; q < R / BR; ++q) {
+        const int first = row0 + q * BR;
+        uvec4 close = uvec4(0u);  // a bit per result
+#if RES >= 0
+        uvec4 low = uvec4(0u);
+#endif
+#if RES > 0
+        const uvec4 a_nibbles = a_lower[texel(place, push.a_first / 2 + first / 8, push.a_count / 2) + now];
+#endif
+#if RES > 1
+        const uvec4 b_nibbles = b_lower[texel(place, push.b_first / 2 + first / 8, push.b_count / 2) + now];
+#endif
+        [[unroll]] for (int h = BR / G / 4 - 1; h >= 0; --h) {
+            uvec4 bytes = uvec4(0u);
+#if RES > 0
+            const uvec4 a_bytes = a_upper[texel(place, push.a_first + first / 4 + h, push.a_count) + now];
+            const vec4 a_ratios = ratios[(first + h * 4) / 4 + now];
+#endif
+#if RES > 1
+            const uvec4 b_bytes = b_upper[texel(place, push.b_first + first / 4 + h, push.b_count) + now];
+            const vec4 b_ratios = ratios[push.ratios_b + (first + h * 4) / 4 + now];
+#endif
+            vec4 f;
+            [[unroll]] for (int c = 3; c >= 0; --c) {
+                const int i = h * 4 + c;
+#if ACTIVE
+                vec4 sum;
+#if G == 1
+                if ((c & 1) != 0) f = pairs[(first + i) / 2 + now];
+                sum = activation(s[q * BR + i], (c & 1) == 0 ? f.xy : f.zw);
+#else
+                [[unroll]] for (int g = 0; g < G; g += 2) {
+                    const int row = i * G + g;
+                    f = pairs[(first + row) / 2 + now];
+                    const vec4 z0 = activation(s[q * BR + row], f.xy), z1 = activation(s[q * BR + row + 1], f.zw);
+                    sum = g == 0 ? z0 + z1 : sum + z0 + z1;
+                }
+#endif
+                const vec4 t = clamp(fma(sum, e.xxxx, e.yyyy), 0.0, 1.0) * 255.0, near = roundEven(t);
+                bytes = bytes << 8 | uvec4(near);
+                close = close << 1 | uvec4(not(lessThan(abs(t - near), 0.5 - fma(t, vec4(40.0 * ULP), e.zzzz))));
+#else
+                if ((c & 1) != 0) f = pairs[(first + i) / 2 + now];
+                vec4 v = fma(vec4(s[q * BR + i] + (now - mine)), vec4((c & 1) == 0 ? f.x : f.z), vec4((c & 1) == 0 ? f.y : f.w));
+#if RES > 0
+                v = fma(residual(a_bytes, a_nibbles, c, i), vec4(a_ratios[c]), v);
+#endif
+#if RES > 1
+                v = fma(residual(b_bytes, b_nibbles, c, i), vec4(b_ratios[c]), v);
+#endif
+                // Sixteenths are cut off after rounding to them: n + 2032 is the whole part of (65279 v + 1/2) / 16.
+                const vec4 t = fma(clamp(v, 0.0, 1.0), vec4(4079.9375), vec4(0.03125));
+                const uvec4 n = uvec4(t) + 16u;  // with 16 more the upper byte is 128 too large, which the last step takes away
+                bytes = bytes << 8 | n >> 4;
+                low = low << 4 | n & 15u;
+                close = close << 1 | uvec4(not(lessThan(abs(fract(t) - 0.5), 0.5 - fma(t, vec4(18.0 * ULP), e.zzzz))));
+#endif
+                now = mine + int(close.x) * push.zero;
+            }
+            y[texel(place, push.y_first + first / G / 4 + h, push.y_count)] = bytes ^ 0x80808080u;
+        }
+#if RES >= 0
+        y_lower[texel(place, push.y_first / 2 + first / 8, push.y_count / 2)] = low;
+#endif
+        [[unroll]] for (int p = 0; p < 4; ++p) {
+            [[branch]] if (close[p] == 0u) continue;
+            const int at = int(atomicAdd(headers[push.slot].count, 1u));
+            if (at >= push.capacity) continue;
+            if ((at & 63) == 0) atomicAdd(headers[push.slot].groups, 1u);
+            list[at * ENTRY] = ivec4(first, place, p, close[p]);
+            [[unroll]] for (int i = 0; i < BR / 4; ++i) {
+                const int r = q * BR + i * 4;
+                list[at * ENTRY + 1 + i] = ivec4(s[r][p], s[r + 1][p], s[r + 2][p], s[r + 3][p]);
+            }
+        }
+    }
+}

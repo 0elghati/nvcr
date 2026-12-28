@@ -111,6 +111,9 @@ using Stages = std::map<std::string, api::ExecutableStage, std::less<>>;
 // Loads stages from the codec's bundle, up to the first one that is missing.
 [[nodiscard]] Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& configuration,
                                 std::string_view codec_id, std::span<const Fp16Stage> wanted, Stages& stages);
+// The same for stages that only an encoder needs. not_implemented: one is missing, so this provider can only decode.
+[[nodiscard]] Result<void> load_encoder(api::IProviderSession& session, const RuntimeConfiguration& configuration,
+                                        std::string_view codec_id, std::span<const Fp16Stage> wanted, Stages& stages);
 
 // Runs a stage and waits for it.
 [[nodiscard]] Result<void> run(api::IProviderSession& session, const api::ExecutableStage& stage,

@@ -1,0 +1,79 @@
+// Every kind of layer gemm8, computed exactly from the start. Each thread loads its own weights.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+#include "exact.glsl"
+layout(push_constant) uniform Push {
+    ivec2 x, y_view, first, second;  // views; of the residuals
+    int from, to;                    // forms
+    int places, channels, steps;     // of the output; inputs / 4
+    int group, residuals;
+    int curve, last;
+    int rows, scales, weights_at;    // where this set's parameters start in the tables, in fours of words
+    uint slope;
+    int zero;
+} push;
+
+uvec4 four(int at) { return uvec4(table[at * 4], table[at * 4 + 1], table[at * 4 + 2], table[at * 4 + 3]); }
+int wide_c(int channel, int place, int i) {
+    return value_of(WIDE, c[word_of(WIDE, push.second, channel, place, i)], c_lower[lower_of(push.second, channel, place, i)], channel);
+}
+int wide_b(int channel, int place, int i) {
+    return value_of(WIDE, b[word_of(WIDE, push.first, channel, place, i)], b_lower[lower_of(push.first, channel, place, i)], channel);
+}
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), at_once = channels_at_once(push.to), first = int(gl_WorkGroupID.y) * at_once;
+    if (place >= push.places) return;
+    const int mine = place * push.zero;
+    clear();
+    const int rows = min(at_once, push.channels - first) * push.group, row0 = first * push.group;
+    const int x_texel = texel(place, push.x.x / 4, push.x.y / 4) * 4;
+    uint sum[4];
+    for (int r4 = 0; r4 < rows; r4 += 4) {  // a texel of weights holds four rows
+        // NUMBERS come one row at a time: the texel's others are other threads' business.
+        const int row_texel = (row0 + r4) / 4, skip = (row0 + r4) % 4;
+        const int from = push.weights_at + (row_texel / 4 * push.steps) * 4 + row_texel % 4 + mine;
+        ivec4 s[4] = ivec4[4](ivec4(0), ivec4(0), ivec4(0), ivec4(0)), low[4] = s;
+        for (int k = 0; k < push.steps; ++k) {
+            const uvec4 w = weights[from + k * 4];
+            const int at = x_texel + k * 256;
+            const uvec4 x = uvec4(a[at], a[at + 1], a[at + 2], a[at + 3]);
+            [[unroll]] for (int r = 0; r < 4; ++r) [[unroll]] for (int p = 0; p < 4; ++p) s[r][p] = DOT4(w[r], x[p], s[r][p]);
+            if (push.last != 0 && push.from == WIDE) {
+                const int lower = texel(place, (push.x.x / 4 + k) / 2, push.x.y / 8) * 4;
+                [[unroll]] for (int p = 0; p < 4; ++p) {
+                    uint n = bitfieldExtract(a_lower[lower + p], (push.x.x / 4 + k & 1) * 16, 16);
+                    n = (n | n << 8) & 0x00FF00FFu;
+                    n = (n | n << 4) & 0x0F0F0F0Fu;
+                    [[unroll]] for (int r = 0; r < 4; ++r) low[r][p] = DOT4(w[r], n, low[r][p]);
+                }
+            }
+        }
+        for (int r = skip; r < 4 && r4 + r - skip < rows; ++r) {
+            const int row = row0 + r4 + r - skip, o = (row - row0) / push.group;
+            const uvec4 f = four(push.rows + row + mine);
+            [[dont_unroll]] for (int p = 0; p < 4; ++p) {
+                if (push.last != 0) {
+                    const uint v = fuse(to_float(push.from == WIDE ? s[r][p] * 16 + low[r][p] : s[r][p]), f.x, f.y);
+                    make(push.to, o, p, push.to == BYTES ? to_byte(v) : to_int(v));
+                    continue;
+                }
+                uint v = fuse(number(s[r][p]), f.x, f.y);
+                if (push.curve == 0) {
+                    if (push.residuals > 0) v = fuse(to_float(16 * wide_b(first + o, place, p)), f.z, v);
+                    if (push.residuals > 1) v = fuse(to_float(16 * wide_c(first + o, place, p)), f.w, v);
+                    make(push.to, o, p, to_wide(v));
+                    continue;
+                }
+                v = activated(v, push.slope);
+                sum[p] = row % push.group == 0 ? v : fuse(sum[p], ONE, v);
+                if (row % push.group != push.group - 1) continue;
+                const uvec4 e = four(push.scales + row / 16 + mine);
+                make(push.to, o, p, to_byte(fuse(sum[p], e.x, e.y)));
+            }
+        }
+        if (push.to == NUMBERS) break;
+    }
+    write(push.to, push.y_view, first, push.channels, place);
+}

@@ -26,6 +26,7 @@ enum class ProviderKind : std::uint8_t {
     onnx_runtime,
     cuda_fused,  // codec-native fused CUDA execution
     cuda,        // NVCR's own CUDA kernels
+    vulkan,      // NVCR's own Vulkan shaders
     // future: openvino, core_ml, directml
 };
 

@@ -1,0 +1,115 @@
+// The last layer of a network in nvcr.fx.v2: all bits of wide numbers come in, bytes or (NUMBERS_OUT) int32 numbers go out.
+// As in gemm8_quick.comp the GPU's own arithmetic has a known error; what is too close to a border is computed exactly here.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "exact.glsl"
+layout(local_size_x = 1, local_size_y = 64) in;  // x: a block of rows; y: places
+const int R = 16;
+layout(constant_id = 0) const int STEPS = 4;     // inputs / 4
+const int PER = 65536 / (STEPS * 4 * R);         // blocks of rows in a window of weights
+
+layout(push_constant) uniform Push {
+    int places;
+    int lower;       // the texel where the lower bits start
+    int x_first, x_count;    // channels / 4 of the memory a tensor lies in: its first one, and all
+    int y_first, y_count;    // channels if they are int32 numbers
+    int zero;        // 0, which a compiler cannot know
+} push;
+
+layout(std430, set = 0, binding = 0) buffer Report { uint report; };
+layout(std430, set = 0, binding = 5) writeonly buffer Y { uvec4 y[]; };
+layout(set = 0, binding = 9) uniform usamplerBuffer x_texels;
+layout(std140, set = 1, binding = 0) uniform W { uvec4 w[4096]; } windows[WINDOWS];  // all threads of a group read the same weights
+layout(std140, set = 1, binding = 1) uniform Pairs { vec4 pairs[2048]; };  // of two rows each: the factor, and what is left of the constant
+layout(std140, set = 1, binding = 2) uniform Starts { ivec4 starts[1024]; };
+layout(std140, set = 1, binding = 3) uniform Scales { vec4 scales[256]; };  // of 16 rows; z: the largest error that does not grow with the result
+layout(set = 1, binding = 5) uniform usamplerBuffer check_texels;
+layout(std430, set = 1, binding = 6) readonly buffer Rows { uvec4 rows[]; };  // factor, constant
+
+const float ULP = 5.9604645e-8;
+
+void main() {
+    const int block = int(gl_WorkGroupID.x), place = int(gl_GlobalInvocationID.y);
+    if (place >= push.places) return;
+    const int mine = place * push.zero;  // see gemm8_quick.comp, also about the check
+    const int check_row = block * (STEPS / 4 + 1) + mine;
+    const int window = block / PER, row_texels = block % PER * STEPS * (R / 4);
+    const int upper = texel(place, push.x_first, push.x_count), lower = push.lower + texel(place, push.x_first / 2, push.x_count / 2);
+    ivec4 s[R];
+    [[unroll]] for (int r = 0; r < R; ++r) s[r] = ivec4(0);
+    ivec4 check = ivec4(0);
+    uint wrong = 0u;
+    // The sums of the upper bytes, which count 16 times, then those of the lower bits.
+    [[unroll]] for (int pass = 0; pass < 2; ++pass) {
+        for (int k4 = 0; k4 < STEPS; k4 += 4) {
+            const uvec4 check_weights = texelFetch(check_texels, check_row + k4 / 4);
+            [[unroll]] for (int j = 0; j < 4; ++j) {
+                uvec4 x;
+                if (pass == 0) x = texelFetch(x_texels, upper + (k4 + j) * 64);
+                else {
+                    x = texelFetch(x_texels, lower + (k4 / 2 + j / 2) * 64);
+                    x = (j & 1) == 0 ? x & 0xFFFFu : x >> 16;
+                    x = (x | x << 8) & 0x00FF00FFu;
+                    x = (x | x << 4) & 0x0F0F0F0Fu;
+                }
+                [[unroll]] for (int p = 0; p < 4; ++p) check[p] = DOT4(check_weights[j], x[p], check[p]);
+                [[unroll]] for (int q = 0; q < R / 4; ++q) {
+                    const uvec4 w = windows[window].w[row_texels + (k4 + j) * (R / 4) + q];
+                    [[unroll]] for (int r = 0; r < 4; ++r) [[unroll]] for (int p = 0; p < 4; ++p) s[q * 4 + r][p] = DOT4(w[r], x[p], s[q * 4 + r][p]);
+                }
+            }
+        }
+        ivec4 all = check;
+        [[unroll]] for (int r = 0; r < R; ++r) all -= s[r];
+        wrong |= uint(all.x | all.y | all.z | all.w) & 255u;
+        if (pass != 0) break;
+        check = check * 16 + int(texelFetch(check_texels, check_row + STEPS / 4).x);
+        [[unroll]] for (int q = 0; q < R / 4; ++q) {
+            const ivec4 start = starts[block * (R / 4) + q];
+            [[unroll]] for (int r = 0; r < 4; ++r) s[q * 4 + r] = s[q * 4 + r] * 16 + start[r];
+        }
+    }
+    if (wrong != 0u) atomicOr(report, CHECK_FAILED);
+
+    int now = mine;  // see gemm8_quick.comp
+    [[unroll]] for (int q = 0; q < R / 4; ++q) {
+        const int first = block * R + q * 4;
+        uint close = 0u;
+        uvec4 word = uvec4(0u);
+        vec4 f;
+        [[unroll]] for (int r = 0; r < 4; ++r) {
+            if ((r & 1) == 0) f = pairs[(first + r) / 2 + now];
+            const vec4 v = fma(vec4(s[q * 4 + r] + (now - mine)), vec4((r & 1) == 0 ? f.x : f.z), vec4((r & 1) == 0 ? f.y : f.w));
+#if NUMBERS_OUT
+            const vec4 t = v;
+#else
+            const vec4 t = clamp(v, 0.0, 1.0) * 255.0;
+#endif
+            const vec4 near = roundEven(t);
+#if NUMBERS_OUT
+            y[texel(place, push.y_first + first + r, push.y_count)] = uvec4(ivec4(near));
+#else
+            word |= uvec4(near) << r * 8;
+#endif
+            const uvec4 far = uvec4(not(lessThan(abs(t - near), 0.5 - fma(abs(t), vec4(12.0 * ULP), vec4(scales[block + now].z)))));
+            close |= (far.x | far.y << 1 | far.z << 2 | far.w << 3) << r * 4;
+            now = mine + int(close) * push.zero;
+        }
+        [[dont_unroll]] while (close != 0u) {
+            const int o = findLSB(close), row = first + (o >> 2);
+            close &= close - 1u;
+            int sum = -starts[row / 4][row & 3];
+            [[unroll]] for (int i = 0; i < 16; ++i) sum += i == o ? s[q * 4 + i / 4][i & 3] : 0;
+            const uint v = fuse(to_float(sum), rows[row].x, rows[row].y);
+#if NUMBERS_OUT
+            y[texel(place, push.y_first + row, push.y_count)][o & 3] = uint(to_int(v));
+#else
+            word[o & 3] = bitfieldInsert(word[o & 3], uint(to_byte(v) + 128), (o >> 2) * 8, 8);
+#endif
+        }
+#if !NUMBERS_OUT
+        y[texel(place, push.y_first + first / 4, push.y_count)] = word ^ 0x80808080u;
+#endif
+    }
+}

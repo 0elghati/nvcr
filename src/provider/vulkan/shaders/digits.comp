@@ -1,0 +1,30 @@
+// The inputs of gemm, rounded and saturated to 16 bits, as two signed digits of 8 bits: x = 256 high + low. Four channels
+// at once; y holds the low digits, y_lower the high ones, both like bytes.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+layout(push_constant) uniform Push {
+    ivec2 x;
+    int count;  // channels of the digits' memory
+    int places, channels, shift;
+} push;
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), first = int(gl_WorkGroupID.y) * 4;
+    if (place >= push.places) return;
+    uint low[4] = uint[4](0u, 0u, 0u, 0u), high[4] = low;
+    for (int k = 0; k < 4 && first + k < push.channels; ++k) {
+        for (int i = 0; i < 4; ++i) {
+            int v = read_a(NUMBERS, push.x, first + k, place, i);
+            if (push.shift > 0) v = (v + (1 << push.shift - 1)) >> push.shift;  // |v| <= 2^30
+            v = clamp(v, -32639, 32639);
+            low[i] |= uint(v & 255) << k * 8;
+            high[i] |= uint(v + 128 >> 8 & 255) << k * 8;
+        }
+    }
+    const int at = texel(place, first / 4, push.count / 4) * 4;
+    for (int i = 0; i < 4; ++i) {
+        y[at + i] = low[i];
+        y_lower[at + i] = high[i];
+    }
+}

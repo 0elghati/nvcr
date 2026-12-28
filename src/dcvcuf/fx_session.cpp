@@ -154,17 +154,19 @@ public:
                 if (k == 3) whole.back().tensors.push_back(writes("rows", int16, ch_y));
             }
             whole_units_ = static_cast<bool>(codec::fx::load(*session_, configuration, "dcvc-uf", whole, stages_));
-            std::vector<codec::fx::Fp16Stage> needed{
+            const std::vector<codec::fx::Fp16Stage> needed{
                 {"p_display", {reads("feature", int32, ch_feature), writes("luma", uint8, group), writes("chroma", uint8, 2 * group)}}};
+            if (auto loaded = codec::fx::load(*session_, configuration, "dcvc-uf", needed, stages_); !loaded) return loaded.error();
             if (!whole_units_) {
-                needed.insert(needed.end(), {
+                const std::vector<codec::fx::Fp16Stage> encoding{
                     {"i_analysis", {reads("luma", uint8, 1), reads("chroma", uint8, 2), factors("q_enc", 384), writes("y", float16, ch_y)}},
                     {"i_hyper_analysis", {reads("y_padded", float16, ch_y), writes("z", float16, ch_z)}},
                     {"p_encode", {reads("luma", uint8, group), reads("chroma", uint8, 2 * group), reads("context", int32, ch_feature),
                                   factors("q_encoder", ch_feature), writes("y", float16, ch_y)}},
-                    {"p_hyper_analysis", {reads("y_padded", float16, ch_y), writes("z", float16, ch_z)}}});
+                    {"p_hyper_analysis", {reads("y_padded", float16, ch_y), writes("z", float16, ch_z)}}};
+                encodes_ = codec::fx::load_encoder(*session_, configuration, "dcvc-uf", encoding, stages_);
+                if (!encodes_ && encodes_.error().code() != ErrorCode::not_implemented) return encodes_;
             }
-            if (auto loaded = codec::fx::load(*session_, configuration, "dcvc-uf", needed, stages_); !loaded) return loaded.error();
             std::tie(image_, video_) = read_tables(configuration.artifacts.intra_engine_path / "tables.bin");
             encoder_before_.keep(configuration.codec.kept_states);
             decoder_before_.keep(configuration.codec.kept_states);
@@ -202,6 +204,7 @@ public:
     void set_decoder_skips_latents(bool skips) override { decoder_lowest_ = skips ? fx_lowest_coded_index : 0; }
 
     Result<Encoded> encode_intra(const Frame& frame, std::uint32_t qp) override {
+        if (!encodes_) return encodes_.error();
         return guarded<Encoded>([&] { return encode_i(frame, qp); });
     }
     Result<Frame> decode_intra(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
@@ -210,6 +213,7 @@ public:
     }
     Result<Encoded> encode_predicted(std::span<const Frame> frames, std::uint32_t qp, bool reset) override {
         if (frames.size() != group) return Error(ErrorCode::invalid_argument, "HT-S encoding requires eight frames", std::string(subsystem));
+        if (!encodes_) return encodes_.error();
         return guarded<Encoded>([&] { return encode_p(frames, qp, reset); });
     }
     Result<std::vector<Frame>> decode_predicted(std::span<const std::byte> bitstream, std::uint8_t parallel,
@@ -867,6 +871,7 @@ private:
     Cadence decoder_cadence_;
     int decoder_lowest_{0};  // the entropy index from which on the decoded sequence codes its elements
     bool whole_units_{};  // whether the provider also chooses the encoder's symbols and converts I-frames
+    Result<void> encodes_;  // or why it can only decode
 };
 
 }  // namespace

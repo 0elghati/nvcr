@@ -122,17 +122,18 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
     }
     std::string provider_id = options.provider_id;
     // The models of such a name are programs, which no TensorRT engine has. With an engine it would mean the normal ones.
-    if (!named_numerics.empty() && !provider_id.empty() && provider_id != "cuda") {
+    const auto program_provider = provider::program_provider();
+    if (!named_numerics.empty() && !provider_id.empty() && !provider::runs_programs(provider_id)) {
         return open_error(
-            ErrorCode::invalid_argument, options.codec_id + " runs with the provider cuda, not " + provider_id);
+            ErrorCode::invalid_argument, options.codec_id + " runs with the provider " + program_provider + ", not " + provider_id);
     }
     const auto& numerics_profile = named_numerics.empty() ? options.numerics_profile : named_numerics;
     const bool edge = numerics_profile == numerics::fx_v2;
 #ifdef NVCR_HAS_DCVC_UF
     // Opt-in codec modules own their artifact, provider, and model identities.
     if (codec_id == dcvcuf::codec_descriptor().id) {
-        if (edge && provider_id.empty()) provider_id = "cuda";
-        const bool programs = provider_id.empty() || provider_id == "cuda";
+        if (edge && provider_id.empty()) provider_id = program_provider;
+        const bool programs = provider_id.empty() || provider::runs_programs(provider_id);
         auto configuration = dcvcuf::runtime_configuration(
             options.engine_dir, programs ? default_engine_root() : fs::path{}, numerics_profile);
         if (!configuration) return configuration;
@@ -155,10 +156,10 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         ? engine_profile_for_dimensions(options.width, options.height)
         : options.engine_profile;
     const bool tensorrt = runtime::Registry::instance().find_provider("tensorrt").has_value();
-    const bool cuda = runtime::Registry::instance().find_provider("cuda").has_value();
+    const bool runs_programs = runtime::Registry::instance().find_provider(program_provider).has_value();
     // MLVC defaults to the validated ONNX Runtime CPU provider.
     if (mlvc && provider_id.empty()) provider_id = "onnxruntime-cpu";
-    if (edge && provider_id.empty()) provider_id = "cuda";
+    if (edge && provider_id.empty()) provider_id = program_provider;
     if (engine_dir.empty()) {
         const auto installed = [&](std::string_view name) {
             return engine_profile_dir(
@@ -167,12 +168,12 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         const auto plans = profile.empty() ? fs::path{} : installed(profile);
         // Programs run at any size: with only them in this build, or only them installed, they are the default.
         const auto programs = installed(edge ? "edge" : "any");
-        if (provider_id.empty() && cuda &&
+        if (provider_id.empty() && runs_programs &&
             (!tensorrt || (!provider::has_manifest(plans, provider::tensorrt_manifest) &&
                            provider::has_manifest(programs, provider::cuda_manifest)))) {
-            provider_id = "cuda";
+            provider_id = program_provider;
         }
-        engine_dir = provider_id == "cuda" ? programs : plans;
+        engine_dir = provider::runs_programs(provider_id) ? programs : plans;
         if (engine_dir.empty()) {
             return open_error(
                 ErrorCode::invalid_argument,
@@ -182,15 +183,15 @@ Result<RuntimeConfiguration> configuration_for(const OpenOptions& options) {
         }
     }
     if (provider_id.empty()) provider_id = provider::bundle_provider(engine_dir);
-    if (provider_id.empty()) provider_id = cuda && !tensorrt ? "cuda" : "tensorrt";
+    if (provider_id.empty()) provider_id = runs_programs && !tensorrt ? program_provider : "tensorrt";
     // Bundles for these two have a manifest; other providers report their own
     // missing stage artifacts.
     RuntimeConfiguration configuration;
     provider::select(configuration, provider_id, engine_dir);
-    if (provider_id == "cuda" && !provider::has_manifest(engine_dir, provider::cuda_manifest)) {
+    if (provider::runs_programs(provider_id) && !provider::has_manifest(engine_dir, provider::cuda_manifest)) {
         return open_error(
             ErrorCode::dependency_unavailable,
-            "no engine bundle for the cuda provider in " + engine_dir.string() + " (" +
+            "no engine bundle for the " + provider_id + " provider in " + engine_dir.string() + " (" +
                 std::string(provider::cuda_manifest) + "); install it: nvcr-artifacts install --provider cuda" +
                 (edge ? " --backend dcvcrt-edge" : ""));
     }

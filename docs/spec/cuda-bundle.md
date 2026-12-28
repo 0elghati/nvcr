@@ -1,6 +1,7 @@
 # CUDA bundle (`nvcr.cuda-bundle.v1`)
 
-One directory per codec for the `cuda` provider. It has no TensorRT plans, only
+One directory per codec for the `cuda` provider. The `vulkan` provider decodes from the same directory if it
+is for `nvcr.fx.v2`, and leaves the FP16 pack aside. It has no TensorRT plans, only
 programs that NVCR's own kernels run, so the same directory serves every picture size
 and every NVIDIA GPU from Ampere (SM 8.0) on.
 

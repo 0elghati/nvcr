@@ -1,0 +1,60 @@
+// Ops that move numbers, and copies between tensors of different forms or places. For each element of the output: which one
+// of the input it is.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+const int COPY = 0, SHUFFLE = 1, UNSHUFFLE = 2, CELLS = 3, PAD = 4, FROM_PIXELS = 5, PIXELS = 6;
+layout(push_constant) uniform Push {
+    ivec2 x, y_view;
+    int op, from, to;
+    int channels, width, height;  // of the output
+    int x_width, x_height;
+    int factor, stride;           // stride: of CELLS
+    int begin;                    // COPY: the first channel to take
+    int cut;                      // bits that a wide number loses on its way to a byte
+    int zero;
+} push;
+
+int mine;
+int number_at(int channel, int row, int column) {
+    const int at = row * ((push.x_width + 3) / 4 * 4) + column;
+    return read_a(push.from, push.x, channel, at / 4, at % 4);
+}
+int moved(int channel, int row, int column) {
+    const int f = push.factor;
+    switch (push.op) {
+    case SHUFFLE: return number_at(channel * f * f + row % f * f + column % f, row / f, column / f);
+    case UNSHUFFLE: return number_at(channel / (f * f), row * f + channel / f % f, column * f + channel % f);
+    case CELLS: {
+        const int margin = f == 3 ? 1 : 0, r = row * push.stride + channel / f % f - margin, q = column * push.stride + channel % f - margin;
+        if (r < 0 || r >= push.x_height || q < 0 || q >= push.x_width) return push.from == NUMBERS ? 0 : int(table[channel / (f * f) + mine]);
+        return number_at(channel / (f * f), r, q);
+    }
+    case PAD: return number_at(channel, min(row, push.x_height - 1), min(column, push.x_width - 1));
+    case FROM_PIXELS: {
+        const int v = number_at(channel / (f * f), row * f + channel % (f * f) / f, column * f + channel % f);
+        if (v < 0 || v > 255) atomicOr(report, OUT_OF_RANGE);
+        return v - 128;
+    }
+    case PIXELS: return number_at(int(table[channel + mine]) + row % f * f + column % f, row / f, column / f) + 128;
+    default: return number_at(push.begin + channel, row, column) >> push.cut;
+    }
+}
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), across = (push.width + 3) / 4;
+    if (place >= across * push.height) return;
+    mine = place * push.zero;
+    const int at_once = channels_at_once(push.to), first = int(gl_WorkGroupID.y) * at_once;
+    clear();
+    for (int i = 0; i < 4; ++i) {
+        const int column = place % across * 4 + i;
+        if (column >= push.width) break;
+        for (int k = 0; k < at_once && first + k < push.channels; ++k) {
+            const int v = moved(first + k, place / across, column);
+            if (!fits(push.to, v)) atomicOr(report, OUT_OF_RANGE);
+            make(push.to, k, i, v);
+        }
+    }
+    write(push.to, push.y_view, first, push.channels, place);
+}

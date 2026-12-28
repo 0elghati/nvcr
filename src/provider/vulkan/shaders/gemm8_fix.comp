@@ -1,0 +1,57 @@
+// The results that gemm8_quick.comp was not sure about.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "gemm8.glsl"
+#include "exact.glsl"
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 5) buffer Y { uint y[]; };
+layout(std430, set = 0, binding = 6) buffer YL { uint y_lower[]; };
+layout(std430, set = 1, binding = 6) readonly buffer Rows { uvec4 rows[]; };         // factor, constant, ratios
+layout(std430, set = 1, binding = 7) readonly buffer Shared { uvec4 shared_scales[]; };  // of 16 rows: scale, offset
+
+void main() {
+    const uint count = headers[push.slot].count;
+    if (gl_GlobalInvocationID.x == 0u && count > uint(push.capacity)) atomicOr(report, LIST_FULL);
+    if (gl_GlobalInvocationID.x >= min(count, uint(push.capacity))) return;
+    const int entry = int(gl_GlobalInvocationID.x) * ENTRY;
+    const ivec4 batch = list[entry];
+    const int place = batch.y, p = batch.z;
+    uint left = uint(batch.w);
+    [[dont_unroll]] while (left != 0u) {
+        const int o = findLSB(left), channel = batch.x / G + o;
+        left &= left - 1u;
+        uint sum = 0u;
+        [[dont_unroll]] for (int g = 0; g < G; ++g) {
+            const int row = channel * G + g, r = o * G + g;
+            const uint v = fuse(number(list[entry + 1 + r / 4][r & 3] - starts[row / 4][row & 3]), rows[row].x, rows[row].y);
+#if ACTIVE
+            const uint one = activated(v, push.slope);
+            sum = g == 0 ? one : fuse(sum, ONE, one);
+#else
+            sum = v;
+#endif
+        }
+        const int word = texel(place, push.y_first + channel / 4, push.y_count) * 4 + p, at = (channel & 3) * 8;
+#if ACTIVE
+        const uvec4 e = shared_scales[channel * G / 16];
+        const uint d = (y[word] >> at ^ uint(to_byte(fuse(sum, e.x, e.y)))) & 255u;
+        if (d != 0u) atomicXor(y[word], d << at);  // nearly all of them were right
+#else
+        const int low_at = (channel & 7) * 4;
+#if RES > 0
+        const uint a = a_upper[texel(place, push.a_first + channel / 4, push.a_count)][p], a_low = a_lower[texel(place, push.a_first / 2 + channel / 8, push.a_count / 2)][p];
+        sum = fuse(to_float(bitfieldExtract(int(a), at, 8) * 256 + int(bitfieldExtract(a_low, low_at, 4) << 4)), rows[channel].z, sum);
+#endif
+#if RES > 1
+        const uint b = b_upper[texel(place, push.b_first + channel / 4, push.b_count)][p], b_low = b_lower[texel(place, push.b_first / 2 + channel / 8, push.b_count / 2)][p];
+        sum = fuse(to_float(bitfieldExtract(int(b), at, 8) * 256 + int(bitfieldExtract(b_low, low_at, 4) << 4)), rows[channel].w, sum);
+#endif
+        const int n = to_wide(sum);
+        const int low_word = texel(place, push.y_first / 2 + channel / 8, push.y_count / 2) * 4 + p;
+        const uint d = (y[word] >> at ^ uint(n >> 4)) & 255u, d_low = (y_lower[low_word] >> low_at ^ uint(n)) & 15u;
+        if (d != 0u) atomicXor(y[word], d << at);
+        if (d_low != 0u) atomicXor(y_lower[low_word], d_low << low_at);
+#endif
+    }
+}

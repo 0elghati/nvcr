@@ -1,0 +1,78 @@
+// depthwise8 of nvcr.fx.v2, four channels at once. Results near a border between two bytes are computed again, exactly.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+#include "exact.glsl"
+layout(push_constant) uniform Push {
+    ivec2 x, y_view;
+    int width, height, channels;
+    int zero;
+} push;
+// Of each channel: its weights by row, factor, constant, the constant for sums that do not start with 1.5 2^23, how far the
+// GPU's own arithmetic can be off, and the byte outside the picture.
+struct Filter { uint rows[3]; uint factor, constant; float rest, limit; int outside; };
+const float ULP = 5.9604645e-8;
+
+Filter filter_of(int at) {
+    at *= 8;
+    return Filter(uint[3](table[at], table[at + 1], table[at + 2]), table[at + 3], table[at + 4], uintBitsToFloat(table[at + 5]),
+                  uintBitsToFloat(table[at + 6]), int(table[at + 7]));
+}
+int across, word4, count4;
+uvec4 outside;
+uvec4 fetch(int row, int column) {  // four positions
+    if (row < 0 || row >= push.height || column < 0 || column >= across) return outside;
+    const int at = texel(row * across + column, word4, count4) * 4;
+    uvec4 v = uvec4(a[at], a[at + 1], a[at + 2], a[at + 3]);
+    for (int i = push.width - column * 4; i < 4; ++i) v[i] = outside[i];
+    return v;
+}
+// Channel c of four positions, as the bytes of a word.
+uint channel_of(uvec4 v, int c) {
+    v = v >> c * 8 & 255u;
+    return v.x | v.y << 8 | v.z << 16 | v.w << 24;
+}
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), first = int(gl_WorkGroupID.y) * 4;
+    across = (push.width + 3) / 4;
+    if (place >= across * push.height) return;
+    const int mine = place * push.zero;
+    word4 = (push.x.x + first) / 4;
+    count4 = push.x.y / 4;
+    Filter filters[4];
+    uint around = 0u;
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        filters[k] = filter_of(first + k + mine);
+        around |= (uint(filters[k].outside) & 255u) << k * 8;
+    }
+    outside = uvec4(around);
+    const int row = place / across, column = place % across;
+    ivec4 sums[4] = ivec4[4](ivec4(0), ivec4(0), ivec4(0), ivec4(0));
+    [[unroll]] for (int i = 0; i < 3; ++i) {
+        const uvec4 left = fetch(row + i - 1, column - 1), here = fetch(row + i - 1, column), right = fetch(row + i - 1, column + 1);
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            const uint w = filters[k].rows[i], v = channel_of(here, k);
+            const uint before = v << 8 | (left.w >> k * 8 & 255u), after = v >> 16 | (right.x >> k * 8 & 255u) << 16;
+            sums[k].x = DOT4(w, before, sums[k].x);  // the fourth weight is 0
+            sums[k].y = DOT4(w, v, sums[k].y);
+            sums[k].z = DOT4(w, v >> 8, sums[k].z);
+            sums[k].w = DOT4(w, after, sums[k].w);
+        }
+    }
+    uvec4 word = uvec4(0u);
+    uint close = 0u;
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        const vec4 t = clamp(fma(vec4(sums[k]), vec4(uintBitsToFloat(filters[k].factor)), vec4(filters[k].rest)), 0.0, 1.0) * 255.0, near = roundEven(t);
+        const vec4 off = abs(t - near);
+        [[unroll]] for (int p = 0; p < 4; ++p) close |= uint(!(off[p] < 0.5 - filters[k].limit)) << k * 4 + p;
+        word |= (uvec4(near) ^ 128u) << k * 8;
+    }
+    [[dont_unroll]] while (close != 0u) {
+        const int bit = findLSB(close), k = bit / 4, p = bit % 4;
+        close &= close - 1u;
+        word[p] = bitfieldInsert(word[p], uint(to_byte(fuse(number(sums[k][p]), filters[k].factor, filters[k].constant))), k * 8, 8);
+    }
+    const int at = texel(place, (push.y_view.x + first) / 4, push.y_view.y / 4) * 4;
+    [[unroll]] for (int p = 0; p < 4; ++p) y[at + p] = word[p];
+}

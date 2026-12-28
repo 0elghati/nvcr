@@ -2,6 +2,7 @@
 
 #include "../../common/json.hpp"
 #include "../../common/sha256.hpp"
+#include "../program_bundle.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <NvInferVersion.h>
@@ -417,7 +418,7 @@ Result<std::map<std::string, std::string>> validate_bundle_hashes(
         }
     }
     if (checksums.empty()) return backend_error("engine.sha256 lists no files");
-    if (auto verified = cuda::verify_files(root, checksums, subsystem); !verified) {
+    if (auto verified = provider::verify_files(root, checksums, subsystem); !verified) {
         return backend_error(std::string(verified.error().message()) + "; install the bundle again: nvcr-artifacts install");
     }
     return checksums;

@@ -1,0 +1,62 @@
+// gemm of nvcr.fx.v1 on the digits of its inputs, four rows at once.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "tensors.glsl"
+layout(push_constant) uniform Push {
+    ivec2 y_view, first, second;  // views; of the residuals
+    int count;                    // channels of the digits' memory
+    int width, places, channels, steps;
+    int group, residuals;
+    int planes;       // texels from the weights' low digits to their high ones
+    int curve;        // where the activation's table starts, or -1,
+    int reach, bits;  // its h and shift
+    int zero;
+} push;
+const int64_t LIMIT = (1l << 29) - 1l, STORED = 1l << 30;
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), rows4 = int(gl_WorkGroupID.y), row0 = rows4 * 4;
+    if (place >= push.places) return;
+    const int mine = place * push.zero;
+    ivec4 high[4] = ivec4[4](ivec4(0), ivec4(0), ivec4(0), ivec4(0)), middle[4] = high, low[4] = high;
+    const int digits = texel(place, 0, push.count / 4) * 4, from = rows4 * push.steps + mine;
+    for (int k = 0; k < push.steps; ++k) {
+        const uvec4 wl = weights[from + k], wh = weights[push.planes + from + k];
+        const int at = digits + k * 256;
+        [[unroll]] for (int p = 0; p < 4; ++p) {
+            const uint xl = a[at + p], xh = a_lower[at + p];
+            [[unroll]] for (int r = 0; r < 4; ++r) {
+                high[r][p] = DOT4(wh[r], xh, high[r][p]);
+                middle[r][p] = DOT4(wh[r], xl, middle[r][p]);
+                middle[r][p] = DOT4(wl[r], xh, middle[r][p]);
+                low[r][p] = DOT4(wl[r], xl, low[r][p]);
+            }
+        }
+    }
+    const int across = (push.width + 3) / 4, inside = push.width - place % across * 4;  // positions within the picture
+    for (int g = 0; g < 4; g += push.group) {
+        const int o = (row0 + g) / push.group;
+        if (o >= push.channels) break;
+        for (int p = 0; p < 4; ++p) {
+            int64_t sum = 0l;
+            bool wrong = false;
+            for (int r = g; r < g + push.group; ++r) {
+                const int row = (row0 + r + mine) * 4;
+                const int64_t bias = int64_t(uint64_t(table[row + 1]) << 32 | uint64_t(table[row]));
+                const int shift = int(table[row + 2]);
+                const int64_t all = (int64_t(high[r][p]) << 16) + (int64_t(middle[r][p]) << 8) + int64_t(low[r][p]) + bias;
+                const int64_t v = (all + (1l << shift - 1)) >> shift;
+                wrong = wrong || v >= LIMIT || v <= -LIMIT;
+                if (push.curve >= 0) {
+                    sum += max(v, 0l);
+                    if (v >= -push.reach && v <= push.reach) sum += int64_t(int(table[push.curve + (int(v) + push.reach >> push.bits)]));
+                } else sum += v;
+            }
+            if (push.residuals > 0) sum += int64_t(int(b[word_of(NUMBERS, push.first, o, place, p)]));
+            if (push.residuals > 1) sum += int64_t(int(c[word_of(NUMBERS, push.second, o, place, p)]));
+            if (p < inside && (wrong || sum > STORED || sum < -STORED)) atomicOr(report, OUT_OF_RANGE);
+            y[word_of(NUMBERS, push.y_view, o, place, p)] = uint(int(sum));
+        }
+    }
+}
