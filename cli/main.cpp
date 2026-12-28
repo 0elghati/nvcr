@@ -147,9 +147,10 @@ bool parse_bit_rate(std::string_view text, std::uint64_t& bits_per_second) {
     if (text.ends_with('k')) unit = 1e3;
     if (text.ends_with('M')) unit = 1e6;
     if (unit != 1.0) text.remove_suffix(1);
-    double value = 0.0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc{} || end != text.data() + text.size() || !(value * unit >= 1.0 && value * unit < 1e12)) return false;
+    const std::string owned(text);
+    char* end = nullptr;
+    const double value = std::strtod(owned.c_str(), &end);  // Android's libc++ has no floating-point from_chars
+    if (end != owned.c_str() + owned.size() || !(value * unit >= 1.0 && value * unit < 1e12)) return false;
     bits_per_second = static_cast<std::uint64_t>(value * unit);
     return true;
 }
