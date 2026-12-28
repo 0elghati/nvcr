@@ -33,7 +33,7 @@ using nvcr::tensorrt::DeviceTensor;
 
 struct Input final {
     std::string name;
-    nvinfer1::Dims shape{};
+    nvcr::tensorrt::Dims shape{};
     std::string path;
 };
 
@@ -55,8 +55,8 @@ bool fail(const std::string& message) {
     return false;
 }
 
-nvinfer1::Dims read_dims(std::istream& input) {
-    nvinfer1::Dims shape{};
+nvcr::tensorrt::Dims read_dims(std::istream& input) {
+    nvcr::tensorrt::Dims shape{};
     shape.nbDims = 4;
     for (std::int32_t axis = 0; axis < 4; ++axis) input >> shape.d[axis];
     return shape;

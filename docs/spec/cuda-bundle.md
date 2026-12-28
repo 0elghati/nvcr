@@ -106,9 +106,14 @@ if one is missing. Readers skip entries for a `backend` that they do not know.
 ## What the provider runs
 
 The numerics that the manifest names, which it selects by itself. It refuses others, such as
-native numerics or a stream made with a bundle for another profile, and GPUs older than
-Ampere, before it encodes or decodes anything. Streams and pictures equal those of the
-TensorRT provider with the same programs.
+a stream made with a bundle for another profile, and GPUs older than Ampere, before it
+encodes or decodes anything. Streams and pictures equal those of the TensorRT provider with
+the same programs.
+
+DCVC-RT's directory for `nvcr.fx.v1` also runs native numerics, with `--numerics native`: its FP16
+pack has all 14 networks. Such a stream needs the encoder's GPU generation, like any
+[native stream](fp16-pack.md#numerics). DCVC-UF's pack has only the networks around the exact
+stages, so native DCVC-UF is refused.
 
 A program in the bundle's own directory replaces the network of the same name in the FP16
 pack. It decides no symbol, so a stream does not name it.
