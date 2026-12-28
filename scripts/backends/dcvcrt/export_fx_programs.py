@@ -207,7 +207,7 @@ def main():
             build(Emitter(program, cfg, names, cfg["input_shifts"], delta), nets[tag], entropy["index_edges"])
             program.write(args.output_dir)
             print(f"{stage}: {len(program.nodes)} nodes, {len(program.data)} bytes")
-    (args.output_dir / "fx_entropy.json").write_text(json.dumps(entropy, indent=1) + "\n")
+    (args.output_dir / "fx_entropy.json").write_text(json.dumps(entropy, indent=1) + "\n", newline="\n")
 
 
 if __name__ == "__main__":

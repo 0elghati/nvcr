@@ -76,14 +76,15 @@ class Program:
     def channels(self, t):
         return self.tensors[t]["channels"]
 
-    def write(self, directory: Path):
+    def write(self, directory: Path, newline="\n"):
+        """newline: the same on every system, because streams name the digests of these files."""
         data_name = f"{self.name}.fxw"
         (directory / data_name).write_bytes(bytes(self.data))
         doc = {"format": "nvcr.fx-program.v1", "profile": self.profile, "name": self.name, "fa": self.fa,
                "data": {"file": data_name, "sha256": hashlib.sha256(self.data).hexdigest()},
                "tensors": self.tensors, "inputs": self.inputs, "outputs": self.outputs,
                "delta_tables": self.tables, "nodes": self.nodes}
-        (directory / f"{self.name}.fxprog.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
+        (directory / f"{self.name}.fxprog.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n", newline=newline)
 
 
 # ---- DCVC-RT modules as fx nodes -------------------------------------------------------------------------------------
