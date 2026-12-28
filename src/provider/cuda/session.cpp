@@ -1,7 +1,7 @@
 #include "session.hpp"
 
-#include "../../common/sha256.hpp"
 #include "../../deterministic/parallel.hpp"
+#include "../program_bundle.hpp"
 #include "memory.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
@@ -19,28 +19,6 @@ thread_local std::shared_ptr<CudaStreamOwner> allocation_stream_owner;
 Error cuda_error(std::string_view operation, cudaError_t status) {
     return Error(ErrorCode::backend_error,
                  std::string(operation) + " failed: " + cudaGetErrorString(status), "cuda");
-}
-
-Result<void> verify_files(
-    const fs::path& root, const std::map<std::string, std::string>& digests, std::string_view subsystem) {
-    // Bundles have hundreds of megabytes.
-    const std::vector<std::pair<std::string, std::string>> files(digests.begin(), digests.end());
-    std::vector<Result<void>> checked(files.size());
-    deterministic::parallel_for(static_cast<std::int32_t>(files.size()), [&](std::int32_t item) {
-        const auto index = static_cast<std::size_t>(item);
-        const auto& [name, digest] = files[index];
-        const auto actual = detail::sha256_file(root / name, subsystem);
-        if (!actual || actual.value() != digest) {
-            checked[index] = Error(actual ? ErrorCode::digest_mismatch : ErrorCode::missing_artifact,
-                                   "engine bundle file " + name +
-                                       (actual ? " is damaged (SHA-256 mismatch)" : " is missing or unreadable"),
-                                   std::string(subsystem));
-        }
-    });
-    for (const auto& file : checked) {
-        if (!file) return file;
-    }
-    return {};
 }
 
 std::size_t tensor_element_bytes(session_api::TensorDataType type) {
@@ -258,34 +236,14 @@ Result<session_api::ExecutableStage> ProgramSession::load_fx_stage(
                          ", which needs an NVIDIA GPU from Ampere on",
                      provider_);
     }
-    const fs::path directory = descriptor.artifact.path;
-    const auto& component = descriptor.artifact.component_id;
-    auto digest = deterministic::fx::program_digest(directory, component);
-    if (!digest) return digest.error();
-    std::string expected;
-    for (const auto byte : descriptor.artifact.expected_digest) {
-        constexpr char digits[] = "0123456789abcdef";
-        expected += digits[static_cast<unsigned>(byte) >> 4U];
-        expected += digits[static_cast<unsigned>(byte) & 15U];
-    }
-    if (digest.value() != expected) {
-        return Error(ErrorCode::digest_mismatch, component + " is not the program the stream requires",
-                     provider_);
-    }
-    auto program = deterministic::fx::load_program(directory, component, descriptor.numerics_profile);
+    auto program = provider::exact_program(descriptor, provider_);
     if (!program) return program.error();
     return load_fx_program(std::move(descriptor), std::move(program.value()));
 }
 
 Result<session_api::ExecutableStage> ProgramSession::load_fx_program(
     session_api::ExecutableStageDescriptor descriptor, deterministic::fx::Program program) {
-    const auto& names = program.tensor_names;
-    for (const auto& contract : descriptor.tensors) {
-        if (std::find(names.begin(), names.end(), contract.name) == names.end()) {
-            return Error(ErrorCode::invalid_argument, descriptor.artifact.component_id + " has no tensor " + contract.name,
-                         provider_);
-        }
-    }
+    if (auto complete = provider::has_tensors(program, descriptor, provider_); !complete) return complete.error();
     auto loaded = fx_executor_->load(std::move(program));
     if (!loaded) return loaded.error();
     return session_api::ExecutableStage(

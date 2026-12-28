@@ -151,6 +151,7 @@ target_sources(
         src/mlvc/registration.cpp
         src/mlvc/session.cpp
         src/provider/cuda/fp16_pack.cpp
+        src/provider/program_bundle.cpp
         src/application/open.cpp
         src/capi/nvcr_c.cpp
         src/runtime/frame.cpp
