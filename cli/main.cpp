@@ -635,7 +635,13 @@ nvcr::Result<nvcr::Runtime> create_runtime(
                   << configuration.value().artifacts.intra_engine_path << '\n';
     }
     apply_common_options(options, configuration.value());
-    return nvcr::Runtime::create(configuration.value());
+    auto runtime = nvcr::Runtime::create(configuration.value());
+    if (const auto& numerics = configuration.value().codec.numerics_profile;
+        runtime && options.command == Command::encode && nvcr::numerics::is_draft(numerics)) {
+        std::cerr << "nvcr: warning: " << numerics << " is a draft, and the format of this stream can still change; "
+                  << "it may not play with another NVCR version\n";
+    }
+    return runtime;
 }
 
 // Opt-in measurement synchronization does not change production execution policy.

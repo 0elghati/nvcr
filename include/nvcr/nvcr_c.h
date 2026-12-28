@@ -43,10 +43,12 @@ typedef enum nvcr_status {
 /* Set with nvcr_options_init, then change what you need. */
 typedef struct nvcr_options {
     size_t struct_size;       /* set by nvcr_options_init */
-    const char* codec;        /* NULL: "dcvc-rt"; a decoder passes model_id from nvcr_probe */
+    const char* codec;        /* NULL: "dcvc-rt"; "<codec>-edge": its 8-bit models for small devices,
+                                 experimental; a decoder passes model_id from nvcr_probe */
     const char* provider;     /* NULL: the codec's default */
     const char* engine_dir;   /* NULL: NVCR_ENGINE_DIR, then the installed bundle for the size */
-    const char* numerics;     /* NULL: native; a decoder takes it from nvcr_probe */
+    const char* numerics;     /* NULL: that of the codec's name or model files, else native; a decoder
+                                 takes it from nvcr_probe */
     int32_t device_id;        /* other than 0: use the context only on the thread that opened it */
     uint32_t width;           /* picture size; selects an installed bundle */
     uint32_t height;

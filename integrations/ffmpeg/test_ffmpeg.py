@@ -6,7 +6,7 @@ directory, as build.sh puts them. test.sh runs it with a generated clip. For
 another clip or size, once per codec:
 
     test_ffmpeg.py --bin-dir DIR --engine-dir BUNDLE --input CLIP.yuv --size 176x144 \
-                   [--codec dcvc-uf] [--provider cuda]
+                   [--codec dcvc-uf-edge] [--provider cuda]
 """
 
 from __future__ import annotations
@@ -26,6 +26,15 @@ STREAMS = Path(__file__).resolve().parents[2] / "tests/streams"
 ARGS: argparse.Namespace
 
 
+def groups() -> bool:
+    """Whether the codec is DCVC-UF, which codes groups of eight pictures after a keyframe."""
+    return ARGS.codec.startswith("dcvc-uf")
+
+
+def edge() -> bool:
+    return ARGS.codec.endswith("-edge")
+
+
 def run(*command: object, ok: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run([str(part) for part in command], text=True, capture_output=True, check=False)
     if ok and result.returncode != 0:
@@ -39,12 +48,12 @@ def ffmpeg(*arguments: object, ok: bool = True) -> subprocess.CompletedProcess[s
 
 def keyframes() -> list[int]:
     """The first picture of every GOP. DCVC-UF counts only the pictures after the keyframe."""
-    return list(range(0, FRAMES, GOP + (ARGS.codec == "dcvc-uf")))
+    return list(range(0, FRAMES, GOP + groups()))
 
 
 def packet_starts() -> list[int]:
-    """The first picture of every packet. DCVC-UF codes groups of eight after a keyframe."""
-    if ARGS.codec != "dcvc-uf":
+    """The first picture of every packet."""
+    if not groups():
         return list(range(FRAMES))
     return [first for key in keyframes()
             for first in (key, *range(key + 1, min(key + 1 + GOP, FRAMES), 8))]
@@ -92,7 +101,7 @@ class FFmpegTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temporary.name)
         cls.clip = cls.root / "clip.mkv"
-        ffmpeg(*raw_input(), *encoder(), cls.clip)
+        cls.log = ffmpeg(*raw_input(), *encoder(), cls.clip).stderr
         cls.pictures, _ = decode(cls.clip)
 
     @classmethod
@@ -105,18 +114,24 @@ class FFmpegTests(unittest.TestCase):
                  *(["--provider", ARGS.provider] if ARGS.provider else [])]
         run(ARGS.bin_dir / "nvcr", "encode", "-i", ARGS.input, "-o", stream, "-s", ARGS.size, "--frames", FRAMES,
             "--gop-size", GOP, *codec, *options)
-        run(ARGS.bin_dir / "nvcr", "decode", "-i", stream, "-o", decoded, *codec)
+        run(ARGS.bin_dir / "nvcr", "decode", "-i", stream, "-o", decoded, *codec[2 if edge() else 0:])
         listing = ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", ARGS.size, "-i", decoded,
                          "-f", "framemd5", "-")
         return [line.split(",")[5].strip() for line in listing.stdout.splitlines() if not line.startswith("#")]
 
     def test_pictures_equal_the_nvcr_command(self) -> None:
         self.assertEqual(len(self.pictures), FRAMES)
-        default = ["--numerics", "nvcr.fx.v1"] if ARGS.codec != "mlvc" else []
+        default = ["--numerics", "nvcr.fx.v1"] if ARGS.codec in ("dcvc-rt", "dcvc-uf") else []
         self.assertEqual([digest for digest, _ in self.pictures.values()], self.cli_pictures(*default))
 
+    def test_only_a_format_that_can_change_warns(self) -> None:
+        final = ARGS.codec in ("dcvc-rt", "dcvc-uf")
+        self.assertEqual("can still change" in self.log, not final)
+        if edge():  # its packets name their numerics, but the file promises nothing
+            self.assertEqual(self.clip.read_bytes().count(b"nvcr.fx.v2"), len(keyframes()))
+
     def test_native_numerics_on_request(self) -> None:
-        if ARGS.codec == "mlvc" or ARGS.provider == "cuda":
+        if ARGS.codec == "mlvc" or edge() or ARGS.provider == "cuda":
             self.skipTest("native is the default, or there is none")
         clip = self.root / "native.mkv"
         self.assertIn("can still change", ffmpeg(*raw_input(), *encoder("-numerics", "native"), clip).stderr)
@@ -124,8 +139,8 @@ class FFmpegTests(unittest.TestCase):
         self.assertEqual([digest for digest, _ in decode(clip)[0].values()], self.cli_pictures())
 
     def test_a_stable_file_says_so_and_a_newer_one_is_refused(self) -> None:
-        if ARGS.codec == "mlvc":
-            self.skipTest("MLVC has no stable format")
+        if ARGS.codec == "mlvc" or edge():
+            self.skipTest("no stable format")
         content = self.clip.read_bytes()
         this, later = f"{ARGS.codec}.v1".encode(), f"{ARGS.codec}.v2".encode()
         self.assertEqual(content.count(this), 1 + len(keyframes()))  # in the header and every keyframe
@@ -139,8 +154,8 @@ class FFmpegTests(unittest.TestCase):
                 self.assertIn("needs a newer NVCR" if name == "header" else "unsupported format", log)
 
     def test_a_stored_file_still_plays(self) -> None:
-        if ARGS.codec == "mlvc":
-            self.skipTest("MLVC has no stable format")
+        if ARGS.codec == "mlvc" or edge():
+            self.skipTest("no stable format")
         streams = STREAMS / f"{ARGS.codec}-v1"
         name, count, expected = next(line.split() for line in (streams / "pictures.txt").read_text().splitlines()
                                      if line.startswith("matroska.mkv"))
@@ -152,11 +167,11 @@ class FFmpegTests(unittest.TestCase):
     def test_exact_numerics_equal_the_nvcr_command(self) -> None:
         if ARGS.codec == "mlvc":
             self.skipTest("MLVC has no exact profile")
-        clip = self.root / "exact.mkv"
-        ffmpeg(*raw_input(), *encoder("-numerics", "nvcr.fx.v1", "-qp", 40), clip)
+        clip, numerics = self.root / "exact.mkv", "nvcr.fx.v2" if edge() else "nvcr.fx.v1"
+        ffmpeg(*raw_input(), *encoder("-numerics", numerics, "-qp", 40), clip)
         pictures, _ = decode(clip)  # the decoder takes the profile from the stream
         self.assertEqual([digest for digest, _ in pictures.values()],
-                         self.cli_pictures("--numerics", "nvcr.fx.v1", "--qp", 40))
+                         self.cli_pictures("--numerics", numerics, "--qp", 40))
 
     def test_timestamps_durations_and_keyframes(self) -> None:
         self.assertEqual([(time, duration) for time, (_, duration) in self.pictures.items()],
@@ -170,7 +185,7 @@ class FFmpegTests(unittest.TestCase):
     def test_forced_keyframes_start_a_gop(self) -> None:
         clip, forced = self.root / "forced.mkv", 12  # inside DCVC-UF's second group
         ffmpeg(*raw_input(), *encoder("-g", 80, "-force_key_frames", f"expr:eq(n,{forced})"), clip)
-        size = 8 if ARGS.codec == "dcvc-uf" else 1
+        size = 8 if groups() else 1
         starts = [first for key, end in ((0, forced), (forced, FRAMES)) for first in (key, *range(key + 1, end, size))]
         self.assertEqual([(round(float(packet["pts_time"]), 3), round(float(packet["duration_time"]), 3),
                            "K" in packet["flags"]) for packet in packets(clip)],
@@ -248,7 +263,8 @@ class FFmpegTests(unittest.TestCase):
 
     def test_unsupported_requests_are_explained(self) -> None:
         output = self.root / "refused.mkv"
-        missing = ("needs an engine directory" if ARGS.codec == "dcvc-uf" else "cuda_manifest.json" if ARGS.provider == "cuda" else
+        missing = ("needs an engine directory" if groups() else
+                   "cuda_manifest.json" if ARGS.provider == "cuda" or edge() else
                    "bundle_manifest.json" if ARGS.codec == "mlvc" and ARGS.provider != "tensorrt" else
                    "no installed TensorRT engine bundle")
         for arguments, message in (
@@ -256,7 +272,8 @@ class FFmpegTests(unittest.TestCase):
                 (encoder("-engine_dir", self.root), missing),
                 (encoder("-numerics", "no.such.profile"), "no.such.profile"),
                 (encoder("-nvcr_codec", "no-such-codec"), "no-such-codec"),
-                *([(encoder("-g", 12), "multiple of 8")] if ARGS.codec == "dcvc-uf" else [])):
+                *([(encoder("-numerics", "nvcr.fx.v1"), "runs under nvcr.fx.v2, not nvcr.fx.v1")] if edge() else []),
+                *([(encoder("-g", 12), "multiple of 8")] if groups() else [])):
             with self.subTest(message):
                 result = ffmpeg(*raw_input(2), *arguments, output, ok=False)
                 self.assertNotEqual(result.returncode, 0)
@@ -271,7 +288,7 @@ if __name__ == "__main__":
     parser.add_argument("--engine-dir", type=Path, required=True)
     parser.add_argument("--input", type=Path, required=True, help=f"YUV420P8 clip of at least {FRAMES} frames")
     parser.add_argument("--size", required=True)
-    parser.add_argument("--codec", default="dcvc-rt", choices=("dcvc-rt", "dcvc-uf", "mlvc"))
+    parser.add_argument("--codec", default="dcvc-rt", choices=("dcvc-rt", "dcvc-uf", "dcvc-rt-edge", "dcvc-uf-edge", "mlvc"))
     parser.add_argument("--provider", help="default: the codec's own")
     ARGS, rest = parser.parse_known_args()
     unittest.main(argv=[sys.argv[0], *rest])
