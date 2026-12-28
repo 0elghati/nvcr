@@ -130,6 +130,36 @@ build-cuda/cli/nvcr encode --codec dcvc-uf --engine-dir bundles/dcvcuf \
 `-DNVCR_CUDA_BUNDLE_DIRS="bundles/dcvcrt;bundles/dcvcuf"` (absolute paths) adds a
 round-trip test at several sizes. Builds with TensorRT have the `cuda` provider too.
 
+## Vulkan build for phones (experimental)
+
+The `vulkan` provider decodes `dcvc-rt-edge` and `dcvc-uf-edge` on GPUs that CUDA does not run on. It cannot encode.
+Building it needs `glslc` and the Vulkan headers, which the Android NDK has (tested with r26b):
+
+```bash
+cmake -S . -B build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+  -DCMAKE_BUILD_TYPE=Release -DNVCR_ENABLE_VULKAN=ON
+cmake --build build-android --parallel
+```
+
+On Linux `-DNVCR_ENABLE_VULKAN=ON` alone is enough, with `glslc` and the headers installed. Running it needs a driver for
+Vulkan 1.1 with integer dot products (`VK_KHR_shader_integer_dot_product`) and 64-bit integers in shaders. A device that
+lacks something is refused before the first picture, and the error names what is missing.
+
+**Test a new device first.** The tests compare every kind of layer, then every network of the models, with the CPU
+reference. Any difference is a failure:
+
+```bash
+adb push build-android/tests/nvcr_fx_vulkan_tests build-android/cli/nvcr bundles/dcvcuf-edge /data/local/tmp/nvcr/
+adb shell 'cd /data/local/tmp/nvcr && ./nvcr_fx_vulkan_tests && ./nvcr_fx_vulkan_tests dcvcuf-edge/normative 176x144'
+adb shell 'cd /data/local/tmp/nvcr && ./nvcr decode --engine-dir dcvcuf-edge -i input.nvcr -o output.yuv'
+```
+
+At its start the provider also tests itself. It has quick shaders that check their own sums and slower ones that need no
+check: a result that fails the check is computed again with the slower ones, and after three failures the session stays with
+those and prints a warning. `NVCR_VULKAN_QUICK=0` uses them from the start.
+
 ## TensorRT runtime build
 
 Additional prerequisites are:

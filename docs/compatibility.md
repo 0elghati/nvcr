@@ -96,6 +96,7 @@ Decoding a stream encoded on a different provider or target:
 | `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `unsupported` (refused) | `exact` |
 | `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `unsupported` (refused) | `unsupported` (refused) | `exact` |
 | `cuda` | ONNX Runtime CPU, or `cuda` on any other GPU | `unsupported` (refused) | `unsupported` (refused) | `untested` |
+| Any | `vulkan` | `unsupported` (refused) | `unsupported` (refused) | `unsupported` (the picture networks of these models are FP16; refused before the first picture) |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 | `untested` (issue #216 reports desync) | `untested` | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `untested` | `unsupported` (profile not implemented; fails before decode) | `unsupported` (profile not implemented; fails before decode) |
 
@@ -131,6 +132,7 @@ or target:
 | `cuda`, RTX 4070 | TensorRT, RTX 4070 | `unsupported` (refused) | `exact` |
 | `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, the other of the two | `unsupported` (refused) | `exact` |
 | `cuda` | ONNX Runtime CPU, or `cuda` on any other GPU | `unsupported` (refused) | `untested` |
+| Any | `vulkan` | `unsupported` (refused) | `unsupported` (as for DCVC-RT) |
 | TensorRT, RTX 4070 | TensorRT, RTX 5060 Laptop | `unsupported` (desync detected) | `untested` |
 | Any | ONNX Runtime CUDA or QNN | `unsupported` | `unsupported` (profile not implemented; fails before decode) |
 
@@ -146,6 +148,21 @@ Evidence: [`nvcr.fx.v1`](../evidence/fx-dcvcuf-rtx4070-20261112.md),
 the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224.md) and
 [on the Jetson](../evidence/cuda-provider-orin-20261226.md),
 [C13 cross-decode](../evidence/phase-c11-dcvcuf-tensorrt-20261102.md#cross-decode-of-identical-bytes-c13-c11-g4--2026-11-08).
+
+### 8-bit models (`nvcr.fx.v2`)
+
+`dcvc-rt-edge` and `dcvc-uf-edge`, both experimental. Same cell rules:
+
+| Encoder | Decoder | `dcvc-rt-edge` | `dcvc-uf-edge` |
+|---|---|---|---|
+| `cuda`, RTX 4070 or Jetson Orin Nano Super | `cuda`, either of the two | `exact` | `exact` |
+| `cuda`, RTX 4070 | `vulkan`, Galaxy S25 (Adreno 830) | `exact` | `exact` |
+| `cuda`, RTX 4070 | `vulkan`, RTX 4070 | `exact` | `exact` |
+| `cuda` | `vulkan` on any other GPU | `untested` | `untested` |
+| `vulkan` | Any | `unsupported` (no encoder; refused before the first picture) | `unsupported` (likewise) |
+
+Under this profile the shown pictures are also the same on every device that passes. Evidence:
+[the models](../evidence/edge-codecs-20261228.md), [the `vulkan` provider](../evidence/vulkan-provider-20261228.md).
 
 ## Format and codec position
 
@@ -165,7 +182,7 @@ the `cuda` provider [on the RTX 4070](../evidence/cuda-provider-rtx4070-20261224
 |---|---|---|
 | DCVC-RT under `nvcr.fx.v1` | Yes: [`dcvc-rt.v1`](spec/dcvc-rt-v1.md) is frozen | By design; the tables above say what is tested |
 | DCVC-UF under `nvcr.fx.v1` | Yes: [`dcvc-uf.v1`](spec/dcvc-uf-v1.md) is frozen | Likewise |
-| Both under `nvcr.fx.v2` (`dcvc-rt-edge`, `dcvc-uf-edge`) | No: the profile is a [draft](spec/numerics-fx-v2.md), and no models for it are published yet. Encoding warns, and no file gets the header of a final format | Tested with the `cuda` provider between an RTX 4070 and a Jetson Orin Nano Super only: the same pictures ([evidence](../evidence/edge-codecs-20261228.md)) |
+| Both under `nvcr.fx.v2` (`dcvc-rt-edge`, `dcvc-uf-edge`) | No: the profile is a [draft](spec/numerics-fx-v2.md), and no models for it are published yet. Encoding warns, and no file gets the header of a final format | Tested on an RTX 4070, a Jetson Orin Nano Super and a Galaxy S25 only: the same pictures ([8-bit models](#8-bit-models-nvcrfxv2)) |
 | Native, and `nvcr.intconv.v1` | Not promised; native needs the same engines | Native: no |
 | MLVC | Not promised | Drifts until the next keyframe |
 

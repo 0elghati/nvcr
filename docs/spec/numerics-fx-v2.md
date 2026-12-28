@@ -169,7 +169,7 @@ A bundle can also have a stage that is **not** normative as such a program, for 
 1. **Per-op vectors** on hand-computed values: both ends of every range, ties, sixteenths that are cut off, the edge of the
    activation, positions outside the picture (`tests/fx_reference_tests.cpp`, `tests/fx_program_tests.cpp`).
 2. **Random programs** for every shape of layer that an implementation treats differently, with parameters that spread the
-   results over the whole range, against the CPU reference (`tests/fx_cuda_tests.cpp`).
-3. **Whole stages** of a trained network on seeded inputs (`nvcr_fx_cuda_tests <bundle>`).
+   results over the whole range, against the CPU reference (`tests/fx_cases.hpp`, run by `tests/fx_cuda_tests.cpp` and `tests/fx_vulkan_tests.cpp`).
+3. **Whole stages** of a trained network on seeded inputs (`nvcr_fx_cuda_tests <bundle>`, `nvcr_fx_vulkan_tests <bundle>`).
 
 A provider passes only if every value is the same and every failure fails.
