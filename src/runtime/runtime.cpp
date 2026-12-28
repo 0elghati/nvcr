@@ -282,6 +282,7 @@ Result<std::vector<std::byte>> Runtime::stream_header() const {
         return Error(ErrorCode::invalid_state, "runtime was moved from", "runtime");
     }
     std::scoped_lock lock(impl_->mutex);
+    if (nvcr::numerics::is_draft(impl_->configuration.codec.numerics_profile)) return std::vector<std::byte>{};
     return impl_->encoder->stream_header();
 }
 

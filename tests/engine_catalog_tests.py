@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.error import HTTPError
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
@@ -65,20 +66,21 @@ def entry(profile: str, *, target: str = "rtx4070-ubuntu2404") -> dict[str, obje
     }
 
 
-def write_cuda_bundle(root: Path) -> None:
+def write_cuda_bundle(root: Path, numerics: str = "nvcr.fx.v1") -> None:
     """A small DCVC-UF directory for the cuda provider with the real file set."""
     (root / "normative").mkdir(parents=True)
-    for name in artifacts.cuda_bundle_files("dcvcuf"):
+    names = artifacts.cuda_bundle_files("dcvcuf", numerics)
+    for name in names:
         (root / name).write_text(name)
-    for stage in artifacts.FX_STAGES["dcvcuf"]:
-        data = root / "normative" / f"{stage}.fxw"
-        data.write_text(stage)
-        (root / "normative" / f"{stage}.fxprog.json").write_text(
-            json.dumps({"data": {"file": data.name, "sha256": artifacts.sha256(data)}}))
+        if name.endswith(".fxprog.json"):
+            data = root / name.replace(".fxprog.json", ".fxw")
+            data.write_text(name)
+            (root / name).write_text(json.dumps(
+                {"profile": numerics, "data": {"file": data.name, "sha256": artifacts.sha256(data)}}))
     (root / artifacts.CUDA_MANIFEST).write_text(json.dumps({
         "schema": artifacts.CUDA_SCHEMA, "model_profile_id": "dcvcuf-cvpr2026-hts",
-        "numerics_profile": "nvcr.fx.v1", "shape_profile": "any",
-        "files": {name: artifacts.sha256(root / name) for name in artifacts.cuda_bundle_files("dcvcuf")},
+        "numerics_profile": numerics, "shape_profile": "any",
+        "files": {name: artifacts.sha256(root / name) for name in names},
     }))
 
 
@@ -90,26 +92,28 @@ class CudaInstallTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
         cls.root = Path(temporary.name)
-        write_cuda_bundle(cls.root / "bundle")
-        subprocess.run(
-            ["bash", str(REPOSITORY_ROOT / "scripts/package_engine_bundle.sh"),
-             "--engine-dir", str(cls.root / "bundle"), "--output-dir", str(cls.root)],
-            check=True, stdout=subprocess.DEVNULL)
-        (cls.archive,) = cls.root.glob("nvcr-cuda-dcvcuf-cvpr2026-hts-*.tar.gz")
-        cls.entry = cuda_catalog.entry(cls.archive)
+        cls.archives = {}
+        for name, numerics in (("dcvcuf", "nvcr.fx.v1"), ("dcvcuf-edge", "nvcr.fx.v2")):
+            write_cuda_bundle(cls.root / name / "bundle", numerics)
+            subprocess.run(
+                ["bash", str(REPOSITORY_ROOT / "scripts/package_engine_bundle.sh"),
+                 "--engine-dir", str(cls.root / name / "bundle"), "--output-dir", str(cls.root / name)],
+                check=True, stdout=subprocess.DEVNULL)
+            (cls.archives[name],) = (cls.root / name).glob("nvcr-cuda-dcvcuf-cvpr2026-hts-*.tar.gz")
 
-    def install(self, *arguments: str, engines: Path | None = None, gpu: dict[str, object] | None = None,
-                **changes: object) -> Path:
-        """Runs the install command against a release with this archive; returns the engine root."""
+    def install(self, *arguments: str, backend: str = "dcvcuf", archive: str = "", engines: Path | None = None,
+                gpu: dict[str, object] | None = None, **changes: object) -> Path:
+        """Runs the install command against a release with the archive of this name; returns the engine root."""
         engines = engines or Path(tempfile.mkdtemp(dir=self.root))
+        packed = self.archives[archive or backend]
         catalog = {"schema": artifacts.CUDA_CATALOG_SCHEMA, "assets": [
-            {"backend": "later-codec"}, {**self.entry, **changes}]}
+            {"backend": "later-codec"}, {**cuda_catalog.entry(packed)[0], **changes}]}
         release = {"assets": [{"name": name, "browser_download_url": name}
-                              for name in (artifacts.CATALOG_FILENAME, self.archive.name)]}
+                              for name in (artifacts.CATALOG_FILENAME, packed.name)]}
 
         def download(url: str, path: Path) -> None:
-            if url == self.archive.name:
-                shutil.copyfile(self.archive, path)
+            if url == packed.name:
+                shutil.copyfile(packed, path)
             else:
                 path.write_text(json.dumps(catalog), encoding="utf-8")
 
@@ -124,8 +128,9 @@ class CudaInstallTests(unittest.TestCase):
         ), mock.patch.object(artifacts, "github_request_json", return_value=release) as request, mock.patch.object(
             artifacts, "download_file", side_effect=download
         ):
-            artifacts.install_command(["--backend", "dcvcuf", "--engine-root", str(engines), *arguments])
-        self.assertTrue(request.call_args.args[0].endswith("/releases/tags/engine-assets-cuda"))
+            artifacts.install_command(["--backend", backend, "--engine-root", str(engines), *arguments])
+        self.assertTrue(request.call_args.args[0].endswith(
+            "/releases/tags/engine-assets-cuda" + ("-edge" if backend.endswith("-edge") else "")))
         return engines
 
     def test_it_installs_without_cuda_and_tensorrt(self) -> None:
@@ -160,18 +165,58 @@ class CudaInstallTests(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(artifacts.ValidationError, message):
                 self.install(*arguments, **changes)
 
+    def test_edge_models_go_next_to_the_normal_ones(self) -> None:
+        normal, edge = "profiles/dcvcuf/any", "profiles/dcvcuf/edge"
+        for order in (("dcvcuf", "dcvcuf-edge"), ("dcvcuf-edge", "dcvcuf")):
+            with self.subTest(order):
+                engines = self.install("--provider", "cuda", backend=order[0])
+                first = engines / (normal if order[0] == "dcvcuf" else edge)
+                before = first.resolve()
+                self.install("--provider", "cuda", backend=order[1], engines=engines)
+                self.assertEqual(first.resolve(), before)
+                self.assertEqual(artifacts.validate_bundle(engines / normal)["numerics_profile"], "nvcr.fx.v1")
+                self.assertEqual(artifacts.validate_bundle(engines / edge)["numerics_profile"], "nvcr.fx.v2")
+
+    def test_edge_models_it_refuses(self) -> None:
+        cuda = ("--provider", "cuda")
+        for message, arguments, options in (
+            ("is for nvcr.fx.v1, but dcvcuf-edge needs nvcr.fx.v2", cuda, {"backend": "dcvcuf-edge", "archive": "dcvcuf"}),
+            ("is for nvcr.fx.v2, but dcvcuf needs nvcr.fx.v1", cuda, {"archive": "dcvcuf-edge"}),
+            ("no dcvcrt-edge model files are published", cuda, {"backend": "dcvcrt-edge", "archive": "dcvcuf-edge"}),
+            ("dcvcuf-edge runs with the cuda provider", ("--provider", "tensorrt"), {"backend": "dcvcuf-edge"}),
+            ("unsupported backend: mlvc-edge", cuda, {"backend": "mlvc-edge", "archive": "dcvcuf-edge"}),
+            ("serve every resolution", (*cuda, "--profile", "qcif"), {"backend": "dcvcuf-edge"}),
+        ):
+            engines = Path(tempfile.mkdtemp(dir=self.root))
+            with self.subTest(message), self.assertRaisesRegex(artifacts.ValidationError, message):
+                self.install(*arguments, engines=engines, **options)
+            self.assertEqual(list(engines.iterdir()), [])
+
+    def test_it_says_that_no_edge_models_are_published(self) -> None:
+        for backend, code, message in (("dcvcuf-edge", 404, "no edge models are published yet"),
+                                       ("dcvcrt-edge", 404, "no edge models are published yet"),
+                                       ("dcvcuf-edge", 500, "cannot download"), ("dcvcuf", 404, "cannot download")):
+            error = HTTPError("https://api.github.com", code, "no", None, None)
+            with self.subTest(backend=backend, code=code), mock.patch.object(
+                    artifacts, "detect_device_identity", return_value=identity()), mock.patch.object(
+                    artifacts, "urlopen", side_effect=error), self.assertRaisesRegex(artifacts.ValidationError, message):
+                artifacts.install_command(["--backend", backend, "--provider", "cuda", "--engine-root", str(self.root / "none")])
+
     def test_its_catalog_is_not_an_engine_catalog(self) -> None:
-        document = {"schema": artifacts.CUDA_CATALOG_SCHEMA, "assets": [self.entry]}
+        document = {"schema": artifacts.CUDA_CATALOG_SCHEMA, "assets": [cuda_catalog.entry(self.archives["dcvcuf"])[0]]}
         with self.assertRaisesRegex(artifacts.ValidationError, "must use schema"):
             artifacts.validate_catalog(document)
         with self.assertRaisesRegex(artifacts.ValidationError, "must use schema"):
             artifacts.validate_cuda_catalog({"schema": artifacts.CATALOG_SCHEMA, "assets": []})
 
     def test_the_catalog_names_every_codec(self) -> None:
-        arguments = ["cuda_catalog.py", "--output", str(self.root / "catalog.json"), str(self.archive)]
-        with mock.patch.object(sys, "argv", arguments), self.assertRaisesRegex(
-                artifacts.ValidationError, "no archive for dcvcrt"):
-            cuda_catalog.main()
+        arguments = ["cuda_catalog.py", "--output", str(self.root / "catalog.json")]
+        for archives, message in ((["dcvcuf"], "no archive for dcvcrt"), (["dcvcuf-edge"], "no archive for dcvcrt"),
+                                  (["dcvcuf", "dcvcuf-edge"], "name only one kind")):
+            with self.subTest(archives), mock.patch.object(
+                    sys, "argv", [*arguments, *(str(self.archives[name]) for name in archives)]), self.assertRaisesRegex(
+                    artifacts.ValidationError, message):
+                cuda_catalog.main()
 
 
 class DeviceTests(unittest.TestCase):

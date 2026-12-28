@@ -119,6 +119,92 @@ void check_selection(const fs::path& root) {
     ::unsetenv("NVCR_DCVCUF_BUNDLE");
 }
 
+// "<codec>-edge": the codec under nvcr.fx.v2, with models that lie next to those for nvcr.fx.v1.
+void check_edge(const fs::path& root) {
+    const auto& registry = nvcr::runtime::Registry::instance();
+    const auto engines = root / "edge-engines";
+    ::unsetenv("NVCR_ENGINE_DIR");
+    ::unsetenv("NVCR_DCVCUF_BUNDLE");
+    ::setenv("NVCR_ENGINE_ROOT", engines.c_str(), 1);
+    const auto open = [](const std::string& codec, const std::string& numerics = {}, const fs::path& directory = {}) {
+        auto wanted = options(codec, directory, 176, 144);
+        wanted.numerics_profile = numerics;
+        return nvcr::configuration_for(wanted);
+    };
+    const auto finds = [](const nvcr::Result<nvcr::RuntimeConfiguration>& found, const std::string& codec,
+                          const fs::path& directory, std::string_view numerics) {
+        return found && found.value().codec.id == codec && found.value().provider.id == "cuda" &&
+            found.value().artifacts.intra_engine_path == directory && found.value().codec.numerics_profile == numerics;
+    };
+    for (const auto& codec : codecs) {
+        const auto edge = codec.id + "-edge";
+        const auto name = nvcr::resolve_codec_name(edge);
+        expect(name.codec_id == codec.id && name.numerics_profile == "nvcr.fx.v2", edge + " is " + codec.id + " with nvcr.fx.v2");
+        expect(nvcr::resolve_codec_name(codec.id).numerics_profile.empty(), codec.id + " leaves the numerics open");
+        expect(!registry.find_codec(edge), edge + " is not a codec of its own");
+
+        const std::string backend = codec.id == "dcvc-uf" ? "dcvcuf" : "dcvcrt";
+        const auto any = engines / "profiles" / backend / "any", small = engines / "profiles" / backend / "edge";
+        write(any / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin"));
+        for (const auto& missing : {open(edge), open(codec.id, "nvcr.fx.v2")}) {
+            expect(!missing && missing.error().describe().find("nvcr-artifacts install") != std::string::npos &&
+                       missing.error().describe().find(backend + "-edge") != std::string::npos,
+                   edge + ": without its models the error says what to install");
+        }
+        write(small / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin", "nvcr.fx.v2"));
+        // An engine of TensorRT for this size, which must not be taken.
+        const auto plans = engines / "profiles" / backend / "qcif";
+        write(plans / "engine_manifest.json", "{}");
+        expect(finds(open(edge), codec.id, small, "nvcr.fx.v2"), edge + " finds its models and their provider");
+        expect(finds(open(edge, "nvcr.fx.v2"), codec.id, small, "nvcr.fx.v2"), edge + ": its own numerics may be named too");
+        fs::remove_all(plans);
+        expect(finds(open(codec.id), codec.id, any, "nvcr.fx.v1"), codec.id + " keeps the other models");
+
+        // A decoder passes the model ID and the numerics of the stream.
+        const auto id = codec.id == "dcvc-uf" ? codec.model : backend;
+        expect(finds(open(id, "nvcr.fx.v2"), codec.id, small, "nvcr.fx.v2"), id + ": a stream for nvcr.fx.v2 opens edge");
+        expect(finds(open(id, "nvcr.fx.v1"), codec.id, any, "nvcr.fx.v1"), id + ": a stream for nvcr.fx.v1 opens any");
+
+        for (const std::string numerics : {"nvcr.fx.v1", "native"}) {
+            const auto refused = open(edge, numerics);
+            expect(!refused && refused.error().code() == nvcr::ErrorCode::invalid_argument &&
+                       refused.error().describe().find(numerics) != std::string::npos,
+                   edge + " with " + numerics + " is an error");
+        }
+        auto other_provider = options(edge, {}, 176, 144);
+        other_provider.provider_id = "tensorrt";
+        const auto refused = nvcr::configuration_for(other_provider);
+        expect(!refused && refused.error().code() == nvcr::ErrorCode::invalid_argument &&
+                   refused.error().describe().find("cuda, not tensorrt") != std::string::npos,
+               edge + " with another provider is an error");
+
+        // A named directory goes before the installed one, and one for the other profile is refused.
+        const auto named = root / "edge-named" / backend, other = root / "edge-other" / backend;
+        for (const auto& [directory, numerics] : {std::pair{named, "nvcr.fx.v2"}, {other, "nvcr.fx.v1"}}) {
+            write(directory / "tables.bin", "tables");
+            write(directory / "cuda_manifest.json", manifest(codec.model, "any", "tables.bin", numerics));
+        }
+        expect(finds(open(edge, {}, named), codec.id, named, "nvcr.fx.v2"), edge + ": a named directory wins");
+        const char* variable = codec.id == "dcvc-uf" ? "NVCR_DCVCUF_BUNDLE" : "NVCR_ENGINE_DIR";
+        ::setenv(variable, named.c_str(), 1);
+        expect(finds(open(edge), codec.id, named, "nvcr.fx.v2"), edge + ": " + variable + " wins");
+        ::unsetenv(variable);
+        for (const auto& [numerics, directory] : {std::pair{"nvcr.fx.v2", other}, {"nvcr.fx.v1", named}}) {
+            const auto wrong = open(codec.id, numerics, directory);
+            expect(finds(wrong, codec.id, directory, numerics), codec.id + ": the directory is the one that was named");
+            const auto runtime = nvcr::Runtime::create(wrong.value());
+            expect(!runtime && runtime.error().code() == nvcr::ErrorCode::incompatible_version,
+                   codec.id + " under " + numerics + ": models for the other profile are refused");
+        }
+    }
+    for (const std::string name : {"mlvc-edge", "no-such-codec-edge", "-edge"}) {
+        const auto refused = open(name);
+        expect(nvcr::resolve_codec_name(name).numerics_profile.empty() && !refused &&
+                   refused.error().describe().find("codec " + name + " is not registered") != std::string::npos,
+               name + " is no codec");
+    }
+}
+
 void check_refusals(const fs::path& root) {
     const auto open = [&](std::string_view numerics) {
         nvcr::RuntimeConfiguration configuration;
@@ -265,6 +351,7 @@ int main(int argc, char* argv[]) {
     try {
         if (argc == 1) {
             check_selection(root);
+            check_edge(root);
             check_refusals(root);
         }
         for (int index = 1; index < argc; ++index) {

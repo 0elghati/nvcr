@@ -157,6 +157,9 @@ FX_V2_STAGES = ("p_encode", "p_display")
 # One archive per codec, in a release and a catalog of their own: installers refuse a whole engine
 # catalog if one entry has no GPU, CUDA and TensorRT version.
 CUDA_ASSET_RELEASE = "engine-assets-cuda"
+# The 8-bit models for small devices, <backend>-edge, are in another one of the same form: a catalog has an archive
+# per codec, and installers refuse one that lists a codec twice.
+CUDA_EDGE_ASSET_RELEASE = "engine-assets-cuda-edge"
 CUDA_CATALOG_SCHEMA = "nvcr.cuda-catalog.v1"
 
 # These filenames are part of the pinned DCVC-RT artifact contract. Keeping
@@ -1066,19 +1069,28 @@ def install_cuda_bundle(
     *,
     backend: str,
     engine_root: Path,
+    edge: bool = False,
 ) -> Path:
-    """Installs a codec's model files for the cuda provider, for every picture size and GPU."""
+    """Installs a codec's model files for the cuda provider, for every picture size and GPU. Its 8-bit models go next
+    to the normal ones."""
     entry = entries.get(backend)
+    name, directory, numerics = (
+        (f"{backend}-edge", "edge", CUDA_NUMERICS[1]) if edge else (backend, "any", CUDA_NUMERICS[0])
+    )
     if entry is None:
-        raise ValidationError(f"no {backend} model files are published for the cuda provider")
+        raise ValidationError(f"no {name} model files are published for the cuda provider")
     engine_root = engine_root.expanduser().resolve()
     with tempfile.TemporaryDirectory(prefix="nvcr-engine-install-") as temporary:
         bundle_root = download_bundle(entry, asset_urls, Path(temporary))
-        if load_json(bundle_root / CUDA_MANIFEST).get("model_profile_id") != entry["model_profile_id"]:
+        manifest = load_json(bundle_root / CUDA_MANIFEST)
+        if manifest.get("model_profile_id") != entry["model_profile_id"]:
             raise ValidationError(f"catalog and bundle identity differ: {entry['filename']}")
-        final = engine_root / "bundles" / backend / "cuda" / "any" / entry["sha256"]
+        if manifest.get("numerics_profile") != numerics:
+            raise ValidationError(
+                f"{entry['filename']} is for {manifest.get('numerics_profile')}, but {name} needs {numerics}")
+        final = engine_root / "bundles" / backend / "cuda" / directory / entry["sha256"]
         store_bundle(bundle_root, final)
-    link = engine_root / "profiles" / backend / "any"
+    link = engine_root / "profiles" / backend / directory
     atomic_symlink(final, link)
     return link
 
@@ -1214,7 +1226,7 @@ def install_command(arguments: list[str]) -> int:
         choices=("tensorrt", "cuda"),
         default=DEFAULT_PROVIDER,
         help="tensorrt: engines for this GPU, one per resolution profile; cuda: one set of model "
-             "files for nvcr.fx.v1 that serves every resolution and needs only the NVIDIA driver "
+             "files for exact numerics that serves every resolution and needs only the NVIDIA driver "
              "(default: %(default)s)",
     )
     parser.add_argument(
@@ -1225,7 +1237,13 @@ def install_command(arguments: list[str]) -> int:
         metavar="PROFILE",
         help="resolution profile(s) to install; may be repeated",
     )
-    parser.add_argument("--backend", default=os.environ.get("NVCR_BACKEND", "dcvcrt"))
+    parser.add_argument(
+        "--backend",
+        default=os.environ.get("NVCR_BACKEND", "dcvcrt"),
+        help=f"{', '.join(BACKEND_PROFILES)}; or, for the cuda provider, "
+             f"{', '.join(f'{name}-edge' for name in CUDA_TABLES)}: 8-bit models for small devices, "
+             "experimental (default: %(default)s)",
+    )
     parser.add_argument("--device-id", type=int, default=0)
     parser.add_argument("--repo", default=os.environ.get("NVCR_REPO", DEFAULT_REPOSITORY))
     parser.add_argument("--asset-release", default=os.environ.get("NVCR_ENGINE_ASSET_RELEASE"))
@@ -1233,11 +1251,16 @@ def install_command(arguments: list[str]) -> int:
     args = parser.parse_args(arguments)
     if args.backend in ("default", "dcvc_rt", "dcvc-rt"):
         args.backend = "dcvcrt"
+    cuda = args.provider == "cuda"
+    edge = args.backend.endswith("-edge") and args.backend.removesuffix("-edge") in CUDA_TABLES
+    if edge and not cuda:
+        raise ValidationError(f"{args.backend} runs with the cuda provider; add --provider cuda")
+    if edge:
+        args.backend = args.backend.removesuffix("-edge")
     if args.backend not in BACKEND_PROFILES:
         raise ValidationError(
             f"unsupported backend: {args.backend}; expected one of {', '.join(BACKEND_PROFILES)}"
         )
-    cuda = args.provider == "cuda"
     if cuda and args.backend not in CUDA_TABLES:
         raise ValidationError(f"the cuda provider does not run {args.backend}, only {', '.join(CUDA_TABLES)}")
     if cuda and args.profile:
@@ -1245,7 +1268,9 @@ def install_command(arguments: list[str]) -> int:
             "the cuda provider's model files serve every resolution; install them without --profile"
         )
     args.asset_release = args.asset_release or (
-        CUDA_ASSET_RELEASE if cuda else BACKEND_ASSET_RELEASES[args.backend]
+        CUDA_EDGE_ASSET_RELEASE if edge
+        else CUDA_ASSET_RELEASE if cuda
+        else BACKEND_ASSET_RELEASES[args.backend]
     )
     if (
         args.repo.count("/") != 1
@@ -1267,7 +1292,13 @@ def install_command(arguments: list[str]) -> int:
             )
         print(f"Detected {gpu_summary(gpu)}")
     api_url = f"https://api.github.com/repos/{args.repo}/releases/tags/{args.asset_release}"
-    release = github_request_json(api_url)
+    try:
+        release = github_request_json(api_url)
+    except ValidationError as error:
+        if edge and isinstance(error.__cause__, HTTPError) and error.__cause__.code == 404:
+            raise ValidationError(
+                f"no edge models are published yet: {args.repo} has no release {args.asset_release}") from error
+        raise
     release_assets = release.get("assets")
     if not isinstance(release_assets, list):
         raise ValidationError("GitHub engine release has no asset list")
@@ -1287,9 +1318,9 @@ def install_command(arguments: list[str]) -> int:
         catalog = load_json(catalog_path)
     if cuda:
         installed_at = install_cuda_bundle(
-            validate_cuda_catalog(catalog), asset_urls, backend=args.backend, engine_root=args.engine_root
+            validate_cuda_catalog(catalog), asset_urls, backend=args.backend, engine_root=args.engine_root, edge=edge
         )
-        print(f"Installed {args.backend} for every resolution: {installed_at}")
+        print(f"Installed {args.backend}{'-edge' if edge else ''} for every resolution: {installed_at}")
         return 0
     entries = validate_catalog(catalog, skip_unknown=True)
     try:

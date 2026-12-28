@@ -203,6 +203,12 @@ gh release upload engine-assets-cuda models/nvcr-engine-catalog.json
 upload the new archives next to the old ones, and then the catalog with `--clobber`. Do not
 replace or delete an archive. `upload-engine-assets.yml` refuses these archives.
 
+The [8-bit models](spec/cuda-bundle.md#8-bit-models) of `dcvcrt-edge` and `dcvcuf-edge` have a release of
+their own, `engine-assets-cuda-edge`, made in the same way from `bundles/dcvcrt-edge` and
+`bundles/dcvcuf-edge` in another output directory. `cuda_catalog.py` refuses to mix both kinds. **It does not
+exist yet:** publishing a stream or a model for `nvcr.fx.v2` freezes that profile, so decide that first.
+Until then `nvcr-artifacts` says that no edge models are published.
+
 ## Engine catalog admission gate
 
 Before an engine archive enters the catalog:

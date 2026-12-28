@@ -97,7 +97,8 @@ void usage(std::ostream& out) {
         << "      --width N             Raw input width (encode only)\n"
         << "      --height N            Raw input height (encode only)\n"
         << "      --backend NAME        Installed backend selector (default: NVCR_BACKEND or default)\n"
-        << "      --codec ID            Codec adapter id, see: nvcr codec list (default: dcvc-rt)\n"
+        << "      --codec ID            Codec, see: nvcr codec list (default: dcvc-rt; decode: that of\n"
+        << "                            the stream)\n"
         << "      --provider ID         Execution provider id (default: tensorrt or cuda, by the\n"
         << "                            engine directory's manifest; mlvc: onnxruntime-cpu)\n"
         << "      --engine-profile NAME Installed engine profile, for example 720p\n"
@@ -183,19 +184,29 @@ int codec_list_command() {
     for (const auto& codec : codecs) {
         std::cout << "  " << codec.descriptor.id << " ("
                   << codec.descriptor.display_name << ")\n";
+        const auto edge = codec.descriptor.id + "-edge";
+        if (!nvcr::resolve_codec_name(edge).numerics_profile.empty()) {
+            std::cout << "  " << edge << " (" << codec.descriptor.display_name
+                      << ", 8-bit models for small devices, experimental)\n";
+        }
     }
     return 0;
 }
 
 int codec_describe_command(std::string_view codec_id) {
     nvcr::register_builtin_components();
-    const auto entry = nvcr::runtime::Registry::instance().find_codec(codec_id);
+    const auto name = nvcr::resolve_codec_name(codec_id);
+    const auto entry = nvcr::runtime::Registry::instance().find_codec(name.codec_id);
     if (!entry) {
         std::cerr << "nvcr: unknown codec: " << codec_id << '\n';
         return 1;
     }
-    std::cout << "Codec: " << entry->descriptor.id << "\n"
-              << "  name: " << entry->descriptor.display_name << "\n"
+    std::cout << "Codec: " << entry->descriptor.id << "\n";
+    if (!name.numerics_profile.empty()) {
+        std::cout << "  selected by " << codec_id << ": numerics " << name.numerics_profile
+                  << ", 8-bit models for small devices, experimental\n";
+    }
+    std::cout << "  name: " << entry->descriptor.display_name << "\n"
               << "  api version: " << entry->descriptor.api_version << "\n"
               << "  supports intra: "
               << (entry->capabilities.supports_intra ? "yes" : "no") << "\n"
@@ -248,8 +259,10 @@ int provider_describe_command(std::string_view provider_id) {
 
 int compatibility_check_command(std::string_view codec_id, std::string_view provider_id) {
     nvcr::register_builtin_components();
-    const bool ok =
-        nvcr::runtime::Registry::instance().compatible(codec_id, provider_id);
+    const auto name = nvcr::resolve_codec_name(codec_id);
+    // The edge models are programs for the cuda provider alone.
+    const bool ok = nvcr::runtime::Registry::instance().compatible(name.codec_id, provider_id) &&
+        (name.numerics_profile.empty() || provider_id == "cuda");
     if (ok) {
         std::cout << "compatible: codec '" << codec_id << "' with provider '"
                   << provider_id << "'\n";
@@ -461,7 +474,7 @@ bool parse_options(int argc, char* argv[], Options& options) {
     if (const char* codec = std::getenv("NVCR_CODEC")) {
         if (*codec != '\0' && options.codec_id.empty()) options.codec_id = codec;
     }
-    if (options.codec_id.empty()) options.codec_id = "dcvc-rt";
+    if (options.codec_id.empty() && options.command == Command::encode) options.codec_id = "dcvc-rt";
     if (const char* backend = std::getenv("NVCR_BACKEND")) {
         if (*backend != '\0' && options.backend == "default") options.backend = backend;
     }
@@ -605,7 +618,6 @@ void apply_common_options(const Options& options, nvcr::RuntimeConfiguration& co
     configuration.codec.intra_qp = options.qp;
     if (options.gop_size_set) configuration.codec.gop_size = options.gop_size;
     configuration.provider.enable_profiling = options.profile;
-    if (!options.numerics_profile.empty()) configuration.codec.numerics_profile = options.numerics_profile;
     configuration.codec.kept_states = options.kept_states;
     configuration.runtime.log_level =
         options.verbose ? nvcr::LogLevel::info : nvcr::LogLevel::warning;
@@ -616,14 +628,20 @@ nvcr::Result<nvcr::Runtime> create_runtime(
     nvcr::register_builtin_components();
     auto configuration = nvcr::configuration_for(
         {options.codec_id, options.provider_id, options.engine_dir, options.engine_profile,
-         options.backend, width, height});
+         options.backend, width, height, options.numerics_profile});
     if (!configuration) return configuration.error();
     if (options.verbose) {
         std::cout << "Using engine bundle: "
                   << configuration.value().artifacts.intra_engine_path << '\n';
     }
     apply_common_options(options, configuration.value());
-    return nvcr::Runtime::create(configuration.value());
+    auto runtime = nvcr::Runtime::create(configuration.value());
+    if (const auto& numerics = configuration.value().codec.numerics_profile;
+        runtime && options.command == Command::encode && nvcr::numerics::is_draft(numerics)) {
+        std::cerr << "nvcr: warning: " << numerics << " is a draft, and the format of this stream can still change; "
+                  << "it may not play with another NVCR version\n";
+    }
+    return runtime;
 }
 
 // Opt-in measurement synchronization does not change production execution policy.
@@ -886,6 +904,7 @@ int decode(const Options& options) {
     std::uint32_t encoded_width = 0;
     std::uint32_t encoded_height = 0;
     Options decode_options = options;
+    if (options.codec_id.empty()) decode_options.codec_id = "dcvc-rt";
     if (nvcr::AccessUnitIO::has_magic(packet->data())) {
         auto access_unit = nvcr::AccessUnitIO::deserialize(packet->data());
         if (!access_unit) {
@@ -894,6 +913,7 @@ int decode(const Options& options) {
         }
         encoded_width = access_unit.value().width;
         encoded_height = access_unit.value().height;
+        if (options.codec_id.empty()) decode_options.codec_id = access_unit.value().model_id;
         decode_options.kept_states = nvcr::kept_states(access_unit.value());
         // A stream with exact numerics names its profile; the decoder adopts it.
         for (const auto& section : access_unit.value().sections) {

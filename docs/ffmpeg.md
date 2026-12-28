@@ -12,7 +12,8 @@ nvcr-ffmpeg -i output.mkv -c:v h264_nvenc playable.mp4
 Files made with the defaults, DCVC-RT in exact mode, go on playing with every later NVCR, and
 so do those of DCVC-UF (formats: [DCVC-RT](spec/dcvc-rt-v1.md), [DCVC-UF](spec/dcvc-uf-v1.md)).
 Exact mode is made for playing them on another GPU model ([what is tested](compatibility.md)).
-MLVC and native mode can still change, and FFmpeg warns when you use them.
+MLVC, native mode and the 8-bit models (`dcvc-rt-edge`, `dcvc-uf-edge`) can still change, and FFmpeg
+warns when you use them.
 
 The wrapper is experimental. It works with FFmpeg 8.1.2 and Matroska on Linux; nothing
 else has been tested. Files need an FFmpeg with NVCR in it to play. Test results: [DCVC-RT](../evidence/ffmpeg-matroska-rtx4070-20261223.md),
@@ -22,6 +23,7 @@ else has been tested. Files need an FFmpeg with NVCR in it to play. Test results
 |---|---|---|---|
 | `dcvc-rt` (default) | Installed model files, or `-engine_dir` | 1920x1080 | One picture each |
 | `dcvc-uf` | `-engine_dir`, `NVCR_DCVCUF_BUNDLE`, or the installed directory for the `cuda` provider | Set by the bundle | A keyframe, then groups of up to eight pictures |
+| `dcvc-rt-edge`, `dcvc-uf-edge` | The installed [8-bit models for small devices](cli.md#8-bit-models-for-small-devices), or `-engine_dir`. Experimental; not published yet | As without `-edge` | As without `-edge` |
 | `mlvc` | `-engine_dir` or `NVCR_ENGINE_DIR`; add `-provider tensorrt` to run on the GPU | 960x544 with Microsoft's bundles | One picture each |
 
 A file says which codec it needs, so decoding takes only the engine options.
@@ -77,7 +79,7 @@ LGPL 2.1+ license, not NVCR's MIT license.
 | `-b:v RATE` | encoder | Bits per second to keep to instead of a QP, e.g. `2M`. An application can change `bit_rate` at any time |
 | `-force_key_frames` | encoder | Extra keyframes, as with other encoders. Each starts a new GOP |
 | `-g N` | encoder | Keyframe distance. Default 32; for MLVC, the bundle's own (1024 for MLVC-S). For DCVC-UF, N is 1 or a multiple of 8 and counts the pictures after the keyframe |
-| `-numerics` | encoder | `nvcr.fx.v1`: exact arithmetic, for decoding on a different GPU model; the default for DCVC-RT and DCVC-UF, not for MLVC. `native`: for this GPU model and engine only; can be faster. The decoder reads it from the stream |
+| `-numerics` | encoder | `nvcr.fx.v1`: exact arithmetic, for decoding on a different GPU model; the default for `dcvc-rt` and `dcvc-uf`, not for MLVC. The `-edge` names have `nvcr.fx.v2` and take no other. `native`: for this GPU model and engine only; can be faster. The decoder reads it from the stream |
 | `-engine_dir DIR` | both | Engine bundle |
 | `-provider ID` | both | What runs the engine. Default: the codec's own; for MLVC, ONNX Runtime on the CPU |
 

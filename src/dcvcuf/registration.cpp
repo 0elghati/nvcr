@@ -94,14 +94,15 @@ void register_execution_provider() {
 }
 
 Result<RuntimeConfiguration> runtime_configuration(
-    std::filesystem::path bundle, const std::filesystem::path& engine_root) {
+    std::filesystem::path bundle, const std::filesystem::path& engine_root, std::string_view numerics_profile) {
+    const bool edge = numerics_profile == numerics::fx_v2;
     if (bundle.empty()) {
         if (const char* value = std::getenv(kBundleEnvironment))
             bundle = value;
     }
     if (bundle.empty() && !engine_root.empty()) {
         // Programs serve every picture size. TensorRT engines do not, so those must be named.
-        const auto programs = engine_root / "profiles" / "dcvcuf" / "any";
+        const auto programs = engine_root / "profiles" / "dcvcuf" / (edge ? "edge" : "any");
         if (provider::has_manifest(programs, provider::cuda_manifest)) bundle = programs;
     }
     // A bundle with a manifest names its provider; the native one is a single file.
@@ -112,8 +113,10 @@ Result<RuntimeConfiguration> runtime_configuration(
         return Error(
             ErrorCode::missing_artifact,
             std::string("DCVC-UF needs an engine directory or ") + kBundleEnvironment +
-                "; install one: nvcr-artifacts install --backend dcvcuf " +
-                (runtime::Registry::instance().find_provider("tensorrt") ? "--profile 1080p" : "--provider cuda"),
+                "; install one: nvcr-artifacts install --backend " +
+                (edge ? "dcvcuf-edge --provider cuda"
+                 : runtime::Registry::instance().find_provider("tensorrt") ? "dcvcuf --profile 1080p"
+                                                                           : "dcvcuf --provider cuda"),
             "dcvcuf");
     }
     RuntimeConfiguration configuration;

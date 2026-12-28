@@ -15,4 +15,8 @@ inline constexpr std::string_view fx_v2 = "nvcr.fx.v2";  // also runs the progra
 // Whether the normative stages are programs of NVCR's own fixed-point operations.
 [[nodiscard]] constexpr bool is_fx(std::string_view profile) noexcept { return profile == fx_v1 || profile == fx_v2; }
 
+// Whether the profile's arithmetic can still change (docs/spec/numerics-fx-v2.md). Another version may then not decode
+// its streams.
+[[nodiscard]] constexpr bool is_draft(std::string_view profile) noexcept { return profile == fx_v2; }
+
 }  // namespace nvcr::numerics

@@ -137,8 +137,10 @@ static av_cold int nvcr_close_codec(AVCodecContext *avctx)
 static av_cold int nvcr_encode_init(AVCodecContext *avctx)
 {
     NVCRContext *s = avctx->priv_data;
-    /* Only its files play with every later NVCR, and on every device with the profile. MLVC does not have it. */
-    const char *numerics = s->numerics ? s->numerics : !strncmp(s->codec, "dcvc-", 5) ? "nvcr.fx.v1" : NULL;
+    /* Only its files play with every later NVCR, and on every device with the profile. MLVC does not have it, and the
+     * names that end in -edge stand for another one. */
+    const char *numerics = s->numerics ? s->numerics :
+                           !strcmp(s->codec, "dcvc-rt") || !strcmp(s->codec, "dcvc-uf") ? "nvcr.fx.v1" : NULL;
     const uint8_t *header;
     size_t size;
     nvcr_status status;
@@ -158,7 +160,7 @@ static av_cold int nvcr_encode_init(AVCodecContext *avctx)
         return nvcr_error(avctx, status, nvcr_last_error(s->nvcr));
     if (!size) {
         av_log(avctx, AV_LOG_WARNING, "The format of this stream can still change. It may not play with "
-               "another NVCR version%s.\n", numerics && numerics[0] && strcmp(numerics, "native") ? "" : " or GPU model");
+               "another NVCR version or, with native numerics, on another GPU model.\n");
         return 0;
     }
     if (!(avctx->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE)))
@@ -253,11 +255,12 @@ static void nvcr_encode_flush(AVCodecContext *avctx)
 
 #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
 static const AVOption encoder_options[] = {
-    { "nvcr_codec", "Neural codec: dcvc-rt, dcvc-uf or mlvc", OFFSET(codec),
+    { "nvcr_codec", "Neural codec: dcvc-rt, dcvc-uf or mlvc; dcvc-rt-edge or dcvc-uf-edge: "
+      "8-bit models for small devices, experimental", OFFSET(codec),
       AV_OPT_TYPE_STRING, { .str = "dcvc-rt" }, 0, 0, VE },
     { "qp", "Quantization parameter; higher means better quality", OFFSET(qp),
       AV_OPT_TYPE_INT, { .i64 = 32 }, 0, 63, VE },
-    { "numerics", "nvcr.fx.v1: exact, for every supported device (default for dcvc-rt); "
+    { "numerics", "nvcr.fx.v1: exact, for every supported device (default for dcvc-rt and dcvc-uf); "
       "native: for this GPU model and engine alone", OFFSET(numerics), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
     COMMON_OPTIONS(VE),
     { NULL },

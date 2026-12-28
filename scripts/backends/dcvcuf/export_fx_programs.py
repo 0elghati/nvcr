@@ -140,7 +140,11 @@ def p_prior(e, net, entropy):
     temporal = e.run(net.temporal_prior_encoder.conv,
                      e.mul(memory, e.param_row(qp, net.q_feature, "q_feature"), fw, "mul_q_feature"))
     hier = p.node("crop_like", [e.run(net.hyper_decoder.conv, z), ref], 256, "crop")
-    params = e.run(net.y_prior_fusion.conv, e.concat(hier, temporal, "cat"))
+    prior_outputs(e, net, entropy, e.run(net.y_prior_fusion.conv, e.concat(hier, temporal, "cat")))
+
+
+def prior_outputs(e, net, entropy, params):
+    p, fa = e.p, e.fa
     p.output(e.clamp(e.slice(params, 0, 256, "q_dec"), 2 ** (fa - 1), 2 ** 31 - 1, "q_dec_min"), "q_dec")
     table, _ = index_table(entropy["index_edges"], entropy["skip_threshold"])
     p.output(p.node("sat_table", [e.slice(params, 256, 512, "scales")], 256, "index",
@@ -250,7 +254,7 @@ def main():
             build(Emitter(program, cfg, names, cfg["input_shifts"], delta), nets[tag], entropy)
             program.write(args.output_dir)
             print(f"{stage}: {len(program.nodes)} nodes, {len(program.data)} bytes")
-    (args.output_dir / "fx_entropy.json").write_text(json.dumps(entropy, indent=1) + "\n")
+    (args.output_dir / "fx_entropy.json").write_text(json.dumps(entropy, indent=1) + "\n", newline="\n")
 
 
 if __name__ == "__main__":

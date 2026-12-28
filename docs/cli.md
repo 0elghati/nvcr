@@ -37,6 +37,9 @@ has the experimental `cuda` provider, which needs no TensorRT. The provider
 description reports the TensorRT version compiled into that build; do not infer
 it from an example or image name.
 
+`dcvc-rt-edge` and `dcvc-uf-edge` are names for the same codecs with
+[8-bit models for small devices](#8-bit-models-for-small-devices). These commands take them too.
+
 The compatibility command checks only that the registered IDs can be paired.
 It does not query a GPU, select or validate a bundle, compare CUDA/TensorRT
 versions, or deserialize an engine. Catalog compatibility is evaluated by
@@ -76,6 +79,28 @@ This installs one [directory per codec](spec/cuda-bundle.md) for every picture s
 NVIDIA GPU from Ampere on, so there is no `--profile`. It needs the NVIDIA driver, not CUDA or
 TensorRT. In the packages without TensorRT (`linux-x86_64-cuda`, `linux-aarch64-cuda`) `cuda` is the default.
 
+### 8-bit models for small devices
+
+`dcvc-uf-edge` and `dcvc-rt-edge` are DCVC-UF and DCVC-RT with 8-bit models, which small GPUs run
+about twice as fast ([measurements](../evidence/fx-v2-orin-20261226.md)). They need the `cuda`
+provider and are **experimental: no models are published yet**, and streams made with them may not
+play with another NVCR version, because their numerics profile
+[`nvcr.fx.v2`](spec/numerics-fx-v2.md) is a draft. `nvcr encode` warns about that.
+
+```bash
+nvcr-artifacts install --provider cuda --backend dcvcuf-edge  # and dcvcrt-edge
+```
+
+Until they are published, this command says so. [Build them](spec/cuda-bundle.md#8-bit-models)
+instead. They go into `profiles/<codec>/edge`, next to the normal models in `any`, and both can be
+installed at the same time:
+
+- **Encode** takes the models of the name: `nvcr encode --codec dcvc-uf-edge ...`. Another
+  `--numerics` or `--provider` is an error.
+- **Decode** takes the models that the stream was made with, so it needs no name.
+- `--engine-dir` and the environment variables still go before the installed models. A directory with
+  the other kind of models is refused before the first picture.
+
 ### Inspect and validate
 
 `inspect` reports the installed manifest without running a TensorRT plan.
@@ -104,7 +129,8 @@ The manifest in the directory selects the provider: `engine_manifest.json` means
 build has it, unless `--provider cuda` asks otherwise. A
 [directory for `cuda`](spec/cuda-bundle.md) serves every picture size; in a collection it
 is `profiles/dcvcrt/any`, used when there is no engine for the size or no TensorRT, or
-`profiles/dcvcuf/any`.
+`profiles/dcvcuf/any`. For `nvcr.fx.v2` it is `profiles/dcvcrt/edge` or `profiles/dcvcuf/edge`, also when
+there is an engine for the size.
 
 Within a collection, installed profiles live under
 `profiles/dcvcrt/<profile>`. Dimensions map to `qcif`, `cif`, exact
@@ -152,6 +178,9 @@ decode with `--engine-dir` or `NVCR_DCVCUF_BUNDLE`. Without `--numerics`, encode
 `720p` and `1080p` engines and smaller than 320x240 on the `360p` engine, because such
 files might not decode. Use an engine closer to the picture size, or `--numerics nvcr.fx.v1`.
 
+`--codec dcvc-uf-edge` and `--codec dcvc-rt-edge` select the experimental
+[8-bit models for small devices](#8-bit-models-for-small-devices).
+
 `--codec mlvc` selects the experimental MLVC codec. It needs `--engine-dir`
 pointing at an extracted MLVC ONNX bundle and defaults to `--provider
 onnxruntime-cpu`. Without `--gop-size` it keeps the bundle's own I period. See
@@ -180,7 +209,8 @@ nvcr decode \
   --quality-metrics nvcr-example/input.yuv
 ```
 
-Decode reads dimensions from the first access unit and rejects resolution
+Without `--codec`, decode takes the codec from the first access unit, as it always takes the
+numerics profile. It also reads the dimensions there and rejects resolution
 changes in raw output. The quality option reports per-plane and weighted YUV
 PSNR against a raw reference with matching frames and dimensions.
 
