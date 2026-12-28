@@ -1,4 +1,4 @@
-// rescale of nvcr.fx.v2, between tensors of any form.
+// rescale of nvcr.fx.v2, between tensors of any form. Results near a border between two numbers are computed again, exactly.
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "tensors.glsl"
@@ -11,6 +11,16 @@ layout(push_constant) uniform Push {
     int zero;
 } push;
 
+const float ULP = 5.9604645e-8;
+
+int exactly(int x, uint factor, uint constant) {
+    const uint v = fuse(to_float(x), factor, constant);
+    if (push.to == BYTES) return to_byte(v);
+    if (push.to == WIDE) return to_wide(v);
+    const uint most = 0x4A7FFFFCu;  // 4194303: as far as the integers around 1.5 2^23 reach
+    return int(fuse((v & SIGN) | min(v & ~SIGN, most), ONE, WHOLE) - WHOLE);
+}
+
 void main() {
     const int place = int(gl_GlobalInvocationID.x), at_once = channels_at_once(push.to), first = int(gl_WorkGroupID.y) * at_once;
     if (place >= push.places) return;
@@ -18,18 +28,35 @@ void main() {
     [[dont_unroll]] for (int k = 0; k < at_once && first + k < push.channels; ++k) {
         const int at = push.parameters + (first + k) * 2 + place * push.zero;
         const uint factor = table[at], constant = table[at + 1];
-        [[dont_unroll]] for (int i = 0; i < 4; ++i) {
-            const int x = read_a(push.from, push.x, first + k, place, i);
-            const uint v = fuse(to_float(push.from == WIDE ? 16 * x : x), factor, constant);
-            int result;
-            if (push.to == BYTES) result = to_byte(v);
-            else if (push.to == WIDE) result = to_wide(v);
-            else {
-                const uint most = 0x4A7FFFFCu;  // 4194303: as far as the integers around 1.5 2^23 reach
-                result = int(fuse((v & SIGN) | min(v & ~SIGN, most), ONE, WHOLE) - WHOLE);
-            }
-            make(push.to, k, i, result);
+        ivec4 x;
+        [[unroll]] for (int i = 0; i < 4; ++i) x[i] = read_a(push.from, push.x, first + k, place, i);
+        if (push.from == WIDE) x *= 16;
+        // The GPU's v is within (8 v + 5 constant) u of the profile's, where 2 u bounds the error of one operation.
+        const vec4 v = fma(vec4(x), vec4(uintBitsToFloat(factor)), vec4(uintBitsToFloat(constant)));
+        vec4 t, middle;  // of the interval that gives the same number, which is 1 wide
+        ivec4 made4;
+        float range;
+        if (push.to == WIDE) {
+            // Sixteenths are cut off after rounding to them: the whole part of (65279 v + 1/2) / 16.
+            range = 4080.0;
+            t = fma(clamp(v, 0.0, 1.0), vec4(4079.9375), vec4(0.03125));
+            middle = floor(t) + 0.5;
+            made4 = ivec4(floor(t)) - 2032;
+        } else {
+            range = push.to == BYTES ? 255.0 : 1.0;
+            t = push.to == BYTES ? clamp(v, 0.0, 1.0) * 255.0 : clamp(v, -4194303.0, 4194303.0);
+            middle = roundEven(t);
+            made4 = ivec4(middle) - (push.to == BYTES ? 128 : 0);
         }
+        const vec4 off = abs(t - middle), error = fma(abs(t), vec4(18.0 * ULP), vec4((5.5 * range * abs(uintBitsToFloat(constant)) + 8.0) * ULP));
+        uint close = 0u;
+        [[unroll]] for (int i = 0; i < 4; ++i) close |= uint(!(off[i] < 0.5 - error[i])) << i;
+        [[dont_unroll]] while (close != 0u) {
+            const int i = findLSB(close);
+            close &= close - 1u;
+            made4[i] = exactly(x[i], factor, constant);
+        }
+        [[unroll]] for (int i = 0; i < 4; ++i) make(push.to, k, i, made4[i]);
     }
     write(push.to, push.y_view, first, push.channels, place);
 }
