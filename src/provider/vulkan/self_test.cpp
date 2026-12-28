@@ -90,6 +90,8 @@ fx::Program make(Maker& m) {
     m.gemm8(bytes, 64, 32, Type::wide, false, 1, {wide, added});
     m.gemm8(wide, 32, 7, Type::byte, false, 1, {});
     m.gemm8(bytes, 64, 7, Type::int32, false, 1, {});
+    m.gemm8(wide, 32, 32, Type::byte, false, 1, {});
+    m.gemm8(wide, 32, 32, Type::int32, false, 1, {});
     fx::Node filter;
     filter.op = Op::depthwise8;
     for (int k = 0; k < 9 * 64; ++k) filter.depthwise8.weights.push_back(static_cast<std::int8_t>(m.between(-128, 127)));

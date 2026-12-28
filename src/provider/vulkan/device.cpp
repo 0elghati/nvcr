@@ -18,7 +18,7 @@ Error unavailable(std::string message) { return Error(ErrorCode::dependency_unav
 // The bindings of set 1 that are uniform buffers, and their sizes in the shaders.
 constexpr std::size_t window_bytes = 65536;
 
-bool is_quick(Shader shader) { return shader <= Shader::quick_wide2; }
+bool is_quick(Shader shader) { return shader <= Shader::quick_last_numbers; }
 bool has_layer(Shader shader) { return shader <= Shader::fix_wide2; }
 
 }  // namespace
@@ -82,7 +82,7 @@ Result<std::shared_ptr<Device>> Device::open(std::int32_t index) {
 Device::~Device() {
     if (handle != VK_NULL_HANDLE) {
         static_cast<void>(vk.DeviceWaitIdle(handle));
-        for (const auto& pipeline : pipelines_) {
+        for (const auto& [kind, pipeline] : pipelines_) {
             if (pipeline.handle != VK_NULL_HANDLE) vk.DestroyPipeline(handle, pipeline.handle, nullptr);
         }
         for (auto layout : {general_layout_, quick_layout_}) {
@@ -256,7 +256,8 @@ Result<void> Device::initialize(std::int32_t index) {
     return {};
 }
 
-Result<Pipeline> Device::compile(Shader shader) const {
+Result<Pipeline> Device::compile(Kind kind) const {
+    const auto shader = kind.shader;
     const auto code = shader_code(shader);
     VkShaderModuleCreateInfo source{};
     source.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -275,34 +276,43 @@ Result<Pipeline> Device::compile(Shader shader) const {
     info.stage.module = module;
     info.stage.pName = "main";
     info.layout = made.layout;
+    const VkSpecializationMapEntry entry{0, 0, sizeof kind.steps};
+    const VkSpecializationInfo constants{1, &entry, sizeof kind.steps, &kind.steps};
+    if (kind.steps != 0) info.stage.pSpecializationInfo = &constants;
     const auto status = vk.CreateComputePipelines(handle, VK_NULL_HANDLE, 1, &info, nullptr, &made.handle);
     vk.DestroyShaderModule(handle, module, nullptr);
     if (status != VK_SUCCESS) return error("vkCreateComputePipelines (shader " + std::to_string(static_cast<int>(shader)) + ")", status);
     return made;
 }
 
-Result<void> Device::prepare(std::span<const Shader> shaders) {
+Pipeline Device::pipeline(Kind kind) const {
     const std::scoped_lock lock(pipeline_mutex_);
-    std::vector<Shader> wanted;
-    for (const auto shader : shaders) {
-        if (pipeline(shader).handle == VK_NULL_HANDLE && (quick_ || !has_layer(shader)) &&
-            std::find(wanted.begin(), wanted.end(), shader) == wanted.end()) {
-            wanted.push_back(shader);
+    const auto found = pipelines_.find(kind);
+    return found == pipelines_.end() ? Pipeline{} : found->second;
+}
+
+Result<void> Device::prepare(std::span<const Kind> kinds) {
+    std::vector<Kind> wanted;
+    for (const auto kind : kinds) {
+        if (pipeline(kind).handle == VK_NULL_HANDLE && (quick_ || !has_layer(kind.shader)) &&
+            std::find(wanted.begin(), wanted.end(), kind) == wanted.end()) {
+            wanted.push_back(kind);
         }
     }
     // The ones that take a compiler longest come first.
-    std::stable_partition(wanted.begin(), wanted.end(), is_quick);
-    std::vector<Result<void>> done(wanted.size());
+    std::stable_partition(wanted.begin(), wanted.end(), [](Kind kind) { return is_quick(kind.shader); });
+    std::vector<Result<Pipeline>> made(wanted.size(), Pipeline{});
     deterministic::parallel_for(static_cast<std::int32_t>(wanted.size()), [&](std::int32_t item) {
         const auto at = static_cast<std::size_t>(item);
-        auto made = compile(wanted[at]);
-        if (made) pipelines_[static_cast<std::size_t>(wanted[at])] = made.value();
-        else done[at] = made.error();
+        made[at] = compile(wanted[at]);
     });
-    for (const auto& each : done) {
-        if (!each) return each;
+    Result<void> done;
+    const std::scoped_lock lock(pipeline_mutex_);
+    for (std::size_t k = 0; k < wanted.size(); ++k) {
+        if (!made[k]) done = made[k].error();
+        else if (!pipelines_.emplace(wanted[k], made[k].value()).second) vk.DestroyPipeline(handle, made[k].value().handle, nullptr);  // another thread's is there
     }
-    return {};
+    return done;
 }
 
 Result<std::shared_ptr<Buffer>> Device::allocate(std::size_t bytes, bool host) {

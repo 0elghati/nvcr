@@ -13,8 +13,6 @@ const int ENTRY = 1 + BR / 4;
 layout(push_constant) uniform Push {
     int slot;        // of this layer in the headers
     int places;
-    int steps;       // inputs / 4
-    int per;         // blocks of rows in a window of weights
     int x_first, x_count;    // channels / 4 of the memory a tensor lies in: its first one, and all
     int y_first, y_count;
     int a_first, a_count;    // residuals

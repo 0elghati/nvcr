@@ -45,10 +45,17 @@ struct Functions final {
 
 enum class Shader : std::uint8_t {
     quick_curve1, quick_curve2, quick_curve4, quick_wide0, quick_wide1, quick_wide2,  // gemm8, and in the same order
+    quick_last_bytes, quick_last_numbers,                                              // that need no second pass
     fix_curve1, fix_curve2, fix_curve4, fix_wide0, fix_wide1, fix_wide2,              // what those were not sure about
     plain, depthwise8, rescale, digits, gemm, depthwise3x3, integers, move, host_load, host_store,
 };
 inline constexpr std::size_t shader_count = static_cast<std::size_t>(Shader::host_store) + 1U;
+// What a pipeline is made for. A quick shader is much faster if the compiler knows how many inputs a layer has.
+struct Kind final {
+    Shader shader{};
+    std::int32_t steps{0};  // inputs / 4 for the quick shaders, else 0
+    auto operator<=>(const Kind&) const = default;
+};
 
 inline constexpr std::size_t alignment = 256;     // no device asks for more
 inline constexpr std::uint32_t tensor_slots = 12;  // bindings of set 0; one of them is the texel buffer
@@ -107,8 +114,8 @@ public:
 
     [[nodiscard]] Result<std::shared_ptr<Buffer>> allocate(std::size_t bytes, bool host);
     // Compiles what is not compiled yet, side by side.
-    [[nodiscard]] Result<void> prepare(std::span<const Shader> shaders);
-    [[nodiscard]] const Pipeline& pipeline(Shader shader) const { return pipelines_[static_cast<std::size_t>(shader)]; }
+    [[nodiscard]] Result<void> prepare(std::span<const Kind> kinds);
+    [[nodiscard]] Pipeline pipeline(Kind kind) const;
     [[nodiscard]] VkDescriptorSetLayout tensor_layout() const noexcept { return tensor_layout_; }
     [[nodiscard]] VkDescriptorSetLayout layer_layout() const noexcept { return layer_layout_; }
     [[nodiscard]] std::uint32_t queue_family() const noexcept { return family_; }
@@ -123,7 +130,7 @@ public:
 private:
     Device() = default;
     [[nodiscard]] Result<void> initialize(std::int32_t index);
-    [[nodiscard]] Result<Pipeline> compile(Shader shader) const;
+    [[nodiscard]] Result<Pipeline> compile(Kind kind) const;
 
     void* library_{nullptr};
     VkInstance instance_{};
@@ -135,12 +142,12 @@ private:
     std::uint32_t family_{0};
     VkQueue queue_{};
     std::mutex queue_mutex_;
-    std::mutex pipeline_mutex_;
+    mutable std::mutex pipeline_mutex_;
     VkDescriptorSetLayout tensor_layout_{};
     VkDescriptorSetLayout layer_layout_{};
     VkPipelineLayout general_layout_{};
     VkPipelineLayout quick_layout_{};
-    std::array<Pipeline, shader_count> pipelines_{};
+    std::map<Kind, Pipeline> pipelines_;
 };
 
 [[nodiscard]] std::span<const std::uint32_t> shader_code(Shader shader);

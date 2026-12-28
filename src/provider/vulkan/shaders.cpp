@@ -23,6 +23,12 @@ constexpr std::uint32_t quick_wide1[] =
 constexpr std::uint32_t quick_wide2[] =
 #include "quick_wide2.inc"
     ;
+constexpr std::uint32_t quick_last_bytes[] =
+#include "quick_last_bytes.inc"
+    ;
+constexpr std::uint32_t quick_last_numbers[] =
+#include "quick_last_numbers.inc"
+    ;
 constexpr std::uint32_t fix_curve1[] =
 #include "fix_curve1.inc"
     ;
@@ -77,7 +83,7 @@ constexpr std::uint32_t host_store[] =
 std::span<const std::uint32_t> shader_code(Shader shader) {
     static const std::array<std::span<const std::uint32_t>, shader_count> all{
         quick_curve1, quick_curve2, quick_curve4, quick_wide0, quick_wide1, quick_wide2,
-        fix_curve1, fix_curve2, fix_curve4, fix_wide0, fix_wide1, fix_wide2,
+        quick_last_bytes, quick_last_numbers, fix_curve1, fix_curve2, fix_curve4, fix_wide0, fix_wide1, fix_wide2,
         plain, depthwise8, rescale, digits, gemm, depthwise3x3, integers, move, host_load, host_store};
     return all[static_cast<std::size_t>(shader)];
 }

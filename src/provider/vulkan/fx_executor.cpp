@@ -16,7 +16,7 @@ using fx::Type;
 constexpr std::string_view subsystem = "vulkan.fx";
 constexpr std::size_t none = std::numeric_limits<std::size_t>::max();
 constexpr int block_rows = 16;          // rows of weights that lie together, of nvcr.fx.v2
-constexpr int most_rows = 4096;         // that the uniform buffers of gemm8_quick.comp have room for
+constexpr int most_rows = 4096;         // that the uniform buffers of the quick shaders have room for
 constexpr int most_inputs = 4096;       // of which a window holds a block
 constexpr std::size_t window_bytes = 65536;
 constexpr std::uint64_t work_at_once = 8'000'000'000;  // products, after which the GPU can do something else
@@ -33,10 +33,15 @@ std::uint32_t bits(float v) { return std::bit_cast<std::uint32_t>(v); }
 struct Channels final { std::int32_t first{0}, count{0}; };  // where a tensor is in the channels of its memory
 
 struct QuickPush final {
-    std::int32_t slot, places, steps, per;
+    std::int32_t slot, places;
     Channels x, y, a, b;  // in fours of channels
     std::int32_t ratios_b, capacity, zero;
     std::uint32_t slope;
+};
+struct LastPush final {
+    std::int32_t places, lower;
+    Channels x, y;
+    std::int32_t zero;
 };
 struct PlainPush final {
     Channels x, y, first, second;
@@ -80,7 +85,8 @@ struct Parameters final {
     std::int64_t set_weights{0};  // texels, from a set to the next one
     std::int64_t sets{1};
     std::int32_t entries{0};      // of a table
-    VkDescriptorSet quick{};      // null if gemm8_quick.comp cannot compute the layer
+    std::vector<VkDescriptorSet> quick;  // for the quick shaders: of each set its parts; none if they cannot compute the layer
+    std::int32_t part{0};         // rows in a part
     std::int32_t per{0};          // blocks in a window
 };
 
@@ -104,11 +110,12 @@ public:
     std::vector<std::byte> bytes;
 };
 
-struct Quick final {  // offsets, of one layer
-    std::size_t node, pairs, starts, scales, ratios, checks, rows, shared;
+struct Quick final {  // offsets, of a part of a layer
+    std::size_t node, blocks, weights, pairs, starts, scales, ratios, checks, rows, shared;
 };
 
-// Whether all sums of products with bytes stay where 1.5 2^23 plus them is what the profile makes of them.
+// Whether all sums of products with bytes stay where 1.5 2^23 plus them is what the profile makes of them. A larger sum is
+// fine if the result has left the range before, whatever the residuals are.
 bool moderate_sums(const fx::Gemm8& op) {
     for (std::size_t row = 0; row < at(op.out_channels); ++row) {
         std::int64_t most = 0, least = 0;
@@ -117,41 +124,55 @@ bool moderate_sums(const fx::Gemm8& op) {
             most += w > 0 ? 127 * w : -128 * w;
             least += w > 0 ? -128 * w : 127 * w;
         }
-        if (most > 1 << 22 || least < -(1 << 22)) return false;
+        if (most <= 1 << 22 && least >= -(1 << 22)) continue;
+        double others = 0.01;
+        for (std::size_t k = row; k < op.ratio.size(); k += at(op.out_channels)) others += 32768 * std::fabs(static_cast<double>(op.ratio[k]));
+        const double factor = op.factor[row], middle = 12582912 * factor + op.constant[row], reach = (1 << 22) * std::fabs(factor);
+        if (op.curve || middle - reach + others > 0 || middle + reach - others < 1) return false;
     }
     return true;
 }
 
-// The parameters of gemm8_quick.comp, and how wrong its results can be. u bounds the error of one rounding to nearest, 2 u
-// that of one operation of the GPU, which can round either way.
-Quick prepare_quick(const fx::Gemm8& op, std::size_t node, int steps, Constants& constants) {
-    constexpr double u = 0x1p-24, whole = 12582912, more = 1.05;
-    const auto rows = at(op.out_channels), inputs = at(op.in_channels), blocks = rows / block_rows, texels = at(steps) / 4U + 1U;
-    std::vector<float> pairs(2U * rows), scales(4U * blocks), ratios(op.ratio.size());
+// The parameters of the quick shaders for some rows of a layer, and how wrong their results can be. u bounds the error of
+// one rounding to nearest, 2 u that of one operation of the GPU, which can round either way.
+Quick prepare_quick(const fx::Gemm8& op, Type to, std::size_t set, std::size_t first, std::size_t rows, int steps, Constants& constants) {
+    constexpr double u = 0x1p-24, more = 1.05;
+    const auto inputs = at(op.in_channels), blocks = rows / block_rows, texels = at(steps) / 4U + 1U, all_rows = at(op.out_channels);
+    const bool last = !op.curve && to != Type::wide;
+    const double whole = last ? 0 : 12582912, most = last ? 0x1p29 : 0x1p26;  // the sums have to stay within 32 bits
+    const auto* const factors = op.factor.data() + set * all_rows + first;
+    const auto* const added = op.constant.data() + set * all_rows + first;
+    const auto* const weights = op.weights.data() + ((op.weights.size() > all_rows * inputs ? set * all_rows : 0U) + first) * inputs;
+    std::vector<float> pairs(2U * rows), scales(4U * blocks), ratios(op.ratio.size() / all_rows * rows);
     std::vector<std::int32_t> starts(rows), checks(4U * blocks * texels);
     for (std::size_t block = 0; block < blocks; ++block) {
-        double left = 0;
+        double left = 0, constant = 0;
         double ratio[2]{};
         for (std::size_t row = block * block_rows; row < (block + 1U) * block_rows; ++row) {
-            const double factor = op.factor[row], all = op.constant[row] + whole * factor;
-            const double start = factor == 0 || std::fabs(all / factor) > 0x1p26 ? 0 : std::nearbyint(all / factor);
+            const double factor = factors[row], all = added[row] + whole * factor;
+            const double start = factor == 0 || std::fabs(all / factor) > most ? 0 : std::nearbyint(all / factor);
             starts[row] = static_cast<std::int32_t>(start);
-            pairs[2U * row] = op.factor[row];
+            pairs[2U * row] = factors[row];
             pairs[2U * row + 1U] = static_cast<float>(all - start * factor);
             left = std::max(left, std::fabs(all - start * factor));
-            for (std::size_t k = 0; k < op.ratio.size() / rows; ++k) {
-                ratios[k * rows + row] = op.ratio[k * rows + row] * 0x1p-16F;
-                ratio[k] = std::max(ratio[k], std::fabs(static_cast<double>(op.ratio[k * rows + row])));
+            constant = std::max(constant, std::fabs(static_cast<double>(added[row])));
+            for (std::size_t k = 0; k < op.ratio.size() / all_rows; ++k) {
+                const auto value = op.ratio[k * all_rows + first + row];
+                ratios[k * rows + row] = value * 0x1p-16F;
+                ratio[k] = std::max(ratio[k], std::fabs(static_cast<double>(value)));
             }
         }
-        double* const r = ratio;
         std::array<double, 4> e{};
         if (op.curve) {
             // Each activated number is within 21 u z + (6.4 knee + 11.3 left) u of the profile's.
-            const double knee = 1 / -static_cast<double>(op.slope), scale = op.scale[block], offset = op.offset[block];
+            const double knee = 1 / -static_cast<double>(op.slope), scale = op.scale[first / block_rows + block], offset = op.offset[first / block_rows + block];
             e = {scale, offset, more * u * (255 * (32 * std::fabs(offset) + std::fabs(scale) * op.group * (9 * knee + 11.5 * left)) + 8), 0};
+        } else if (last) {
+            // The result is within (10 v + 5 left + constant) u of the profile's, which rounds the sum too.
+            e[2] = more * u * ((to == Type::byte ? 255 : 1) * (5 * left + constant) + 8);
         } else {
-            e = {more * u * 4080 * 9.5 * r[0] * 0x1p-16, more * u * 4080 * 12.5 * r[1] * 0x1p-16, more * u * (4080 * 5.5 * left + 8), 0};
+            // With a residual b and another one c: 13 v + 5 left + 9 b + 12 c, in 4080ths. A residual is at most 32768 ratios.
+            e[2] = more * u * (4080 * (5.5 * left + 32768 * (9 * ratio[0] + 12 * ratio[1])) + 8);
         }
         for (std::size_t k = 0; k < 4U; ++k) scales[4U * block + k] = static_cast<float>(e[k]);
         // The sum of the block's rows, modulo 256, as signed bytes.
@@ -159,7 +180,7 @@ Quick prepare_quick(const fx::Gemm8& op, std::size_t node, int steps, Constants&
         for (std::size_t k = 0; k < inputs; ++k) {
             unsigned sum = 0;
             for (std::size_t row = block * block_rows; row < (block + 1U) * block_rows; ++row) {
-                sum += static_cast<unsigned>(op.weights[row * inputs + k]);
+                sum += static_cast<unsigned>(weights[row * inputs + k]);
             }
             reinterpret_cast<std::uint8_t*>(check)[k] = static_cast<std::uint8_t>(sum);
         }
@@ -168,7 +189,7 @@ Quick prepare_quick(const fx::Gemm8& op, std::size_t node, int steps, Constants&
         check[4U * (texels - 1U)] = static_cast<std::int32_t>(sum);
     }
     Quick made{};
-    made.node = node;
+    made.blocks = blocks;
     made.pairs = constants.keep(pairs);
     made.starts = constants.keep(starts);
     made.scales = constants.keep(scales);
@@ -325,7 +346,7 @@ struct Use final {
 };
 
 struct Step final {
-    Shader shader{};
+    Kind kind;
     std::array<std::byte, push_bytes> push{};
     std::uint32_t push_size{0};
     std::int64_t groups_x{0};
@@ -399,7 +420,7 @@ private:
     Step& add(Shader shader, const Push& push, std::int64_t groups_x, std::int64_t groups_y) {
         static_assert(sizeof(Push) <= push_bytes);
         Step step;
-        step.shader = shader;
+        step.kind.shader = shader;
         std::memcpy(step.push.data(), &push, sizeof push);
         step.push_size = sizeof push;
         step.groups_x = groups_x;
@@ -639,25 +660,47 @@ Result<void> Planner::gemm8(const fx::Node& node, const Parameters& parameters, 
     const auto work = static_cast<std::uint64_t>(size.places()) * 4U * static_cast<std::uint64_t>(op.out_channels) * static_cast<std::uint64_t>(op.in_channels);
     const auto none_there = Channels{0, 16};
     const auto residual = [&](Step& step, std::int32_t k, std::uint32_t slot) { if (k < residuals) use(step, slot, places_[node.inputs[at(k) + 1U]]); };
-    if (quick_ && parameters.quick != VK_NULL_HANDLE && memories[x.memory].upper / 16U <= limits_.maxTexelBufferElements) {
+    const auto parts = parameters.quick.size() / at(parameters.sets);
+    const bool quick = quick_ && parts > 0U && (memories[x.memory].upper + memories[x.memory].lower) / 16U <= limits_.maxTexelBufferElements;
+    if (quick && !op.curve && to != Type::wide) {
+        for (std::size_t part = 0; part < parts; ++part) {
+            const auto first = static_cast<std::int32_t>(part) * parameters.part, rows = std::min(op.out_channels - first, parameters.part);
+            LastPush push{size.places(), static_cast<std::int32_t>(memories[x.memory].upper / 16U), fours(x),
+                          to == Type::byte ? fours(y) : channels(y), 0};
+            push.y.first += to == Type::byte ? first / 4 : first;
+            auto& step = add(to == Type::byte ? Shader::quick_last_bytes : Shader::quick_last_numbers, push, rows / block_rows, (size.places() + 63) / 64);
+            step.kind.steps = parameters.steps;
+            step.layer = parameters.quick[at(set) * parts + part];
+            step.work = 2U * work / at(op.out_channels) * at(rows);
+            use(step, texel_slot, x.memory, 0, memories[x.memory].upper + memories[x.memory].lower);
+            use(step, 5, y, true);
+        }
+        return {};
+    }
+    for (std::size_t part = 0; quick && part < parts; ++part) {
+        const auto first = static_cast<std::int32_t>(part) * parameters.part, rows = std::min(op.out_channels - first, parameters.part);
         const int variant = op.curve ? (op.group == 1 ? 0 : op.group == 2 ? 1 : 2) : 3 + residuals;
         const int batch = op.group == 4 ? 16 : 8, entry = 1 + batch / 4;
         // Not even a tenth of the results is ever close to a border.
-        const auto capacity = std::max<std::int64_t>(4096, std::int64_t{size.places()} * 4 * (op.out_channels / batch) / 4);
+        const auto capacity = std::max<std::int64_t>(4096, std::int64_t{size.places()} * 4 * (rows / batch) / 4);
         const auto list = raw(at(capacity) * at(entry) * 16U);
         if (header_memory_ == none) header_memory_ = raw(0);
         const auto slot = header_count++;
-        QuickPush push{static_cast<std::int32_t>(slot), size.places(), parameters.steps, parameters.per, fours(x), fours(y),
-                       none_there, none_there, op.out_channels / 4, static_cast<std::int32_t>(capacity), 0, bits(op.slope)};
+        QuickPush push{static_cast<std::int32_t>(slot), size.places(), fours(x), fours(y),
+                       none_there, none_there, rows / 4, static_cast<std::int32_t>(capacity), 0, bits(op.slope)};
         if (residuals > 0) push.a = fours(places_[node.inputs[1]]);
         if (residuals > 1) push.b = fours(places_[node.inputs[2]]);
+        push.y.first += first / op.group / 4;
+        push.a.first += first / 4;
+        push.b.first += first / 4;
         for (const bool fix : {false, true}) {
             auto& step = add(static_cast<Shader>(variant + (fix ? static_cast<int>(Shader::fix_curve1) : 0)), push,
-                             op.out_channels / block_rows, (size.places() + 63) / 64);
-            step.layer = parameters.quick;
+                             rows / block_rows, (size.places() + 63) / 64);
+            step.layer = parameters.quick[part];
             if (!fix) {
+                step.kind.steps = parameters.steps;
                 use(step, texel_slot, x.memory, 0, memories[x.memory].upper);
-                step.work = work;
+                step.work = work / at(op.out_channels) * at(rows);
             } else {
                 step.indirect = slot * header_bytes;
             }
@@ -667,8 +710,8 @@ Result<void> Planner::gemm8(const fx::Node& node, const Parameters& parameters, 
             use(step, 7, header_memory_, 0, 0, true);  // its size is not known yet
             use(step, 8, list, 0, memories[list].upper, !fix);
         }
-        return {};
     }
+    if (quick) return {};
     const PlainPush push{channels(x), channels(y), residuals > 0 ? channels(places_[node.inputs[1]]) : none_there,
                          residuals > 1 ? channels(places_[node.inputs[2]]) : none_there, form_of(from), form_of(to), size.places(),
                          is_.tensor_channels[node.output], parameters.steps, op.group, residuals, op.curve ? 1 : 0,
@@ -1175,7 +1218,7 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
     made->device = device_;
     Constants constants;
     std::vector<Quick> quick;
-    std::vector<Shader> wanted{Shader::host_load, Shader::host_store, Shader::move};
+    std::vector<Kind> wanted{{Shader::host_load}, {Shader::host_store}, {Shader::move}};
     for (std::size_t n = 0; n < program.nodes.size(); ++n) {
         auto& node = program.nodes[n];
         if (!consistent(program, node)) return refused(program.name + ": the node of " + program.tensor_names[node.output] + " is inconsistent");
@@ -1184,7 +1227,7 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
         case Op::gemm: {
             if (node.gemm.in_channels > 32768) return refused(program.name + ": the sums of " + program.tensor_names[node.output] + " need more than 32 bits");
             parameters = load_gemm(node.gemm, constants);
-            wanted.insert(wanted.end(), {Shader::digits, Shader::gemm});
+            wanted.insert(wanted.end(), {{Shader::digits}, {Shader::gemm}});
             node.gemm.weights = {};
             node.gemm.bias = {};
             node.gemm.shift = {};
@@ -1194,29 +1237,38 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
             auto& op = node.gemm8;
             parameters = load_gemm8(op, constants);
             const auto window = window_bytes / (at(parameters.steps) * 4U * block_rows);
-            const auto blocks = at(op.out_channels / block_rows);
-            const bool normal = op.curve ? op.slope < -0x1p-20F : program.type(node.output) == Type::wide;
-            if (device_->quick() && normal && parameters.sets == 1 && op.out_channels % block_rows == 0 && op.out_channels <= most_rows &&
-                4 * parameters.steps <= most_inputs && blocks <= window * weight_windows && moderate_sums(op)) {
+            const auto to = program.type(node.output);
+            const auto rows = at(op.out_channels), part = std::min(window * weight_windows * block_rows, at(most_rows));
+            const bool last = !op.curve && to != Type::wide;
+            const bool normal = last ? program.type(node.inputs[0]) == Type::wide
+                                     : parameters.sets == 1 && (!op.curve || op.slope < -0x1p-20F) && moderate_sums(op);
+            if (device_->quick() && normal && op.out_channels % block_rows == 0 && 4 * parameters.steps <= most_inputs) {
                 parameters.per = static_cast<std::int32_t>(window);
-                quick.push_back(prepare_quick(op, n, parameters.steps, constants));
-                quick.back().rows = parameters.rows;
-                quick.back().shared = parameters.scales;
-                const int variant = op.curve ? (op.group == 1 ? 0 : op.group == 2 ? 1 : 2) : 3 + static_cast<int>(op.ratio.size() / at(op.out_channels));
-                wanted.insert(wanted.end(), {static_cast<Shader>(variant), static_cast<Shader>(variant + static_cast<int>(Shader::fix_curve1))});
+                parameters.part = static_cast<std::int32_t>(part);
+                for (std::size_t first = 0; first < at(parameters.sets) * rows; first += std::min(part, rows - first % rows)) {
+                    const auto set = first / rows, row = first % rows;
+                    quick.push_back(prepare_quick(op, to, set, row, std::min(part, rows - row), parameters.steps, constants));
+                    quick.back().node = n;
+                    quick.back().weights = parameters.weights + (set * at(parameters.set_weights) + row * at(parameters.steps) / 4U) * 16U;
+                    quick.back().rows = parameters.rows + first * 16U;
+                    quick.back().shared = parameters.scales + row / block_rows * 16U;
+                }
+                const int variant = op.curve ? (op.group == 1 ? 0 : op.group == 2 ? 1 : 2) : 3 + static_cast<int>(op.ratio.size() / rows);
+                if (last) wanted.push_back({to == Type::byte ? Shader::quick_last_bytes : Shader::quick_last_numbers, parameters.steps});
+                else wanted.insert(wanted.end(), {{static_cast<Shader>(variant), parameters.steps}, {static_cast<Shader>(variant + static_cast<int>(Shader::fix_curve1))}});
             }
-            wanted.push_back(Shader::plain);  // also what checks and repairs the others
+            wanted.push_back({Shader::plain});  // also what checks and repairs the others
             op.weights = {};
             break;
         }
         case Op::depthwise3x3:
             parameters = load_depthwise3x3(node.depthwise, constants);
-            wanted.push_back(Shader::depthwise3x3);
+            wanted.push_back({Shader::depthwise3x3});
             node.depthwise = {};
             break;
         case Op::depthwise8:
             parameters = load_depthwise8(node.depthwise8, constants);
-            wanted.push_back(Shader::depthwise8);
+            wanted.push_back({Shader::depthwise8});
             node.depthwise8 = {};
             break;
         case Op::rescale: {
@@ -1226,7 +1278,7 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
             }
             parameters.rows = constants.keep(table);
             parameters.sets = static_cast<std::int64_t>(node.rescale.factor.size()) / program.tensor_channels[node.output];
-            wanted.push_back(Shader::rescale);
+            wanted.push_back({Shader::rescale});
             break;
         }
         case Op::param_row:
@@ -1236,7 +1288,7 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
         case Op::sat_table:
             parameters.rows = constants.keep(node.table);
             parameters.entries = static_cast<std::int32_t>(node.table.size());
-            wanted.push_back(Shader::integers);
+            wanted.push_back({Shader::integers});
             break;
         case Op::pixels:
             parameters.rows = constants.keep(node.pixels.starts);
@@ -1249,7 +1301,7 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
         case Op::affine:
         case Op::add:
         case Op::delta:
-        case Op::clamp: wanted.push_back(Shader::integers); break;
+        case Op::clamp: wanted.push_back({Shader::integers}); break;
         default: break;
         }
         made->parameters.push_back(parameters);
@@ -1299,25 +1351,24 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
         info.descriptorPool = made->pool;
         info.descriptorSetCount = 1;
         info.pSetLayouts = &layout;
-        if (const auto status = vk.AllocateDescriptorSets(device_->handle, &info, &parameters.quick); status != VK_SUCCESS) return device_->error("vkAllocateDescriptorSets", status);
+        if (const auto status = vk.AllocateDescriptorSets(device_->handle, &info, &parameters.quick.emplace_back()); status != VK_SUCCESS) return device_->error("vkAllocateDescriptorSets", status);
         const auto buffer = made->constants->handle();
         std::vector<VkDescriptorBufferInfo> windows;
         const auto stride = at(parameters.per) * at(parameters.steps) * 4U * block_rows;
         for (std::size_t k = 0; k < weight_windows; ++k) {
-            const bool there = k * stride < parameters.weights_size;
-            windows.push_back({buffer, parameters.weights + (there ? k * stride : 0U), window_bytes});
+            const bool there = k * stride < layer.blocks * at(parameters.steps) * 4U * block_rows;
+            windows.push_back({buffer, layer.weights + (there ? k * stride : 0U), window_bytes});
         }
         const std::array<VkDescriptorBufferInfo, 6> parts{{{buffer, layer.pairs, 32768}, {buffer, layer.starts, 16384}, {buffer, layer.scales, 4096},
                                                            {buffer, layer.ratios, 32768}, {buffer, layer.rows, constants.bytes.size() - layer.rows},
                                                            {buffer, layer.shared, constants.bytes.size() - layer.shared}}};
-        const auto rows = at(program.nodes[layer.node].gemm8.out_channels);
-        auto checks = made->constants->texels(layer.checks, rows / block_rows * (at(parameters.steps) / 4U + 1U) * 16U);
+        auto checks = made->constants->texels(layer.checks, layer.blocks * (at(parameters.steps) / 4U + 1U) * 16U);
         if (!checks) return checks.error();
         std::vector<VkWriteDescriptorSet> writes_all;
         const auto write = [&](std::uint32_t slot, VkDescriptorType type, std::uint32_t count, const VkDescriptorBufferInfo* buffers, const VkBufferView* view) {
             VkWriteDescriptorSet one{};
             one.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            one.dstSet = parameters.quick;
+            one.dstSet = parameters.quick.back();
             one.dstBinding = slot;
             one.descriptorCount = count;
             one.descriptorType = type;
@@ -1430,7 +1481,7 @@ Result<void> FxExecutor::record(std::size_t program, std::span<const FxTensor> t
             one.pTexelBufferView = slot == texel_slot ? &view : nullptr;
         }
         vk.UpdateDescriptorSets(device_->handle, count, bindings.data(), 0, nullptr);
-        const auto& pipeline = device_->pipeline(step.shader);
+        const auto& pipeline = device_->pipeline(step.kind);
         const std::array sets{set.value(), step.layer};
         vk.CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.handle);
         vk.CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, step.layer != VK_NULL_HANDLE ? 2U : 1U, sets.data(), 0, nullptr);

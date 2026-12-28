@@ -209,6 +209,20 @@ void as_bytes(Gpu&, const det::Program&, const std::vector<det::Tensor>&, const 
 void from_bytes(Gpu&, const det::Program&, const std::vector<det::Tensor>&, const std::string&) {}
 
 // A bit of the weights that changes on its way to the device: the quick shaders must notice that sums are wrong.
+void check_damage(Gpu& gpu, const cases::Builder& b, void (*change)(std::span<std::byte>)) {
+    HostTensor in(gpu, b.program.tensor_names[b.program.inputs[0]], b.inputs[0], false, HostType::int32);
+    in.write(b.inputs[0].values);
+    HostTensor out(gpu, b.program.tensor_names[b.program.outputs[0]], {64, 9, 13, {}}, true, HostType::int32);
+    const std::vector<FxTensor> tensors{in.view, out.view};
+    for (const bool damaged : {false, true}) {
+        const auto id = must(gpu.executor->load(b.program, damaged ? change : nullptr), "weights");
+        const auto started = gpu.executor->start(id, tensors, true, *gpu.run);
+        expect(started && gpu.run->wait(), "damaged weights run");
+        const auto report = must(gpu.run->report(), "report");
+        expect(((report & vulkan::check_failed) != 0U) == damaged, damaged ? "a wrong sum is noticed" : "right sums pass the check");
+    }
+}
+
 void damage(Gpu& gpu, std::mt19937& rng) {
     constexpr auto change = +[](std::span<std::byte> constants) { constants[1000] ^= std::byte{4}; };
     for (const auto& [group, curved] : {std::pair{4, true}, {2, true}, {1, true}, {1, false}}) {
@@ -216,17 +230,14 @@ void damage(Gpu& gpu, std::mt19937& rng) {
         const auto x = b.input(64, 9, 13, 127);
         b.program.tensor_types[x] = det::Type::byte;
         b.program.outputs = {b.gemm8({x}, 64 * group, group, curved)};
-        HostTensor in(gpu, b.program.tensor_names[x], b.inputs[0], false, HostType::int32);
-        in.write(b.inputs[0].values);
-        HostTensor out(gpu, b.program.tensor_names[b.program.outputs[0]], {64, 9, 13, {}}, true, HostType::int32);
-        const std::vector<FxTensor> tensors{in.view, out.view};
-        for (const bool damaged : {false, true}) {
-            const auto id = must(gpu.executor->load(b.program, damaged ? change : nullptr), "weights");
-            const auto started = gpu.executor->start(id, tensors, true, *gpu.run);
-            expect(started && gpu.run->wait(), "damaged weights run");
-            const auto report = must(gpu.run->report(), "report");
-            expect(((report & vulkan::check_failed) != 0U) == damaged, damaged ? "a wrong sum is noticed" : "right sums pass the check");
-        }
+        check_damage(gpu, b, change);
+    }
+    for (const auto to : {det::Type::byte, det::Type::int32}) {
+        cases::Builder b(rng);
+        const auto x = b.input(64, 9, 13, 2000);
+        b.program.tensor_types[x] = det::Type::wide;
+        b.program.outputs = {b.last8(x, 64, to)};
+        check_damage(gpu, b, change);
     }
 }
 
