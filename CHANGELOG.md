@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.0](https://github.com/0elghati/nvcr/compare/v1.11.0...v1.12.0) (2026-12-28)
+
+
+### Features
+
+* **cuda:** run exact streams on Jetson without TensorRT ([#352](https://github.com/0elghati/nvcr/issues/352)) ([a3d5461](https://github.com/0elghati/nvcr/commit/a3d54616aa1ccffb6d1c389eebdd02dbba1b0629))
+* **numerics:** add the draft profile nvcr.fx.v2, with 8-bit weights and data ([#353](https://github.com/0elghati/nvcr/issues/353)) ([532915f](https://github.com/0elghati/nvcr/commit/532915fe127b70660e43e7e2d911ec75dc88d276))
+
 ## [1.11.0](https://github.com/0elghati/nvcr/compare/v1.10.0...v1.11.0) (2026-12-25)
 
 
