@@ -43,7 +43,7 @@ esac
 keyring_deb="cuda-keyring_1.1-1_all.deb"
 keyring_url="https://developer.download.nvidia.com/compute/cuda/repos/${distro}/x86_64/${keyring_deb}"
 
-curl -fsSL -o "/tmp/${keyring_deb}" "$keyring_url"
+curl -fsSL --retry 5 -o "/tmp/${keyring_deb}" "$keyring_url"
 sudo dpkg -i "/tmp/${keyring_deb}"
 sudo apt-get update
 
