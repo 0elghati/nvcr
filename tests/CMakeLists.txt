@@ -265,7 +265,7 @@ target_include_directories(
         "${PROJECT_SOURCE_DIR}/src/dcvcuf/entropy")
 target_link_libraries(nvcr_dcvcuf_rans_conformance_tests PRIVATE NVCR::nvcr)
 # libnvcr carries the codec-local UF entropy objects only in DCVC-UF builds.
-if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF))
+if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_VULKAN OR NVCR_ENABLE_DCVC_UF))
     target_sources(
         nvcr_dcvcuf_rans_conformance_tests PRIVATE
             $<TARGET_OBJECTS:nvcr_dcvcuf_entropy>
@@ -286,7 +286,7 @@ target_include_directories(
     nvcr_dcvcuf_adapter_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/src/dcvcuf" "${PROJECT_SOURCE_DIR}/src/dcvcuf/entropy")
 target_link_libraries(nvcr_dcvcuf_adapter_tests PRIVATE NVCR::nvcr)
-if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF))
+if(NOT (NVCR_ENABLE_CUDA OR NVCR_ENABLE_VULKAN OR NVCR_ENABLE_DCVC_UF))
     target_sources(
         nvcr_dcvcuf_adapter_tests PRIVATE
             "${PROJECT_SOURCE_DIR}/src/dcvcuf/adapter.cpp"
@@ -305,7 +305,7 @@ add_test(NAME nvcr_dcvcuf_adapter COMMAND nvcr_dcvcuf_adapter_tests)
 # input sequence; scripts/backends/dcvcuf/run_reconstruction_identity.py runs
 # the full matrix. The bounded lifecycle check joins CTest when both cache
 # variables name local files.
-if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF)
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_VULKAN OR NVCR_ENABLE_DCVC_UF)
     add_executable(nvcr_dcvcuf_reconstruction_identity dcvcuf_reconstruction_identity.cpp)
     target_include_directories(
         nvcr_dcvcuf_reconstruction_identity PRIVATE "${PROJECT_SOURCE_DIR}/src/dcvcuf")
@@ -353,6 +353,21 @@ if(TARGET nvcr_cli)
             -DNVCR_CLI=$<TARGET_FILE:nvcr_cli>
             -DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_gop.cmake")
+endif()
+
+if(NVCR_ENABLE_VULKAN)
+    # The same on a Vulkan device. Runs on software devices too, such as Mesa's lavapipe.
+    add_executable(nvcr_fx_vulkan_tests fx_vulkan_tests.cpp)
+    target_include_directories(nvcr_fx_vulkan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(nvcr_fx_vulkan_tests SYSTEM PRIVATE "${NVCR_VULKAN_INCLUDE_DIR}")
+    target_link_libraries(nvcr_fx_vulkan_tests PRIVATE NVCR::nvcr)
+    nvcr_set_project_warnings(nvcr_fx_vulkan_tests)
+    add_test(NAME nvcr_fx_vulkan COMMAND nvcr_fx_vulkan_tests)
+    set_tests_properties(nvcr_fx_vulkan PROPERTIES SKIP_RETURN_CODE 77)
+    foreach(directory IN ITEMS ${NVCR_FX_PROGRAM_DIR} ${NVCR_FX_DCVCUF_PROGRAM_DIR})
+        get_filename_component(name "${directory}" NAME)
+        add_test(NAME nvcr_fx_vulkan_${name} COMMAND nvcr_fx_vulkan_tests "${directory}")
+    endforeach()
 endif()
 
 if(NVCR_ENABLE_CUDA)

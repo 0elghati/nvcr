@@ -11,6 +11,8 @@ option(NVCR_ENABLE_CUDA "Build the cuda provider: nvcr.fx.v1 on NVCR's own kerne
 if(NVCR_ENABLE_TENSORRT)
     set(NVCR_ENABLE_CUDA ON)
 endif()
+# Needs glslc and the Vulkan headers to build, and only a driver to run.
+option(NVCR_ENABLE_VULKAN "Build the vulkan provider: nvcr.fx.v1 and nvcr.fx.v2 on GPUs of phones and others" OFF)
 # The current umbrella target includes the DCVC-RT adapter when this is enabled.
 option(NVCR_ENABLE_DCVC_RT "Enable the DCVC-RT codec adapter" ON)
 option(NVCR_ENABLE_DCVC_UF "Build the native DCVC-UF fused CUDA provider and codec adapter" OFF)

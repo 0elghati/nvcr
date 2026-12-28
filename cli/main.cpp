@@ -99,8 +99,8 @@ void usage(std::ostream& out) {
         << "      --backend NAME        Installed backend selector (default: NVCR_BACKEND or default)\n"
         << "      --codec ID            Codec, see: nvcr codec list (default: dcvc-rt; decode: that of\n"
         << "                            the stream)\n"
-        << "      --provider ID         Execution provider id (default: tensorrt or cuda, by the\n"
-        << "                            engine directory's manifest; mlvc: onnxruntime-cpu)\n"
+        << "      --provider ID         Execution provider id (default: tensorrt, or cuda or vulkan,\n"
+        << "                            by the engine directory's manifest; mlvc: onnxruntime-cpu)\n"
         << "      --engine-profile NAME Installed engine profile, for example 720p\n"
         << "                            (default: inferred from encoded dimensions)\n"
         << "      --engine-dir DIR      Custom engine, program or ONNX model directory with entropy assets;\n"
@@ -113,7 +113,7 @@ void usage(std::ostream& out) {
         << "                            mlvc: the bundle's own I period)\n"
         << "  -r, --fps FPS             Input frame rate (default: 60)\n"
         << "      --frame-period-us N   Exact timestamp interval (alternative to --fps)\n"
-        << "      --device-id N         CUDA device (default: 0)\n"
+        << "      --device-id N         CUDA or Vulkan device (default: 0)\n"
         << "      --numerics PROFILE    Encode with exact numerics (nvcr.fx.v1; dcvc-rt also\n"
         << "                            nvcr.intconv.v1) so the stream decodes on every provider\n"
         << "                            and target that implements the profile; the cuda provider\n"
@@ -261,9 +261,9 @@ int provider_describe_command(std::string_view provider_id) {
 int compatibility_check_command(std::string_view codec_id, std::string_view provider_id) {
     nvcr::register_builtin_components();
     const auto name = nvcr::resolve_codec_name(codec_id);
-    // The edge models are programs for the cuda provider alone.
+    // The edge models are programs, which only these two run.
     const bool ok = nvcr::runtime::Registry::instance().compatible(name.codec_id, provider_id) &&
-        (name.numerics_profile.empty() || provider_id == "cuda");
+        (name.numerics_profile.empty() || provider_id == "cuda" || provider_id == "vulkan");
     if (ok) {
         std::cout << "compatible: codec '" << codec_id << "' with provider '"
                   << provider_id << "'\n";

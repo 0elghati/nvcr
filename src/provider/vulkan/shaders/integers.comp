@@ -1,0 +1,42 @@
+// The ops of nvcr.fx.v1 that work on one int32 number at a time.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "tensors.glsl"
+const int MUL = 0, AFFINE = 1, ADD = 2, SAT_TABLE = 3, DELTA = 4, CLAMP = 5;
+layout(push_constant) uniform Push {
+    ivec2 x, other, y_view;
+    int op;
+    int width, places;
+    int one_channel, one_position;  // whether the second input has only one
+    int shift;
+    int lo, hi;                     // also the ends of a table, and its shift
+    uvec2 alpha, beta;              // of 64 bits
+    int zero;
+} push;
+int64_t whole(uvec2 v) { return int64_t(uint64_t(v.y) << 32 | uint64_t(v.x)); }
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), channel = int(gl_WorkGroupID.y);
+    if (place >= push.places) return;
+    const int inside = push.width - place % ((push.width + 3) / 4) * 4, mine = place * push.zero;
+    for (int p = 0; p < 4 && p < inside; ++p) {
+        const int v = read_a(NUMBERS, push.x, channel, place, p);
+        int64_t r = int64_t(v);
+        if (push.op == MUL || push.op == ADD) {
+            const int64_t w = int64_t(int(b[word_of(NUMBERS, push.other, push.one_channel != 0 ? 0 : channel, push.one_position != 0 ? mine : place, push.one_position != 0 ? 0 : p)]));
+            r = push.op == MUL ? r * w : r + w;
+        } else if (push.op == AFFINE) {
+            r = whole(push.alpha) * r + whole(push.beta);
+        } else if (push.op == SAT_TABLE) {  // lo: half its entries; hi: above them
+            r = v >= push.lo ? int64_t(push.hi) : v < -push.lo ? 0l : int64_t(int(table[v + push.lo]));
+        } else if (push.op == DELTA) {      // lo: its reach
+            r = max(r, 0l) + (v >= -push.lo && v <= push.lo ? int64_t(int(table[v + push.lo >> push.hi])) : 0l);
+        } else {
+            r = int64_t(clamp(v, push.lo, push.hi));
+        }
+        if (push.op <= AFFINE && push.shift > 0) r = (r + (1l << push.shift - 1)) >> push.shift;
+        if (push.op <= ADD && (r > 1l << 30 || r < -(1l << 30))) atomicOr(report, OUT_OF_RANGE);
+        y[word_of(NUMBERS, push.y_view, channel, place, p)] = uint(int(r));
+    }
+}

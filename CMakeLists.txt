@@ -281,8 +281,12 @@ if(NVCR_ENABLE_TENSORRT OR NVCR_ENABLE_DCVC_UF)
         CUDA_EXTENSIONS OFF)
 endif()
 
-if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_DCVC_UF)
-    # The DCVC-UF codec runs on the cuda provider, the TensorRT provider and the native fused path.
+if(NVCR_ENABLE_VULKAN)
+    include(NVCRVulkan)
+endif()
+
+if(NVCR_ENABLE_CUDA OR NVCR_ENABLE_VULKAN OR NVCR_ENABLE_DCVC_UF)
+    # The DCVC-UF codec runs on the cuda, vulkan and TensorRT providers and the native fused path.
     target_sources(nvcr PRIVATE
         src/dcvcuf/adapter.cpp
         src/dcvcuf/fx_session.cpp

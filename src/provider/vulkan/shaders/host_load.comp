@@ -1,0 +1,34 @@
+// A tensor from memory that the host can see, where it lies in planes.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+const int INT32 = 0, INT8 = 1, UINT8 = 2, HALF = 3;
+layout(push_constant) uniform Push {
+    ivec2 y_view;
+    int type, to;
+    int channels, width, height;
+    int offset;  // in elements
+    float scale;  // of halves
+} push;
+
+void main() {
+    const int place = int(gl_GlobalInvocationID.x), across = (push.width + 3) / 4;
+    if (place >= across * push.height) return;
+    const int at_once = channels_at_once(push.to), first = int(gl_WorkGroupID.y) * at_once;
+    clear();
+    for (int i = 0; i < 4; ++i) {
+        const int column = place % across * 4 + i;
+        if (column >= push.width) break;
+        for (int k = 0; k < at_once && first + k < push.channels; ++k) {
+            const int at = push.offset + ((first + k) * push.height + place / across) * push.width + column;
+            int v;
+            if (push.type == INT32) v = int(a[at]);
+            else if (push.type == HALF) v = int(roundEven(unpackHalf2x16(a[at / 2] >> at % 2 * 16).x * push.scale));
+            else if (push.type == INT8) v = bitfieldExtract(int(a[at / 4]), at % 4 * 8, 8);
+            else v = int(bitfieldExtract(a[at / 4], at % 4 * 8, 8));
+            if (!fits(push.to, v) || v > 1 << 30 || v < -(1 << 30)) atomicOr(report, OUT_OF_RANGE);
+            make(push.to, k, i, v);
+        }
+    }
+    write(push.to, push.y_view, first, push.channels, place);
+}

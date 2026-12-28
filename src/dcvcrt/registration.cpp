@@ -8,6 +8,9 @@
 #if defined(NVCR_HAS_CUDA)
 #include "../provider/cuda/provider.hpp"
 #endif
+#if defined(NVCR_HAS_VULKAN)
+#include "../provider/vulkan/provider.hpp"
+#endif
 #if defined(NVCR_HAS_TENSORRT)
 #include "nvcr/dcvcrt/tensorrt_backend.hpp"
 #endif
@@ -92,6 +95,9 @@ void register_execution_providers() {
 #endif
 #if defined(NVCR_HAS_CUDA)
     cuda::register_provider();
+#endif
+#if defined(NVCR_HAS_VULKAN)
+    vulkan::register_provider();
 #endif
 #if defined(NVCR_HAS_ONNXRUNTIME)
     provider::onnxruntime::register_providers();

@@ -1,0 +1,56 @@
+// A tensor into planes in memory that the host can see. A thread makes a word of them.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "tensors.glsl"
+#include "exact.glsl"
+const int INT32 = 0, INT8 = 1, UINT8 = 2, HALF = 3, PICTURE = 4;
+layout(push_constant) uniform Push {
+    ivec2 x;
+    int type, from;
+    int channels, width, height;
+    int offset;     // in elements
+    int half_exponent;
+    int factor;     // PICTURE: bytes that are pixels, as the op `pixels` takes them, 4 of a row at a time
+    int across;     // groups in a row of the dispatch
+} push;
+
+uint to_half(int v) {  // v 2^half_exponent, rounded to nearest, ties to even
+    const uint size = uint(abs(v));
+    if (size == 0u) return 0u;
+    const int e = findMSB(size) + push.half_exponent, cut = max(e, -14) - 10 - push.half_exponent;
+    if (e > 15) return v < 0 ? 0xFC00u : 0x7C00u;
+    uint m = size;
+    if (cut > 31) m = 0u;
+    else if (cut > 0) {
+        const uint rest = m & ((1u << cut) - 1u), tie = 1u << cut - 1;
+        m >>= cut;
+        if (rest > tie || (rest == tie && (m & 1u) != 0u)) ++m;
+    } else m <<= -cut;
+    return (v < 0 ? 0x8000u : 0u) | (e >= -14 ? uint(e + 14) << 10 : 0u) + m;
+}
+
+void main() {
+    const int in_word = push.type == INT32 ? 1 : push.type == HALF ? 2 : 4, bits = 32 / in_word;
+    const int word = (int(gl_WorkGroupID.y) * push.across + int(gl_WorkGroupID.x)) * 64 + int(gl_LocalInvocationID.x);
+    const int plane = push.width * push.height, count = push.channels * plane;
+    if (word * in_word >= count) return;
+    if (push.type == PICTURE) {
+        const int f = push.factor, at = word * 4, row = at % plane / push.width, column = at % push.width;
+        const int place = row / f * ((push.width / f + 3) / 4) + column / f / 4, i = column / f % 4;
+        const int channel = int(table[at / plane]) + row % f * f + column % f;
+        y[push.offset / 4 + word] = a[word_of(BYTES, push.x, channel, place, i)] ^ 0x80808080u;
+        return;
+    }
+    uint made_word = 0u, kept = 0u;
+    for (int k = 0; k < in_word; ++k) {
+        const int at = word * in_word + k;
+        if (at >= count) { kept |= (0xFFFFFFFFu >> 32 - bits) << k * bits; continue; }
+        const int row = at % plane / push.width, column = at % plane % push.width;
+        const int v = read_a(push.from, push.x, at / plane, row * ((push.width + 3) / 4) + column / 4, column % 4);
+        if (push.type == INT8 ? v < -128 || v > 127 : push.type == UINT8 ? v < 0 || v > 255 : false) atomicOr(report, OUT_OF_RANGE);
+        const uint made_part = push.type == HALF ? to_half(v) : uint(v);
+        made_word |= in_word == 1 ? made_part : (made_part & (1u << bits) - 1u) << k * bits;
+    }
+    const int to = push.offset / in_word + word;
+    y[to] = kept == 0u ? made_word : (y[to] & kept) | made_word;
+}
