@@ -239,6 +239,10 @@ struct CudaAllocation final {
     bool owned{true};
 };
 
+// For events that the host waits for: its thread sleeps. Otherwise a processor core would only spin for as long as the
+// GPU works.
+inline constexpr unsigned int waited_event_flags = cudaEventDisableTiming | cudaEventBlockingSync;
+
 struct CudaEvent final {
     CudaEvent() = default;
     ~CudaEvent() {

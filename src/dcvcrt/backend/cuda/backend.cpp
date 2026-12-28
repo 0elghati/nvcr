@@ -74,7 +74,7 @@ struct ImageDecodeStaging final {
             if (!ready) return ready.error();
             if (indexes_ready[stage].data == nullptr) {
                 const auto status = cudaEventCreateWithFlags(
-                    &indexes_ready[stage].data, cudaEventDisableTiming);
+                    &indexes_ready[stage].data, cuda::waited_event_flags);
                 if (status != cudaSuccess) {
                     return cuda_error("cudaEventCreateWithFlags I decode indexes", status);
                 }
@@ -100,7 +100,7 @@ struct VideoDecodeStaging final {
             if (!ready) return ready.error();
             if (indexes_ready[stage].data == nullptr) {
                 const auto status = cudaEventCreateWithFlags(
-                    &indexes_ready[stage].data, cudaEventDisableTiming);
+                    &indexes_ready[stage].data, cuda::waited_event_flags);
                 if (status != cudaSuccess) {
                     return cuda_error("cudaEventCreateWithFlags P decode indexes", status);
                 }
@@ -327,7 +327,7 @@ Result<Frame> ycbcr_device_to_yuv420p8(
     if (!copied) return copied.error();
     // `meanwhile` queues work the GPU can do while this picture is copied out.
     CudaEvent complete;
-    const auto created = cudaEventCreateWithFlags(&complete.data, cudaEventDisableTiming);
+    const auto created = cudaEventCreateWithFlags(&complete.data, cuda::waited_event_flags);
     if (created != cudaSuccess) return cuda_error("cudaEventCreateWithFlags decoded frame", created);
     auto recorded = record_cuda_event(complete.data, stream, "cudaEventRecord decoded frame");
     if (!recorded) return recorded.error();
@@ -628,7 +628,7 @@ Result<CodecEncodeResult> encode_intra(
         if (!copied) return copied.error();
     }
     CudaEvent entropy_ready;
-    status = cudaEventCreateWithFlags(&entropy_ready.data, cudaEventDisableTiming);
+    status = cudaEventCreateWithFlags(&entropy_ready.data, cuda::waited_event_flags);
     if (status != cudaSuccess) return cuda_error("cudaEventCreateWithFlags", status);
     status = cudaEventRecord(entropy_ready.data, stream);
     if (status != cudaSuccess) return cuda_error("cudaEventRecord I entropy", status);
@@ -1216,7 +1216,7 @@ Result<CodecEncodeResult> encode_predicted(
     if (!copied) return copied.error();
 
     CudaEvent entropy_ready;
-    status = cudaEventCreateWithFlags(&entropy_ready.data, cudaEventDisableTiming);
+    status = cudaEventCreateWithFlags(&entropy_ready.data, cuda::waited_event_flags);
     if (status != cudaSuccess) return cuda_error("cudaEventCreateWithFlags", status);
     status = cudaEventRecord(entropy_ready.data, stream);
     if (status != cudaSuccess) return cuda_error("cudaEventRecord entropy", status);

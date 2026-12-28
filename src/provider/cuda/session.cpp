@@ -746,9 +746,7 @@ Result<session_api::Completion> ProgramSession::submit(
         };
     }
     cudaEvent_t finished{};
-    // The host sleeps while it waits. Otherwise a processor core would only spin for as long as the GPU works.
-    constexpr auto flags = cudaEventDisableTiming | cudaEventBlockingSync;
-    if (const auto status = cudaEventCreateWithFlags(&finished, flags); status != cudaSuccess) {
+    if (const auto status = cudaEventCreateWithFlags(&finished, waited_event_flags); status != cudaSuccess) {
         return cuda_error("cudaEventCreateWithFlags completion", status);
     }
     if (const auto status = cudaEventRecord(finished, stream_); status != cudaSuccess) {
