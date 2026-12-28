@@ -134,6 +134,16 @@ Result<void> load(api::IProviderSession& session, const RuntimeConfiguration& co
     return {};
 }
 
+Result<void> load_encoder(api::IProviderSession& session, const RuntimeConfiguration& configuration, std::string_view codec_id,
+                          std::span<const Fp16Stage> wanted, Stages& stages) {
+    auto loaded = load(session, configuration, codec_id, wanted, stages);
+    if (loaded || loaded.error().code() != ErrorCode::missing_artifact) return loaded;
+    return Error(ErrorCode::not_implemented,
+                 "the provider " + configuration.provider.id + " can decode these streams but not encode them: " +
+                     std::string(loaded.error().message()),
+                 "codec.fx");
+}
+
 Result<void> Queue::finish_first() {
     auto finished = running_.front()->wait();
     running_.pop_front();

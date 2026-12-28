@@ -174,15 +174,19 @@ public:
                                    writes("luma", uint8, 1), writes("chroma", uint8, 2)}}};
             };
             scales_by_qp_ = static_cast<bool>(load(around(true)));
-            auto needed = scales_by_qp_ ? std::vector<codec::fx::Fp16Stage>{} : around(false);
+            if (!scales_by_qp_) {
+                if (auto loaded = load(around(false)); !loaded) return loaded.error();
+            }
+            std::vector<codec::fx::Fp16Stage> encoding;
             if (!chooses_intra_) {
-                needed.push_back({"i_analysis", {reads("frame", float16, 3), factors("q_enc", 368), writes("y", float16, 256)}});
-                needed.push_back({"i_hyper_analysis", {reads("y_padded", float16, 256), writes("z", float16, 128)}});
+                encoding.push_back({"i_analysis", {reads("frame", float16, 3), factors("q_enc", 368), writes("y", float16, 256)}});
+                encoding.push_back({"i_hyper_analysis", {reads("y_padded", float16, 256), writes("z", float16, 128)}});
             }
             if (!chooses_predicted_) {
-                needed.push_back({"p_hyper_analysis", {reads("y_padded", float16, 128), writes("z", float16, 128)}});
+                encoding.push_back({"p_hyper_analysis", {reads("y_padded", float16, 128), writes("z", float16, 128)}});
             }
-            if (auto loaded = load(needed); !loaded) return loaded.error();
+            encodes_ = codec::fx::load_encoder(*session_, configuration, "dcvc-rt", encoding, stages_);
+            if (!encodes_ && encodes_.error().code() != ErrorCode::not_implemented) return encodes_;
             auto directory = configuration.artifacts.normative_program_path;
             if (directory.empty()) directory = root / normative_program_subdirectory;
             auto rules = detail::json::parse_file(directory / fx_entropy_file, subsystem);
@@ -214,6 +218,7 @@ public:
     Result<CodecEncodeResult> encode(const Frame& frame, FrameType type, const SequenceStateView& state) override {
         auto supported = check_frame_dimensions(frame.width(), frame.height());
         if (!supported) return supported.error();
+        if (!encodes_) return encodes_.error();
         try {
             return type == FrameType::intra ? encode_intra(frame, state) : encode_predicted(frame, state);
         } catch (const std::exception& exception) {
@@ -1079,6 +1084,7 @@ private:
     bool chooses_intra_{};  // whether the provider chooses the encoder's symbols and converts the picture,
     bool chooses_predicted_{};  // and whether it does the first of P pictures
     bool scales_by_qp_{};       // whether p_encode and p_display read the QP
+    Result<void> encodes_;      // or why the provider can only decode
 };
 
 }  // namespace
