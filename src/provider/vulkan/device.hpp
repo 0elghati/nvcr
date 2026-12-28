@@ -114,6 +114,7 @@ public:
     [[nodiscard]] std::uint32_t queue_family() const noexcept { return family_; }
 
     [[nodiscard]] Result<void> submit(VkCommandBuffer commands, VkFence fence);
+    void wait_idle();
     [[nodiscard]] Error error(std::string_view operation, VkResult status) const;
 
     Functions vk;

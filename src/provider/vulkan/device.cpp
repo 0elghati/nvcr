@@ -354,4 +354,9 @@ Result<void> Device::submit(VkCommandBuffer commands, VkFence fence) {
     return status == VK_SUCCESS ? Result<void>{} : error("vkQueueSubmit", status);
 }
 
+void Device::wait_idle() {
+    const std::scoped_lock lock(queue_mutex_);
+    static_cast<void>(vk.DeviceWaitIdle(handle));
+}
+
 }  // namespace nvcr::vulkan

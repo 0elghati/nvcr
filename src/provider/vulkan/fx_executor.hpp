@@ -96,6 +96,7 @@ public:
 private:
     struct Loaded;
     [[nodiscard]] const Loaded& loaded(std::size_t program) const;
+    [[nodiscard]] Result<void> record(std::size_t program, std::span<const FxTensor> tensors, bool quick, Run& run);
     std::shared_ptr<Device> device_;
     mutable std::shared_mutex mutex_;
     std::vector<std::unique_ptr<Loaded>> programs_;

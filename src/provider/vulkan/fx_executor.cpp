@@ -1338,6 +1338,13 @@ Result<std::size_t> FxExecutor::load(fx::Program program, void (*change)(std::sp
 }
 
 Result<void> FxExecutor::start(std::size_t program, std::span<const FxTensor> tensors, bool quick, Run& run) {
+    auto started = record(program, tensors, quick, run);
+    // Its first commands may be running already, and use what the caller is about to free.
+    if (!started) device_->wait_idle();
+    return started;
+}
+
+Result<void> FxExecutor::record(std::size_t program, std::span<const FxTensor> tensors, bool quick, Run& run) {
     const auto& it = loaded(program);
     Planner planner(it.is, it.parameters, it.curves, it.constants, device_->limits(), quick);
     if (auto planned = planner.plan(tensors); !planned) return planned;
