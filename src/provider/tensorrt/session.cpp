@@ -2,6 +2,7 @@
 
 #include "../../common/json.hpp"
 #include "../../common/sha256.hpp"
+#include "../program_bundle.hpp"
 #include "nvcr/numerics/profiles.hpp"
 
 #include <NvInferVersion.h>
