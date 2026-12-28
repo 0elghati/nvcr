@@ -218,8 +218,10 @@ void check_refusals(const fs::path& root) {
     const auto model = codecs[0].model;
     write(root / "refused/tables.bin", "other");
     write(root / "refused/cuda_manifest.json", manifest(model, "any", "tables.bin"));
-    expect(open("native") == incompatible_precision, "native numerics are refused");
-    expect(open("nvcr.fx.v1") == digest_mismatch, "a changed file is refused");
+    expect(open("nvcr.intconv.v1") == incompatible_precision, "other numerics are refused");
+    for (const auto* numerics : {"nvcr.fx.v1", "native"}) {
+        expect(open(numerics) == digest_mismatch, std::string(numerics) + ": a changed file is refused");
+    }
     expect(open("nvcr.fx.v2") == incompatible_version, "programs for other numerics than the stream's are refused");
     for (const auto& changed : {manifest("other", "any", "tables.bin"), manifest(model, "fixed", "tables.bin"),
                                 manifest(model, "any", "../tables.bin"), manifest(model, "any", "/tables.bin"),
@@ -227,6 +229,8 @@ void check_refusals(const fs::path& root) {
         write(root / "refused/cuda_manifest.json", changed);
         expect(open("nvcr.fx.v1") == incompatible_version, "a wrong manifest is refused: " + changed);
     }
+    write(root / "refused/cuda_manifest.json", manifest(model, "any", "tables.bin", "nvcr.fx.v2"));
+    expect(open("native") == incompatible_version, "native needs the directory for nvcr.fx.v1");
 }
 
 nvcr::Frame picture(std::uint32_t width, std::uint32_t height, std::uint32_t index) {
@@ -265,9 +269,11 @@ double luma_psnr(const nvcr::Frame& a, const nvcr::Frame& b) {
 }
 
 // One bundle and one session per direction for all sizes: an I-frame, a whole DCVC-UF group and a short one.
-void check_round_trips(const fs::path& bundle, const std::string& codec) {
+void check_round_trips(const fs::path& bundle, const std::string& codec, const std::string& numerics = {}) {
     constexpr std::uint32_t frames = 12;
-    auto configuration = value(nvcr::configuration_for(options(codec, bundle, 0, 0)));
+    auto wanted = options(codec, bundle, 0, 0);
+    wanted.numerics_profile = numerics;
+    auto configuration = value(nvcr::configuration_for(wanted));
     auto encoder = value(nvcr::Runtime::create(configuration));
     auto decoder = value(nvcr::Runtime::create(configuration));
     for (const auto& [width, height] : {std::pair{176U, 144U}, {642U, 358U}, {1920U, 1080U}, {64U, 96U}}) {
@@ -286,7 +292,7 @@ void check_round_trips(const fs::path& bundle, const std::string& codec) {
         }
         value(encoder.flush_encoder());
         drain();
-        const auto name = codec + " " + std::to_string(width) + "x" + std::to_string(height);
+        const auto name = codec + " " + numerics + " " + std::to_string(width) + "x" + std::to_string(height);
         expect(shown.size() == frames, name + ": every picture comes back");
         double worst = 100;
         for (std::uint32_t index = 0; index < shown.size(); ++index) {
@@ -359,6 +365,13 @@ int main(int argc, char* argv[]) {
             const auto codec = fs::exists(bundle / "tables.bin") ? "dcvc-uf" : "dcvc-rt";
             check_round_trips(bundle, codec);
             check_recovery(bundle, codec);
+            if (codec == std::string_view("dcvc-rt")) {
+                check_round_trips(bundle, codec, "native");
+            } else {
+                auto native = options(codec, bundle, 0, 0);
+                native.numerics_profile = "native";
+                expect(!nvcr::Runtime::create(value(nvcr::configuration_for(native))), "native DCVC-UF is refused");
+            }
         }
     } catch (const std::exception& exception) {
         expect(false, exception.what());

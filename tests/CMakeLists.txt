@@ -403,6 +403,15 @@ if(NVCR_ENABLE_CUDA)
     target_include_directories(nvcr_stream_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(nvcr_stream_format_tests PRIVATE NVCR::nvcr)
     nvcr_set_project_warnings(nvcr_stream_format_tests)
+    if(NVCR_DCVCRT_CUDA_BUNDLE AND TARGET nvcr_cli)
+        add_test(NAME nvcr_cli_native
+            COMMAND "${CMAKE_COMMAND}"
+                -DNVCR_CLI=$<TARGET_FILE:nvcr_cli>
+                -DBUNDLE=${NVCR_DCVCRT_CUDA_BUNDLE}
+                -DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cli_native.cmake")
+        set_tests_properties(nvcr_cli_native PROPERTIES LABELS "gpu")
+    endif()
     if(NVCR_DCVCRT_CUDA_BUNDLE)
         add_test(NAME nvcr_stream_format
             COMMAND nvcr_stream_format_tests "${NVCR_DCVCRT_CUDA_BUNDLE}" "${CMAKE_CURRENT_SOURCE_DIR}/streams/dcvc-rt-v1")

@@ -7,6 +7,9 @@
 #include "host_backend.hpp"
 #include "session.hpp"
 
+#if defined(NVCR_HAS_CUDA)
+#include "backend/cuda/backend.hpp"
+#endif
 #if defined(NVCR_HAS_TENSORRT)
 #include "nvcr/dcvcrt/tensorrt_backend.hpp"
 #endif
@@ -54,6 +57,13 @@ public:
 #if defined(NVCR_HAS_TENSORRT)
         if (configuration.provider.id == tensorrt_provider_descriptor().id) {
             auto backend = make_tensorrt_backend(std::move(provider_session));
+            if (!backend) return backend.error();
+            return make_sessions(configuration, std::move(backend.value()));
+        }
+#endif
+#if defined(NVCR_HAS_CUDA)
+        if (configuration.provider.id == "cuda") {
+            auto backend = make_cuda_backend(provider_session);
             if (!backend) return backend.error();
             return make_sessions(configuration, std::move(backend.value()));
         }
