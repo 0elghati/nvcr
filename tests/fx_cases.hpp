@@ -140,8 +140,10 @@ public:
         }
         return node.output;
     }
-    // The last layer of a network, whose numbers now and then leave the range. `row` chooses one of its sets of factors.
-    std::size_t last8(std::size_t x, int out, det::Type type = det::Type::byte, int sets = 1, std::size_t row = 0, bool own_weights = false) {
+    // The last layer of a network, whose numbers now and then leave the range of bytes, or are around `size`. `row` chooses
+    // one of its sets of factors.
+    std::size_t last8(std::size_t x, int out, det::Type type = det::Type::byte, int sets = 1, std::size_t row = 0, bool own_weights = false,
+                      double size = 1 << 30) {
         const int in = program.tensor_channels[x];
         auto& node = add(det::Op::gemm8, sets == 1 ? std::vector{x} : std::vector{x, row}, out, type);
         node.gemm8.in_channels = in;
@@ -149,7 +151,7 @@ public:
         std::uniform_int_distribution<int> weight(-127, 127);
         for (int k = 0; k < (own_weights ? sets : 1) * out * in; ++k) node.gemm8.weights.push_back(static_cast<std::int8_t>(weight(rng_)));
         const double usual = 73.0 * (program.type(x) == det::Type::wide ? 1170.0 : 73.0) * std::sqrt(in);  // of a sum
-        const double reach = type == det::Type::byte ? 1 : 1 << 30;
+        const double reach = type == det::Type::byte ? 1 : size;
         for (int o = 0; o < sets * out; ++o) {
             node.gemm8.factor.push_back(static_cast<float>(between(0.1, 0.4) * reach / usual));
             node.gemm8.constant.push_back(type == det::Type::byte ? between(0.3, 0.7) : static_cast<float>(between(-0.2, 0.2) * reach));
@@ -496,9 +498,34 @@ void on_bytes(Gpu& gpu, std::mt19937& rng) {
                 b.inputs.back().values = {2};
                 const auto y = b.last8(x, out, to, 3, qp), z = b.last8(x, out, to, 3, qp, true);
                 b.program.outputs = {y, z, b.last8(x, out, to)};
-                if (to == Type::int32) b.program.outputs.push_back(b.gemm({y}, 64, 1, true));
+                if (to == Type::int32) {
+                    b.program.outputs.push_back(b.gemm({y}, 64, 1, true));
+                    b.program.outputs.push_back(b.last8(x, out, to, 3, qp, true, 20000));
+                }
                 compare(gpu, b.program, b.inputs, "sets of a last layer from " + std::to_string(in) + " to " + std::to_string(out));
             }
+        }
+    }
+    // Sums beyond 2^22, which count differently, of results that have and have not left the range before.
+    for (const double shrink : {1.0, 0.05}) {
+        for (const int residuals : {0, 1}) {
+            Builder b(rng);
+            const auto x = b.input(1024, 7, 10, 127);
+            b.program.tensor_types[x] = Type::byte;
+            std::vector<std::size_t> from{x};
+            if (residuals > 0) from.push_back(b.rescale(b.input(32, 7, 10, 1 << 20), Type::wide, 0, 1 << 20));
+            const auto y = b.gemm8(from, 32, 1, false);
+            auto& op = b.program.nodes.back().gemm8;
+            for (std::size_t k = 0; k < op.factor.size(); ++k) {
+                const auto middle = 12582912.0 * op.factor[k] + op.constant[k];
+                op.factor[k] *= static_cast<float>(shrink);
+                op.constant[k] = static_cast<float>(middle - 12582912.0 * op.factor[k]);
+            }
+            for (std::size_t c = 0; c < 1024U; ++c) {
+                for (std::size_t p = 0; p < 70U; ++p) b.inputs[0].values[c * 70U + p] = (op.weights[p % 32U * 1024U + c] < 0) != (p % 3U == 0U) ? -127 : 127;
+            }
+            b.program.outputs = {y};
+            compare(gpu, b.program, b.inputs, "large sums of bytes");
         }
     }
     // Everything that only moves small numbers.
