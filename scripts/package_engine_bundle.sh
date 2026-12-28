@@ -14,7 +14,8 @@ version and no user-facing precision suffix.
 
 A directory for the cuda provider (scripts/backends/cuda_bundle.py) works too.
 Its archive has the digest of its manifest in the name, for the release
-'engine-assets-cuda'; scripts/cuda_catalog.py writes that release's catalog.
+'engine-assets-cuda', or 'engine-assets-cuda-edge' for 8-bit models;
+scripts/cuda_catalog.py writes that release's catalog.
 EOF_USAGE
 }
 
@@ -102,11 +103,15 @@ cp -p "$engine_dir/$manifest" "$bundle_root/$manifest"
 mode=()
 if [[ "$manifest" == cuda_manifest.json ]]; then
     mode=(--mode="u=rwX,go=rX")
-    # Its files in normative/ are copied below, with the data that they name.
+    # Its files in normative/ are copied below, with the data that they name. Programs next to the manifest name theirs too.
     checksums="$staging_root/files.sha256"
-    python3 -c 'import json,sys
+    python3 -c 'import json,os,sys
 for name, digest in json.load(open(sys.argv[1]))["files"].items():
-    if "/" not in name: print(digest, name)' "$engine_dir/$manifest" >"$checksums"
+    if "/" in name: continue
+    print(digest, name)
+    if name.endswith(".fxprog.json"):
+        data = json.load(open(os.path.join(os.path.dirname(sys.argv[1]), name)))["data"]
+        print(data["sha256"], data["file"])' "$engine_dir/$manifest" >"$checksums"
 else
     checksums="$engine_dir/engine.sha256"
     cp -p "$checksums" "$bundle_root/engine.sha256"
