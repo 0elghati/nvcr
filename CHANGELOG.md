@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.14.0](https://github.com/0elghati/nvcr/compare/v1.13.0...v1.14.0) (2026-12-29)
+
+
+### Features
+
+* **cuda:** run native DCVC-RT without TensorRT ([#358](https://github.com/0elghati/nvcr/issues/358)) ([41ff705](https://github.com/0elghati/nvcr/commit/41ff70577fcb44242e56c1f90a8cffe710b3c9be))
+* **cuda:** run native DCVC-UF without TensorRT or LibTorch ([#362](https://github.com/0elghati/nvcr/issues/362)) ([15b29c6](https://github.com/0elghati/nvcr/commit/15b29c66943f7b60f6ad54c7f4cce7bdb668aeab))
+* **vulkan:** decode the 8-bit models on the GPU of a phone ([#360](https://github.com/0elghati/nvcr/issues/360)) ([4edf7f0](https://github.com/0elghati/nvcr/commit/4edf7f0b3c561c612190f40184df399a497809ec))
+
 ## [1.13.0](https://github.com/0elghati/nvcr/compare/v1.12.0...v1.13.0) (2026-12-28)
 
 
