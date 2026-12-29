@@ -293,6 +293,68 @@ struct Rows {
         return static_cast<std::int16_t>((read(symbols, c, n) & 255) << 8 | (read(indexes, c, n) & 255));
     }
 };
+struct Fixed {
+    const __half* in;
+    int width, stride, channels, first, least, most;
+    float one;
+    int groups[4];
+    __device__ int operator()(int c, int y, int x) const {
+        const int from = first + groups[2 * (y % 2) + x % 2] * channels + c;
+        const float v = __half2float(in[static_cast<long long>(from) * stride + y * width + x]);
+        return min(max(static_cast<int>(rintf(v * one)), least), most);
+    }
+};
+struct Indexed {
+    Fixed scales;
+    Edges edges;
+    __device__ int operator()(int c, int y, int x) const {
+        const int scale = scales(c, y, x);
+        if (scale <= edges.threshold) return edges.skipped;
+        int low = 0, high = edges.count;
+        while (low < high) {
+            const int middle = (low + high) / 2;
+            if (edges.values[middle] <= scale) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    }
+};
+struct Restored {
+    Latent from;
+    int channels, width;
+    int groups[4];
+    __device__ int operator()(int c, int y, int x) const {
+        const int n = y * width + x;
+        if (groups[2 * (y % 2) + x % 2] != c / (channels / 4)) return from.before.data != nullptr ? read(from.before, c, n) : 0;
+        return read(from.symbols, c % from.given, n) * (1 << from.shift) + read(from.means, c % from.given, n);
+    }
+};
+struct RestoredReal {
+    Restored latent;
+    float unit;
+    __device__ __half operator()(int c, int y, int x) const {
+        const float v = static_cast<float>(latent(c, y, x)) * unit;
+        const auto& steps = latent.from.steps;
+        if (steps.data == nullptr) return __float2half(v);
+        return __float2half(v * (static_cast<float>(read(steps, c, y * latent.width + x)) * unit));
+    }
+};
+struct Widened {
+    const std::uint8_t* in;
+    int positions, width;
+    bool with_sign;
+    __device__ int operator()(int c, int y, int x) const {
+        const std::uint8_t v = in[static_cast<long long>(c) * positions + y * width + x];
+        return with_sign ? static_cast<std::int8_t>(v) : v;
+    }
+};
+struct Narrowed {
+    fx::Values in;
+    int width;
+    __device__ std::uint8_t operator()(int c, int y, int x) const {
+        return static_cast<std::uint8_t>(read(in, c, y * width + x));
+    }
+};
 
 // Writes integers in the order they lie in memory: planes, or all channels of a position together.
 constexpr int store_rounds = 8;
@@ -411,6 +473,44 @@ cudaError_t update(View in, const Choice& by, fx::Values out, cudaStream_t strea
     return write(Updated{half(in), by, in.width, in.stride, in.channels, 1.0F / static_cast<float>(1 << by.shift),
                          {g[0], g[1], g[2], g[3]}},
                  out.data, out.channel_step == 1, in.channels, in.height, in.width, stream);
+}
+
+namespace {
+Fixed selected(const View& in, const Selection& of, int channels) {
+    const auto& g = of.groups;
+    return {half(in), in.width, in.stride, channels, of.first, of.least, of.most, static_cast<float>(1 << of.shift),
+            {g[0], g[1], g[2], g[3]}};
+}
+Restored restored(const Latent& from, int channels, int width) {
+    const auto& g = from.groups;
+    return {from, channels, width, {g[0], g[1], g[2], g[3]}};
+}
+}  // namespace
+
+cudaError_t fixed(View in, const Selection& of, int channels, fx::Values out, cudaStream_t stream) {
+    return write(selected(in, of, channels), out.data, out.channel_step == 1, channels, in.height, in.width, stream);
+}
+
+cudaError_t index(View in, const Selection& of, const Edges& edges, int channels, fx::Values out, cudaStream_t stream) {
+    return write(Indexed{selected(in, of, channels), edges}, out.data, out.channel_step == 1, channels, in.height, in.width,
+                 stream);
+}
+
+cudaError_t restore(const Latent& from, View out, cudaStream_t stream) {
+    return run(RestoredReal{restored(from, out.channels, out.width), 1.0F / static_cast<float>(1 << from.shift)}, out, stream);
+}
+
+cudaError_t restore(const Latent& from, int channels, int height, int width, fx::Values out, cudaStream_t stream) {
+    return write(restored(from, channels, width), out.data, out.channel_step == 1, channels, height, width, stream);
+}
+
+cudaError_t widen(const std::uint8_t* in, bool with_sign, int channels, int height, int width, fx::Values out,
+                  cudaStream_t stream) {
+    return write(Widened{in, height * width, width, with_sign}, out.data, out.channel_step == 1, channels, height, width, stream);
+}
+
+cudaError_t narrow(fx::Values in, int channels, int height, int width, std::uint8_t* out, cudaStream_t stream) {
+    return write(Narrowed{in, width}, out, false, channels, height, width, stream);
 }
 
 cudaError_t rows(fx::Values symbols, fx::Values indexes, View out, cudaStream_t stream) {

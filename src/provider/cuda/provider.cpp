@@ -24,7 +24,7 @@ public:
                          "the cuda provider runs nvcr.fx.v1, nvcr.fx.v2 and native only, not " + profile, provider_);
         }
         bundle_root_ = configuration.artifacts.intra_engine_path;
-        // Native networks are programs of the FP16 pack in a directory for nvcr.fx.v1. The codec knows which it needs.
+        // Native networks are programs of the FP16 packs in a directory for nvcr.fx.v1. The codec knows which it needs.
         auto files = provider::program_files(bundle_root_, configuration.artifacts.model_id,
                                              native ? std::string(numerics::fx_v1) : profile, subsystem);
         if (!files) return files.error();
@@ -32,7 +32,8 @@ public:
         bundle_files_ = std::move(files.value());
         profiler_ = BackendProfiler(configuration.provider.enable_profiling);
         if (auto opened = open(configuration.provider.device_id); !opened) return opened;
-        return native ? scratch_arena_.initialize(configuration.provider.device_arena_bytes) : Result<void>{};
+        if (native) scratch_arena_.expect(configuration.provider.device_arena_bytes);
+        return {};
     }
 };
 

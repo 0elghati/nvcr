@@ -11,6 +11,7 @@ and every NVIDIA GPU from Ampere (SM 8.0) on.
 |---|---|---|
 | Manifest | `cuda_manifest.json` | `cuda_manifest.json` |
 | [FP16 pack](fp16-pack.md): the networks around the exact stages | `dcvcrt.fp16` | `dcvcuf.fp16` |
+| Optional, with `nvcr.fx.v1` only: the exact stages as FP16 networks, for native streams | in `dcvcrt.fp16` | `native.fp16` |
 | Exact stages ([`nvcr.fx.v1`](numerics-fx-v1.md) or [`nvcr.fx.v2`](numerics-fx-v2.md)), each a program and its data | `normative/<stage>.fxprog.json`, `.fxw` | the same |
 | With `nvcr.fx.v2` only: the encoder's and the picture's networks as such programs, which are not normative | `p_encode.fxprog.json`, `p_display.fxprog.json`, `.fxw` | the same |
 | Entropy rules | `normative/fx_entropy.json` | the same |
@@ -111,10 +112,13 @@ a stream made with a bundle for another profile, and GPUs older than Ampere, bef
 encodes or decodes anything. Streams and pictures equal those of the TensorRT provider with
 the same programs.
 
-DCVC-RT's directory for `nvcr.fx.v1` also runs native numerics, with `--numerics native`: its FP16
-pack has all 14 networks. Such a stream needs the encoder's GPU generation, like any
-[native stream](fp16-pack.md#numerics). DCVC-UF's pack has only the networks around the exact
-stages, so native DCVC-UF is refused.
+A directory for `nvcr.fx.v1` also runs native numerics, with `--numerics native`, if it has the
+networks: DCVC-RT's always does, DCVC-UF's with `native.fp16`. Without that file native DCVC-UF is
+refused. A native stream needs the encoder's GPU generation, like any
+[native stream](fp16-pack.md#numerics). The file goes to the GPU only when a native stream needs it.
+
+`native.fp16` is not published yet: the published DCVC-UF directory does not have it, and
+`nvcr-artifacts` up to NVCR 1.12 refuses a directory that does.
 
 A program in the bundle's own directory replaces the network of the same name in the FP16
 pack. It decides no symbol, so a stream does not name it.

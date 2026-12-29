@@ -36,7 +36,9 @@ def main() -> None:
     # The numerics of its newest program are the bundle's.
     numerics = max(artifacts.load_json(path).get("profile", artifacts.CUDA_NUMERICS[0])
                    for name, path in found.items() if name.endswith(".fxprog.json"))
-    names = sorted(artifacts.cuda_bundle_files(arguments.backend, numerics))
+    native = {name for name in artifacts.NATIVE_PACKS[arguments.backend] if numerics == artifacts.CUDA_NUMERICS[0]
+              and any((source / name).is_file() for source in arguments.sources)}
+    names = sorted(artifacts.cuda_bundle_files(arguments.backend, numerics) | native)
     found |= {name: find(name, arguments.sources) for name in names if name not in found}
     for name in names:
         if name.endswith(".fxprog.json"):

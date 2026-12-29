@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <list>
 #include <numeric>
 #include <string>
@@ -124,6 +125,12 @@ Result<Plan> make_plan(
     for (const auto id : wanted) {
         if (external[id]) return unusable(program.tensor_names[id] + " is both an input and an output");
         external[id] = true;
+    }
+    for (const auto index : plan.steps) {
+        const auto id = program.steps[index].output;
+        if (program.types[id] != Fp16Type::half && !external[id]) {
+            return unusable(program.name + " needs memory of the caller for " + program.tensor_names[id]);
+        }
     }
     std::vector<int> uses(tensors, 0);
     std::vector<bool> factors(tensors, false);  // one value per channel, read as they are
@@ -432,6 +439,11 @@ struct Fp16Executor::Impl final {
             if (plan.extents[step.inputs[1]] == Extent{1, 1}) by.steps.position_step = 0;  // all positions
             return by;
         };
+        const auto selection = [](const Fp16Step& step) -> ops::Selection {
+            if (step.op == Fp16Step::Op::fixed) return {step.first, step.groups, step.shift, step.least, step.most};
+            constexpr int limit = std::numeric_limits<int>::max();
+            return {step.first, step.groups, step.shift, -limit, limit};
+        };
         const auto through_copy = [&](std::size_t id) {
             return callers[id] != nullptr && plan.owner[id] == id && plan.offsets[id] != in_caller_memory;
         };
@@ -505,6 +517,31 @@ struct Fp16Executor::Impl final {
                 break;
             case Fp16Step::Op::rows:
                 status = check(ops::rows(integers(input), integers(step.inputs[1]), dense(step.output), stream), "rows");
+                break;
+            case Fp16Step::Op::fixed:
+                status = check(ops::fixed(view(input), selection(step), program.channels[step.output], integers(step.output),
+                                          stream), "fixed");
+                break;
+            case Fp16Step::Op::index:
+                status = check(ops::index(view(input), selection(step),
+                                          {reinterpret_cast<const std::int32_t*>(weights + step.edges), step.edge_count,
+                                           step.threshold, step.skipped},
+                                          program.channels[step.output], integers(step.output), stream), "index");
+                break;
+            case Fp16Step::Op::restore: {
+                const auto part = [&](std::size_t index) {
+                    return index < step.inputs.size() ? integers(step.inputs[index]) : fx::Values{};
+                };
+                const ops::Latent from{part(0), part(1), part(2), part(3), program.channels[input], step.shift, step.groups};
+                const auto extent = plan.extents[step.output];
+                status = check(program.types[step.output] == Fp16Type::int32
+                                   ? ops::restore(from, program.channels[step.output], extent.height, extent.width,
+                                                  integers(step.output), stream)
+                                   : ops::restore(from, view(step.output), stream), "restore");
+                break;
+            }
+            case Fp16Step::Op::crop:
+                status = check(ops::copy_cropped(view(input), view(step.output), stream), "crop");
                 break;
             case Fp16Step::Op::concat: {
                 auto out = view(step.output);

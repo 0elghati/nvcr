@@ -33,8 +33,8 @@ public:
         std::span<const Timestamp> timestamps, bool reset_feature_memory) = 0;
     [[nodiscard]] virtual Result<void> reset_encoder_state() = 0;
     [[nodiscard]] virtual Result<void> reset_decoder_state() = 0;
-    // Before the intra frame of a sequence: whether its units leave out elements like that. Native sessions never do.
-    virtual void set_decoder_skips_latents(bool skips) { static_cast<void>(skips); }
+    // Before the intra frame of a sequence: whether its units leave out elements like that. False if that is unknown here.
+    [[nodiscard]] virtual bool set_decoder_skips_latents(bool skips) { return !skips; }
     // Take a direction back to its state from before its last `units` groups, at most codec.kept_states of them and none
     // from before an intra frame.
     [[nodiscard]] virtual Result<void> rewind_encoder(std::size_t units) { return no_earlier_states(units); }

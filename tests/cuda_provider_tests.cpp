@@ -382,12 +382,15 @@ int main(int argc, char* argv[]) {
             }
             check_round_trips(bundle, codec);
             check_recovery(bundle, codec);
-            if (codec == std::string_view("dcvc-rt")) {
+            if (codec == std::string_view("dcvc-rt") || fs::exists(bundle / "native.fp16")) {
                 check_round_trips(bundle, codec, "native");
             } else {
                 auto native = options(codec, bundle, 0, 0);
                 native.numerics_profile = "native";
-                expect(!nvcr::Runtime::create(value(nvcr::configuration_for(native))), "native DCVC-UF is refused");
+                const auto refused = nvcr::Runtime::create(value(nvcr::configuration_for(native)));
+                expect(!refused && refused.error().code() == nvcr::ErrorCode::missing_artifact &&
+                           refused.error().describe().find("native.fp16") != std::string::npos,
+                       "native DCVC-UF without its networks says what is missing");
             }
         }
     } catch (const std::exception& exception) {

@@ -16,7 +16,8 @@ namespace {
 constexpr std::string_view subsystem = "cuda.fp16";
 constexpr std::string_view magic = "NVCRF16\n";
 // Older versions have fewer steps and fields. What they have means the same.
-constexpr std::array<std::string_view, 3> formats{"nvcr.fp16-pack.v1", "nvcr.fp16-pack.v2", "nvcr.fp16-pack.v3"};
+constexpr std::array<std::string_view, 4> formats{"nvcr.fp16-pack.v1", "nvcr.fp16-pack.v2", "nvcr.fp16-pack.v3",
+                                                  "nvcr.fp16-pack.v4"};
 constexpr std::int64_t max_channels = 1 << 16;
 constexpr std::uint64_t max_header_bytes = 64ULL << 20U;
 using Json = detail::json::Value;
@@ -54,6 +55,10 @@ public:
     }
     std::int64_t integer(const Json& object, std::string_view key, std::int64_t low, std::int64_t high) {
         return integer(field(object, key), low, high);
+    }
+    // A number that packs may leave out.
+    std::int64_t integer(const Json& object, std::string_view key, std::int64_t low, std::int64_t high, std::int64_t otherwise) {
+        return object.find(key) == nullptr ? otherwise : integer(object, key, low, high);
     }
     bool flag(const Json& object, std::string_view key) { return integer(object, key, 0, 1) != 0; }
     // A flag that packs may leave out.
@@ -113,7 +118,8 @@ const std::map<std::string, Op, std::less<>> op_names{
     {"conv", Op::conv}, {"block", Op::block}, {"unfold", Op::unfold}, {"shuffle", Op::shuffle},
     {"unshuffle", Op::unshuffle}, {"scale", Op::scale}, {"concat", Op::concat}, {"picture", Op::picture},
     {"real", Op::real}, {"bytes", Op::bytes}, {"pad", Op::pad}, {"round", Op::round}, {"choose", Op::choose},
-    {"update", Op::update}, {"rows", Op::rows},
+    {"update", Op::update}, {"rows", Op::rows}, {"fixed", Op::fixed}, {"index", Op::index}, {"restore", Op::restore},
+    {"crop", Op::crop},
 };
 
 const std::map<std::string, Fp16Type, std::less<>> type_names{
@@ -136,6 +142,10 @@ Signature signature(Op op) {
     case Op::choose: return {{half, int32, int32, int32}, int32, 1};
     case Op::update: return {{half, int32, int32, int32, int32}, int32, 1};
     case Op::rows: return {{int32, int32}, int16};
+    case Op::fixed:
+    case Op::index: return {{half}, int32};
+    case Op::restore: return {{int32, int32, int32, int32}, half, 2};  // or int32
+    case Op::crop: return {{half, int32}, half};
     default: return {};
     }
 }
@@ -157,6 +167,15 @@ int read_factor(Reader& read, const Json& json) {
     const auto factor = static_cast<int>(read.integer(json, "factor", 2, 8));
     read.require(factor == 2 || factor == 8, "a shuffle's factor must be 2 or 8");
     return factor;
+}
+
+// The active channel group for each parity, below `count`.
+void read_groups(Reader& read, const Json& json, std::int64_t count, Fp16Step& step) {
+    const auto& groups = read.array(json, "groups");
+    read.require(groups.size() == step.groups.size(), "a choice needs a group for each parity");
+    for (std::size_t index = 0; index < std::min(groups.size(), step.groups.size()); ++index) {
+        step.groups[index] = static_cast<int>(read.integer(&groups[index], 0, std::max<std::int64_t>(count, 1) - 1));
+    }
 }
 
 Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, std::size_t kernels) {
@@ -184,7 +203,8 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
                          (index < types.inputs.size() ? types.inputs[index] : Fp16Type::half),
                      "a step reads a tensor of the wrong type");
     }
-    read.require(program.types[step.output] == types.output, "a step writes a tensor of the wrong type");
+    read.require(program.types[step.output] == types.output ||
+                     (step.op == Op::restore && program.types[step.output] == Fp16Type::int32), "a step writes a tensor of the wrong type");
     std::int64_t in = 0;
     for (std::size_t index = 0; index < parts; ++index) in += program.channels[step.inputs[index]];
     const std::int64_t out = program.channels[step.output];
@@ -264,15 +284,11 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
     case Op::update:
     case Op::choose: {
         step.shift = static_cast<int>(read.integer(json, "shift", 0, 24));
-        const auto& groups = read.array(json, "groups");
-        read.require(groups.size() == step.groups.size(), "a choice needs a group for each parity");
         const bool every = step.op == Op::update;  // channel is written, not one group's worth
         const std::int64_t values = program.channels[step.inputs[0]];
         const std::int64_t count = every ? 4 : values / std::max<std::int64_t>(out, 1);
         if (parts > 3U) step.skipped = static_cast<int>(read.integer(json, "skipped", 0, 255));
-        for (std::size_t index = 0; index < std::min(groups.size(), step.groups.size()); ++index) {
-            step.groups[index] = static_cast<int>(read.integer(&groups[index], 0, std::max<std::int64_t>(count, 1) - 1));
-        }
+        read_groups(read, json, count, step);
         read.require(every ? out % 4 == 0 && values == out : values == count * out, "a choice has the wrong number of channels");
         for (std::size_t index = 1; index < parts; ++index) {
             const auto channels = program.channels[step.inputs[index]];
@@ -283,6 +299,41 @@ Fp16Step read_step(Reader& read, const Json& json, const Fp16Program& program, s
     }
     case Op::rows:
         read.require(in == 2 * out && program.channels[step.inputs[0]] == out, "rows have the wrong number of channels");
+        break;
+    case Op::fixed:
+    case Op::index: {
+        step.shift = static_cast<int>(read.integer(json, "shift", 0, 24));
+        step.first = static_cast<int>(read.integer(json, "first", 0, max_channels));
+        const auto count = (in - step.first) / std::max<std::int64_t>(out, 1);
+        read.require(count >= 1, "integers of channels that do not exist");
+        if (json.find("groups") != nullptr) read_groups(read, json, count, step);
+        constexpr std::int64_t limit = std::numeric_limits<std::int32_t>::max();
+        if (step.op == Op::fixed) {
+            step.least = static_cast<int>(read.integer(json, "least", -limit, limit, -limit));
+            step.most = static_cast<int>(read.integer(json, "most", step.least, limit, limit));
+            break;
+        }
+        const auto [offset, bytes] = read.blob(json, "edges");
+        read.require(bytes % 4U == 0 && bytes <= 255U * 4U, "an index has the wrong number of edges");
+        step.edges = offset;
+        step.edge_count = static_cast<int>(bytes / 4U);
+        step.threshold = static_cast<int>(read.integer(json, "threshold", -limit, limit));
+        step.skipped = static_cast<int>(read.integer(json, "skipped", 0, 255));
+        break;
+    }
+    case Op::restore: {
+        step.shift = static_cast<int>(read.integer(json, "shift", 0, 24));
+        read_groups(read, json, 4, step);
+        const auto given = program.channels[step.inputs[0]];
+        read.require(out % 4 == 0 && (given == out || 4 * given == out), "a restore has the wrong number of channels");
+        for (std::size_t index = 1; index < parts; ++index) {
+            read.require(program.channels[step.inputs[index]] == (index == 1U ? given : out),
+                         "a restore has the wrong number of channels");
+        }
+        break;
+    }
+    case Op::crop:
+        read.require(program.channels[step.inputs[0]] == out, "a crop changes the number of channels");
         break;
     }
     return step;
@@ -445,13 +496,24 @@ Result<std::vector<Extent>> infer_extents(
             out.width = (out.width + step.factor - 1) / step.factor * step.factor;
             break;
         case Op::real:
-        case Op::round: break;
+        case Op::round:
+        case Op::fixed:
+        case Op::index: break;
+        case Op::crop: {
+            const auto& like = extents[step.inputs[1]];
+            if (like.height > out.height || like.width > out.width) {
+                return invalid(program.name + ": " + program.tensor_names[step.inputs[1]] + " is larger than what is cropped");
+            }
+            out = like;
+            break;
+        }
         case Op::choose:
         case Op::update:
+        case Op::restore:
         case Op::rows:
             for (std::size_t input = 1; input < step.inputs.size(); ++input) {
                 const auto id = step.inputs[input];
-                const bool alike = input == 1U && step.op != Op::rows && extents[id] == Extent{1, 1};  // one step size
+                const bool alike = input == 1U && (step.op == Op::choose || step.op == Op::update) && extents[id] == Extent{1, 1};  // one step size
                 if (extents[id] != out && !alike) {
                     return invalid(program.name + ": " + program.tensor_names[id] + " has the wrong size");
                 }

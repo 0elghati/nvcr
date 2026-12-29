@@ -84,7 +84,7 @@ constexpr std::uint32_t max_qp = 63;  // rows of the q-scale tables
 
 // Predicted payload flag byte; the upstream UF stream carries the same bit.
 constexpr std::uint8_t reset_feature_memory_flag = 0x01;
-// Intra payload flag byte, for the whole sequence and only under exact numerics (fx_lowest_coded_index).
+// Intra payload flag byte, for the whole sequence (fx_lowest_coded_index). Sessions that do not know it refuse the unit.
 constexpr std::uint8_t skips_latents_flag = 0x02;
 // UF splits a frame's entropy stream over 1-8 coders (upstream MAX_EC_PARALLEL).
 constexpr std::uint8_t max_entropy_parallel = 8;
@@ -455,16 +455,16 @@ public:
 
         const auto started = std::chrono::steady_clock::now();
         if (access_unit.value().frame_type == FrameType::intra) {
-            if (payload.value().skips_latents && !numerics_.exact())
+            if (!provider_->set_decoder_skips_latents(payload.value().skips_latents))
                 return codec_error(
-                    ErrorCode::malformed_bitstream, "only exact DCVC-UF streams leave out latents");
+                    ErrorCode::incompatible_precision,
+                    "the stream leaves out latents, which native DCVC-UF does only on the cuda provider");
             reference_valid_ = false;
             decoded_.reset();
             const auto& unit = access_unit.value();
             sequence_ = AccessUnit{unit.model_id, unit.width, unit.height, unit.qp, unit.frame_type, true, {}};
             auto reset = provider_->reset_decoder_state();
             if (!reset) return reset.error();
-            provider_->set_decoder_skips_latents(payload.value().skips_latents);
             auto decoded = provider_->decode_intra(
                 payload.value().bitstream, payload.value().entropy_parallel,
                 access_unit.value().qp, access_unit.value().width,
@@ -577,9 +577,10 @@ public:
         codec::StreamNumerics numerics("dcvcuf", std::string(payload_profile));
         auto set = numerics.set(normative.value() ? std::optional(normative.value()->identity) : std::nullopt);
         if (!set) return set.error();
-        // Under exact numerics one provider-neutral flow serves every provider that implements them.
+        // Under exact numerics one provider-neutral flow serves every provider that implements them. The cuda provider
+        // has its stages for native streams too.
         std::shared_ptr<ExecutionSession> native;
-        if (numerics.exact()) {
+        if (numerics.exact() || configuration.provider.id == "cuda") {
             auto fx = make_fx_session(std::move(session), configuration);
             if (!fx) return fx.error();
             native = std::move(fx.value());
@@ -596,7 +597,7 @@ public:
         if (!native)
             return codec_error(
                 ErrorCode::missing_provider,
-                "native DCVC-UF runs on the dcvcuf-upstream-cuda or tensorrt provider");
+                "native DCVC-UF runs on the cuda, dcvcuf-upstream-cuda or tensorrt provider");
         if (configuration.codec.gop_size != 1 &&
             configuration.codec.gop_size % 8 != 0) {
             return codec_error(
