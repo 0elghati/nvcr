@@ -72,7 +72,8 @@ checkpoints, model exports, TensorRT plans, or datasets.
 later to have both. This package:
 
 - needs the NVIDIA driver and a GPU of compute capability 8.0 or newer, nothing else of NVIDIA's;
-- codes [exact streams](cross-target-decode.md) (`nvcr.fx.v1`), and native DCVC-RT with `--numerics native`;
+- codes [exact streams](cross-target-decode.md) (`nvcr.fx.v1`), and native ones with `--numerics native`, for DCVC-UF
+  with [another set of model files](cli.md#without-tensorrt);
 - has [FFmpeg with NVCR in it](ffmpeg.md), as `nvcr-ffmpeg` and `nvcr-ffprobe`, on x86_64 only;
 - has NVCR as a shared library with a pkg-config file, for C programs and an FFmpeg of your own;
 - takes about a second longer the first time a codec runs, because the driver then compiles the

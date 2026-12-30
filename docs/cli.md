@@ -79,6 +79,15 @@ This installs one [directory per codec](spec/cuda-bundle.md) for every picture s
 NVIDIA GPU from Ampere on, so there is no `--profile`. It needs the NVIDIA driver, not CUDA or
 TensorRT. In the packages without TensorRT (`linux-x86_64-cuda`, `linux-aarch64-cuda`) `cuda` is the default.
 
+These files are for exact streams, and DCVC-RT's for native ones too. Native DCVC-UF needs a larger
+directory (480 MB to download) and NVCR 1.14 or newer:
+
+```bash
+nvcr-artifacts install --provider cuda --backend dcvcuf --asset-release engine-assets-cuda-native
+```
+
+It takes the place of DCVC-UF's other directory, and exact streams stay the same.
+
 ### 8-bit models for small devices
 
 `dcvc-uf-edge` and `dcvc-rt-edge` are DCVC-UF and DCVC-RT with 8-bit models, which small GPUs run
@@ -170,7 +179,7 @@ coding. `--codec`, `--provider`, `--device-id`, `--engine-profile`, and
 provider with that profile. The engine must carry its programs; see
 [cross-target decode](cross-target-decode.md#using-it). The `cuda` provider encodes this way
 unless you ask for native numerics with `--numerics native`. For DCVC-UF that needs a directory
-with [`native.fp16`](spec/cuda-bundle.md#what-the-provider-runs), which is not published yet.
+with `native.fp16`, which you [install by name](#without-tensorrt).
 Decode reads the profile from the stream.
 
 `--codec dcvc-uf` selects the experimental DCVC-UF codec. NVCR finds its directory for the
