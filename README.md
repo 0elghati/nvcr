@@ -115,7 +115,8 @@ you use: `qcif`, `cif`, `360p`, `540p`, `720p` or `1080p`.
 The `cuda` package needs an NVIDIA driver but no CUDA and no TensorRT. It has one set of
 model files per codec for every picture size and every NVIDIA GPU from the RTX 30 series
 on, also those of Jetson Orin (tested on an RTX 4070 and on a Jetson Orin Nano Super). It
-makes and reads [exact streams](#exact-streams) only. On x86_64
+makes and reads [exact streams](#exact-streams), and native ones with `--numerics native`, for
+which DCVC-UF needs [another set of model files](docs/cli.md#without-tensorrt). On x86_64
 [FFmpeg with NVCR in it](docs/ffmpeg.md) is part of the package. The package is new: if the
 installer does not know `--provider`, or finds no package for a Jetson, the current release
 does not have it yet.
@@ -229,7 +230,7 @@ settings are the same. "Exact" is `nvcr.fx.v1`, and "n/a" means that no speed is
 | | None: Microsoft's PyTorch code ([encode][speed-python], [decode][speed-matched]) | native | 52 | 45 | n/a | 105 | 21, every 100 |
 | DCVC-UF | `dcvcuf-upstream-cuda`, Microsoft's kernels ([record][speed-uf]) | native | 157–160 | 123–124 | n/a | n/a | 32, one in 100 |
 | | `tensorrt` ([record][speed-uf]) | native | 112–113 | 89 | n/a | n/a | 32, one in 100 |
-| | `cuda` | native | not supported | not supported | not supported | not supported | |
+| | `cuda` ([record][speed-uf-cuda]) | native | 213–214 | 138–139 | n/a | n/a | 21, every 96 |
 | | `tensorrt` ([record][speed-uf-exact]) | exact | 141 | 125 | 311 | 281 | 21, every 96 |
 | | `tensorrt` ([record][speed-exact]) | exact | 121 | 110 | 272 | 249 | 21, every 32 |
 | | `cuda` ([record][speed-exact]) | exact | 121 | 110 | 270 | 252 | 21, every 32 |
@@ -263,6 +264,7 @@ Other devices, and MLVC, which has no 720p or 1080p model:
 [speed-matched]: results/rtx4070/measurement/condition-statistics.csv
 [speed-uf]: evidence/phase-c11-dcvcuf-tensorrt-20261102.md#1080p-speed-rtx-4070-idle-1080p-bundle-builder-level-5
 [speed-uf-timer]: evidence/phase-c7-dcvcuf-export-20261031.md
+[speed-uf-cuda]: evidence/cuda-native-dcvcuf-rtx4070-20261228.md#speed-and-memory
 [speed-uf-exact]: evidence/fx-dcvcuf-ahead-rtx4070-20261224.md#speed
 [speed-orin]: evidence/cuda-provider-orin-20261226.md#speed
 [speed-orin-matched]: results/jetson-orin/measurement/condition-statistics.csv

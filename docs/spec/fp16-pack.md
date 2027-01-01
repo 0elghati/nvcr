@@ -22,7 +22,7 @@ little-endian IEEE half precision.
 
 NVCR also reads the older versions, which have less:
 
-- **Version 3** (up to NVCR 1.12): no `fixed`, `index`, `restore` or `crop`. A pack without them still
+- **Version 3** (up to NVCR 1.13): no `fixed`, `index`, `restore` or `crop`. A pack without them still
   gets this version, so that those NVCR versions read it.
 - **Version 2** (up to NVCR 1.9.2): no `update`, `centered`, `nearest`, pictures of `int32`
   or more than one picture in `picture` and `bytes`; `choose` without indexes and with a

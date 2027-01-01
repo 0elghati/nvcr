@@ -203,6 +203,10 @@ gh release upload engine-assets-cuda models/nvcr-engine-catalog.json
 upload the new archives next to the old ones, and then the catalog with `--clobber`. Do not
 replace or delete an archive. `upload-engine-assets.yml` refuses these archives.
 
+`engine-assets-cuda-native` is a second release of the same form, whose DCVC-UF archive also has `native.fp16`:
+give `cuda_bundle.py` the output of `export_fp16_pack.py` as one of its sources. **Never name that archive in the
+catalog of `engine-assets-cuda`:** installers up to NVCR 1.13 refuse the file and could not install DCVC-UF any more.
+
 The [8-bit models](spec/cuda-bundle.md#8-bit-models) of `dcvcrt-edge` and `dcvcuf-edge` have a release of
 their own, `engine-assets-cuda-edge`, made in the same way from `bundles/dcvcrt-edge` and
 `bundles/dcvcuf-edge` in another output directory. `cuda_catalog.py` refuses to mix both kinds. **It does not

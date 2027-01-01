@@ -2,8 +2,8 @@
 
 The `cuda` provider runs DCVC-UF with `--numerics native`, on NVCR's own programs and without TensorRT or LibTorch.
 It needs one more model file than the published directory for `nvcr.fx.v1` has: `native.fp16` (178 MB,
-[format](../docs/spec/cuda-bundle.md)). `scripts/backends/dcvcuf/export_fp16_pack.py` makes it. It is not published yet;
-without it the provider refuses native DCVC-UF.
+[format](../docs/spec/cuda-bundle.md)). `scripts/backends/dcvcuf/export_fp16_pack.py` makes it. It was not
+published at the time and [now is](../docs/cli.md#without-tensorrt); without it the provider refuses native DCVC-UF.
 
 - **Faster:** at 1080p it encodes at 213 fps and decodes at about 139 fps, against 167 and 127 fps with Microsoft's fused
   kernels in NVCR, and 136 and 109 fps in exact mode.

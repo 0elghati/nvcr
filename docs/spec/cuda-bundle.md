@@ -105,6 +105,17 @@ They must not go into the catalogs of the other releases (`nvcr.engine-catalog.v
 require a GPU, a CUDA and a TensorRT version in every entry there, and refuse the whole catalog
 if one is missing. Readers skip entries for a `backend` that they do not know.
 
+### With the native networks of DCVC-UF
+
+The release `engine-assets-cuda-native` has the same two directories, but DCVC-UF's also has `native.fp16`.
+NVCR 1.14 or newer installs it:
+
+```bash
+nvcr-artifacts install --provider cuda --backend dcvcuf --asset-release engine-assets-cuda-native
+```
+
+It takes the place of the directory without the file. All other files are the same, so exact streams are too.
+
 ## What the provider runs
 
 The numerics that the manifest names, which it selects by itself. It refuses others, such as
@@ -117,8 +128,9 @@ networks: DCVC-RT's always does, DCVC-UF's with `native.fp16`. Without that file
 refused. A native stream needs the encoder's GPU generation, like any
 [native stream](fp16-pack.md#numerics). The file goes to the GPU only when a native stream needs it.
 
-`native.fp16` is not published yet: the published DCVC-UF directory does not have it, and
-`nvcr-artifacts` up to NVCR 1.12 refuses a directory that does.
+The DCVC-UF directory that `nvcr-artifacts` installs by default does not have `native.fp16`, because
+`nvcr-artifacts` up to NVCR 1.13 refuses a directory that does. The one that has it is in
+[a release of its own](#with-the-native-networks-of-dcvc-uf).
 
 A program in the bundle's own directory replaces the network of the same name in the FP16
 pack. It decides no symbol, so a stream does not name it.
