@@ -58,11 +58,11 @@ struct Unfold {
     }
 };
 
-// One block writes `threads * lanes` columns of one channel; columns past the picture get zeros.
+// One block writes `threads * lanes` columns of one channel, up to `columns`; those past the picture get zeros.
 template <class Source>
-__global__ void fill(Source source, Lanes* out, int height, int width, int stride) {
+__global__ void fill(Source source, Lanes* out, int height, int width, int stride, int columns) {
     const int column = (blockIdx.x * threads + threadIdx.x) * lanes;
-    if (column >= stride) return;
+    if (column >= columns) return;
     const int channel = blockIdx.y;
     Lanes values;
     int y = column / width;
@@ -121,21 +121,21 @@ __global__ void filter3x3(const __half* in, const __half* weights, const __half*
 
 // Pixel unshuffle. A block reads the picture rows of `cells` output columns once and hands them out
 // through shared memory: every output channel needs only one in `factor` values of a row.
-template <int factor>
-__global__ void gather_cells(const __half* in, Lanes* out, int width, int in_stride, int columns, int out_stride) {
+template <int factor, class Source>
+__global__ void gather_cells(Source source, Lanes* out, int width, int columns, int out_stride) {
     constexpr int cells = threads * lanes / (factor * factor);  // one output vector per thread
     __shared__ __half shared[factor][cells * factor];
     const int first = blockIdx.x * cells;
     const int row_width = width / factor;
     const int channel = blockIdx.y;
-    in += static_cast<long long>(channel) * in_stride;
     for (int item = threadIdx.x; item < factor * cells; item += threads) {
         const int cell = item % cells;
         const int line = item / cells;
         const int column = first + cell;
         if (column >= columns) continue;
-        const __half* from = in + (column / row_width * factor + line) * width + column % row_width * factor;
-        for (int k = 0; k < factor; ++k) shared[line][cell * factor + k] = from[k];
+        const int y = column / row_width * factor + line;
+        const int x = column % row_width * factor;
+        for (int k = 0; k < factor; ++k) shared[line][cell * factor + k] = source(channel, y, x + k);
     }
     __syncthreads();
     const int at = threadIdx.x % (cells / lanes) * lanes;
@@ -149,13 +149,13 @@ __global__ void gather_cells(const __half* in, Lanes* out, int width, int in_str
     out[(static_cast<long long>(channel * factor * factor + part) * out_stride + first + at) / lanes] = values;
 }
 
-template <int factor>
-cudaError_t gather(const View& in, const View& out, cudaStream_t stream) {
+template <int factor, class Source>
+cudaError_t gather(Source source, const View& out, cudaStream_t stream) {
     constexpr int cells = threads * lanes / (factor * factor);
-    const dim3 grid(static_cast<unsigned>((out.stride + cells - 1) / cells), static_cast<unsigned>(in.channels));
+    const dim3 grid(static_cast<unsigned>((out.stride + cells - 1) / cells),
+                    static_cast<unsigned>(out.channels / (factor * factor)));
     gather_cells<factor><<<grid, threads, 0, stream>>>(
-        half(in), static_cast<Lanes*>(const_cast<void*>(out.data)), in.width, in.stride, out.height * out.width,
-        out.stride);
+        source, static_cast<Lanes*>(const_cast<void*>(out.data)), out.width * factor, out.height * out.width, out.stride);
     return cudaGetLastError();
 }
 
@@ -385,11 +385,12 @@ cudaError_t write(Source source, T* out, bool interleaved, int channels, int hei
 }
 
 template <class Source>
-cudaError_t run(Source source, const View& out, cudaStream_t stream) {
-    const dim3 grid(static_cast<unsigned>((out.stride + threads * lanes - 1) / (threads * lanes)),
+cudaError_t run(Source source, const View& out, cudaStream_t stream, int columns = 0) {
+    if (columns == 0) columns = out.stride;
+    const dim3 grid(static_cast<unsigned>((columns + threads * lanes - 1) / (threads * lanes)),
                     static_cast<unsigned>(out.channels));
     fill<<<grid, threads, 0, stream>>>(
-        source, static_cast<Lanes*>(const_cast<void*>(out.data)), out.height, out.width, out.stride);
+        source, static_cast<Lanes*>(const_cast<void*>(out.data)), out.height, out.width, out.stride, columns);
     return cudaGetLastError();
 }
 
@@ -410,8 +411,9 @@ cudaError_t shuffle(View in, View out, int factor, bool clamped, cudaStream_t st
 }
 
 cudaError_t unshuffle(View in, View out, int factor, cudaStream_t stream) {
-    if (factor == 2) return gather<2>(in, out, stream);
-    if (factor == 8) return gather<8>(in, out, stream);
+    const Crop source{half(in), in.width, in.stride};
+    if (factor == 2) return gather<2>(source, out, stream);
+    if (factor == 8) return gather<8>(source, out, stream);
     return cudaErrorInvalidValue;
 }
 
@@ -434,6 +436,14 @@ cudaError_t depthwise(View in, const void* weights, const void* bias, View out, 
 
 cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out, cudaStream_t stream) {
     return run(Picture{luma, chroma, out.height, out.width, centered ? -0.5F : 0.0F}, out, stream);
+}
+
+cudaError_t unshuffle_picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out, int factor,
+                              cudaStream_t stream) {
+    const Picture source{luma, chroma, out.height * factor, out.width * factor, centered ? -0.5F : 0.0F};
+    if (factor == 2) return gather<2>(source, out, stream);
+    if (factor == 8) return gather<8>(source, out, stream);
+    return cudaErrorInvalidValue;
 }
 
 cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream) {
@@ -498,7 +508,7 @@ cudaError_t fixed(View in, const Selection& of, int channels, fx::Values out, cu
 
 cudaError_t rounded(View in, const Selection& of, View out, cudaStream_t stream) {
     const Rounded source{selected(in, of, out.channels), 1.0F / static_cast<float>(1 << of.shift)};
-    if (out.stride % lanes == 0) return run(source, out, stream);
+    if (out.height * out.width % lanes == 0) return run(source, out, stream, out.height * out.width);
     return write(source, static_cast<__half*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
 }
 

@@ -223,14 +223,14 @@ void halves(int height, int width) {
     const auto size = " " + std::to_string(height) + "x" + std::to_string(width);
     Fp16Program program;
     program.name = "test";
-    program.tensor_names = {"y", "fixed", "numbers", "out"};
-    program.channels = {4, 4, 4, 4};
-    program.types = {Fp16Type::half, Fp16Type::int32, Fp16Type::half, Fp16Type::half};
-    program.inputs = {0, 1};
-    program.outputs = {1, 3};
-    for (std::size_t n = 0; n < 3; ++n) {
+    program.tensor_names = {"y", "copy", "fixed", "numbers", "out"};  // the copy is rounded in place
+    program.channels = {4, 4, 4, 4, 4};
+    program.types = {Fp16Type::half, Fp16Type::half, Fp16Type::int32, Fp16Type::half, Fp16Type::half};
+    program.inputs = {0, 2};
+    program.outputs = {2, 4};
+    for (std::size_t n = 0; n < 4; ++n) {
         Fp16Step step;
-        step.op = std::array{Fp16Step::Op::fixed, Fp16Step::Op::real, Fp16Step::Op::pad}[n];
+        step.op = std::array{Fp16Step::Op::pad, Fp16Step::Op::fixed, Fp16Step::Op::real, Fp16Step::Op::pad}[n];
         step.inputs = {n};
         step.output = n + 1;
         step.shift = 14;
