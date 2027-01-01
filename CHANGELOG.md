@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.14.1](https://github.com/0elghati/nvcr/compare/v1.14.0...v1.14.1) (2027-01-01)
+
+
+### Performance Improvements
+
+* **cuda:** cut waits, copies and conversions around the networks ([#373](https://github.com/0elghati/nvcr/issues/373)) ([a860c2c](https://github.com/0elghati/nvcr/commit/a860c2c08140baafc3a89d5dbc026ac70aa111ce))
+* **cuda:** verify model files while CUDA starts and upload them without a copy ([#374](https://github.com/0elghati/nvcr/issues/374)) ([dc31aff](https://github.com/0elghati/nvcr/commit/dc31affdd33bbb9176dcdf6c3640847d95777c4f))
+* **dcvcuf:** copy a decoded picture only when it is taken, and report the time of each stage ([#371](https://github.com/0elghati/nvcr/issues/371)) ([18a0d74](https://github.com/0elghati/nvcr/commit/18a0d7496f327a2ae069796146636bc8c917263a))
+
 ## [1.14.0](https://github.com/0elghati/nvcr/compare/v1.13.0...v1.14.0) (2026-12-29)
 
 
