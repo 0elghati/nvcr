@@ -501,6 +501,14 @@ Result<void> ProgramSession::copy_out(void* host, const void* device, std::size_
     return record_cuda_event(done, copies_.stream, "cudaEventRecord copy to the host");
 }
 
+Result<void> ProgramSession::copy_in(void* device, const void* host, std::size_t bytes, cudaEvent_t turn) {
+    if (const auto status = cudaStreamWaitEvent(copies_.stream, turn, 0); status != cudaSuccess) {
+        return cuda_error("cudaStreamWaitEvent copy to the device", status);
+    }
+    auto copied = copy_async(device, host, bytes, cudaMemcpyHostToDevice, copies_.stream, "copy to the device");
+    return copied ? pass(turn, copies_.stream, stream_) : copied;
+}
+
 Result<std::byte*> ProgramSession::staging(const std::string& key, std::size_t bytes) {
     auto& [memory, turn] = staging_[key];
     if (memory.bytes < bytes) {
@@ -687,18 +695,16 @@ Result<session_api::Completion> ProgramSession::submit(
             auto device = staging(key, bytes);
             if (!device) return device.error();
             const auto turn = apart ? staging_.at(key).turn.data : nullptr;
-            if (turn != nullptr) {
-                const auto status = cudaStreamWaitEvent(reads ? copies_.stream : stream_, turn, 0);
+            if (turn != nullptr && !reads) {
+                const auto status = cudaStreamWaitEvent(stream_, turn, 0);
                 if (status != cudaSuccess) return cuda_error("cudaStreamWaitEvent staging", status);
             }
             if (reads) {
-                auto copied = copy_async(device.value(), address, bytes, cudaMemcpyHostToDevice,
-                                         turn != nullptr ? copies_.stream : stream_, "stage input");
-                if (copied && turn != nullptr) {
-                    copied = pass(turn, copies_.stream, stream_);
-                    uploaded.push_back(turn);
-                }
+                auto copied = turn != nullptr
+                    ? copy_in(device.value(), address, bytes, turn)
+                    : copy_async(device.value(), address, bytes, cudaMemcpyHostToDevice, stream_, "stage input");
                 if (!copied) return copied.error();
+                if (turn != nullptr) uploaded.push_back(turn);
             } else {
                 downloads.push_back({address, device.value(), bytes, turn});
             }

@@ -266,8 +266,8 @@ public:
             outputs_.push_back(std::move(packet.value()));
             step_index_ = 1;
         } else {
-            pending_.push_back(frame);
-            if (pending_.size() == group_frames) {
+            add(frame);
+            if (waiting_ == group_frames) {
                 auto emitted = emit_predicted();
                 if (!emitted) return emitted.error();
             }
@@ -289,9 +289,9 @@ public:
 
     Result<void> flush() override {
         if (flushed_) return {};
-        if (!pending_.empty()) {
-            const auto valid_count = pending_.size();
-            while (pending_.size() < group_frames) pending_.push_back(pending_.back());
+        if (waiting_ > 0U) {
+            const auto valid_count = waiting_;
+            while (waiting_ < group_frames) add(pending_[waiting_ - 1U]);
             auto emitted = emit_predicted(valid_count);
             if (!emitted) return emitted.error();
         }
@@ -301,7 +301,7 @@ public:
     }
 
     Result<void> reset() override {
-        pending_.clear();
+        waiting_ = 0;
         outputs_.clear();
         sent_.reset();
         frame_index_ = 0;
@@ -314,7 +314,7 @@ public:
     // frame; frames inside an open HT-S group always join that group.
     bool starts_sequence() const override {
         const auto period = static_cast<std::uint64_t>(configuration_.codec.gop_size);
-        return pending_.empty() &&
+        return waiting_ == 0U &&
             (step_index_ == 0 || period == 1 ||
              (period > 1 && step_index_ != 1 && step_index_ % period == 1));
     }
@@ -343,6 +343,12 @@ public:
     }
 
 private:
+    void add(const Frame& frame) {
+        if (waiting_ < pending_.size()) pending_[waiting_] = frame;
+        else pending_.push_back(frame);
+        ++waiting_;
+    }
+
     Result<void> validate_frame(const Frame& frame) {
         if (frame.pixel_format() != PixelFormat::yuv420p8 ||
             frame.width() == 0 || frame.height() == 0 ||
@@ -369,7 +375,7 @@ private:
             (step_index_ + group_frames) % reset_interval == 1;
         const auto started = std::chrono::steady_clock::now();
         auto encoded = provider_->encode_predicted(
-            std::span<const Frame>(pending_.data(), pending_.size()),
+            std::span<const Frame>(pending_.data(), waiting_),
             configuration_.codec.intra_qp, reset_feature_memory);
         if (!encoded) return encoded.error();
         std::vector<Timestamp> timestamps;
@@ -386,7 +392,7 @@ private:
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - started));
         outputs_.push_back(std::move(packet.value()));
-        pending_.clear();
+        waiting_ = 0;
         step_index_ += valid_count;
         return {};
     }
@@ -396,7 +402,8 @@ private:
     std::shared_ptr<Statistics> statistics_;
     codec::StreamNumerics numerics_;
     codec::SentUnits sent_;
-    std::vector<Frame> pending_;
+    std::vector<Frame> pending_;  // kept from group to group: the system takes a while to hand out that much memory again
+    std::size_t waiting_{0};      // how many of them wait for their group to be complete
     std::deque<Packet> outputs_;
     std::uint64_t frame_index_{};
     std::uint64_t step_index_{};  // frames since the last intra frame, at the step start
