@@ -87,9 +87,9 @@ and 1.54 J with DCVC-UF ([data](https://doi.org/10.5281/zenodo.25797376)).
 
 | Issue | Scope | Status |
 |---|---|---|
-| #365 | Energy per stage, power limits, pacing, the two speeds at QP 63 | Started 2027-01-01: time per stage is reported for both codecs, energy is not measured yet. It decides the order of the rest |
+| #365 | Energy per stage, power limits, pacing, the two speeds at QP 63 | Started 2027-01-01: time per stage is reported for both codecs, and the energy baseline repeats the published figures. The 200 W limit was reached in every 970-frame run, encoding and decoding. It decides the order of the rest |
 | #366 | GPU energy of the networks | Open |
-| #367 | Copies between CPU and GPU | Open |
+| #367 | Copies between CPU and GPU | Started 2027-01-01. DCVC-UF copies a decoded picture only when it is taken: 141 to 160 frames/s at 1080p on an RTX 4070, same pictures. Energy not measured yet |
 | #368 | Entropy coding, same bytes | Open |
 | #369 | Start-up energy | Open |
 | #370 | Parallel bitstream, for a later version that may break compatibility | Waits for #367 and #368 |
