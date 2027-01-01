@@ -317,6 +317,11 @@ private:
         return check(pool_.take(*session_, shape, host, type));
     }
 
+    // What stays on the device between the predicted stages. Native ones would only convert integers back to halves.
+    [[nodiscard]] api::TensorDataType for_features() const {
+        return native_ ? api::TensorDataType::float16 : api::TensorDataType::int32;
+    }
+
     // Submits a stage behind the ones before it.
     api::Completion submit(const std::string& id, const std::vector<Bind>& in, const std::vector<Bind>& out) {
         return check(queue_.submit(*session_, stages_.at(id), in, out));
@@ -745,10 +750,10 @@ private:
             next.memory_name = "memory_next";
             in = {{"memory", &*reference.memory}, {"feature", &*reference.feature}};
         }
-        next.memory = take(g.feature(ch_feature), false);
+        next.memory = take(g.feature(ch_feature), false, for_features());
         std::vector<Bind> out{{next.memory_name, &*next.memory}};
         if (with_context || !session_->splits_stages()) {
-            next.context = take(g.feature(ch_feature), false);
+            next.context = take(g.feature(ch_feature), false, for_features());
             out.push_back({"context", &*next.context});
         }
         submit(next.stage, in, out);
@@ -758,7 +763,7 @@ private:
 
     void add_context(Reference& reference, const Geometry& g) {
         if (reference.context) return;
-        reference.context = take(g.feature(ch_feature), false);
+        reference.context = take(g.feature(ch_feature), false, for_features());
         submit(reference.stage, {{reference.memory_name, &*reference.memory}}, {{"context", &*reference.context}});
     }
 
@@ -786,7 +791,7 @@ private:
         auto q_dec = take(latent, host);
         auto indexes = ahead ? take(latent, false) : take(latent, true, for_indexes);
         auto means = take(latent, host);
-        auto reduced = take(latent, false);
+        auto reduced = take(latent, false, for_features());
         auto last = submit("p_prior",
                            {{"z_fixed", &z}, {"memory", &*reference.memory}, {native_ ? "q_feature" : "qp", &by_qp},
                             {"latent_ref", &ref}},
@@ -824,7 +829,7 @@ private:
             y_hat = std::move(next);
             means = std::move(next_means);
         }
-        result.reference = take(g.feature(ch_feature), false);
+        result.reference = take(g.feature(ch_feature), false, for_features());
         std::vector<Bind> in{{"y_hat", &*y_hat}, {"symbols", &symbols}, {"symbol_means", &means}, {"q_dec", &q_dec},
                              {"context", &*reference.context}};
         if (native_) {

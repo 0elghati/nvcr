@@ -636,7 +636,8 @@ Result<session_api::Completion> ProgramSession::submit(
             buffer->domain() == session_api::MemoryDomain::pinned_host &&
             (tensor.data_type == session_api::TensorDataType::int8 || tensor.data_type == session_api::TensorDataType::uint8);
         // A stage that is not normative can exchange FP16 numbers with others.
-        const bool halves = exact != nullptr && stage->descriptor().numerics_profile.empty() &&
+        const bool halves = (half != nullptr ? expected == session_api::TensorDataType::int32
+                                             : stage->descriptor().numerics_profile.empty()) &&
             tensor.data_type == session_api::TensorDataType::float16;
         if ((tensor.data_type != expected && !bytes_only && !halves) || tensor.shape.size() != 4U || tensor.shape[0] != 1 ||
             !std::all_of(tensor.shape.begin(), tensor.shape.end(),
@@ -722,7 +723,7 @@ Result<session_api::Completion> ProgramSession::submit(
             special[address] = tensor.data_type == session_api::TensorDataType::int8 ? FxTensor::Type::int8
                                                                                      : FxTensor::Type::uint8;
         }
-        (reads ? inputs : outputs).push_back({tensor.name, channels, extent, address, interleaved});
+        (reads ? inputs : outputs).push_back({tensor.name, channels, extent, address, interleaved, half != nullptr && halves});
         retained.push_back(tensor.storage.buffer);
     }
 

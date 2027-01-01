@@ -304,6 +304,11 @@ struct Fixed {
         return min(max(static_cast<int>(rintf(v * one)), least), most);
     }
 };
+struct Rounded {
+    Fixed of;
+    float unit;
+    __device__ __half operator()(int c, int y, int x) const { return __float2half(static_cast<float>(of(c, y, x)) * unit); }
+};
 struct Indexed {
     Fixed scales;
     Edges edges;
@@ -489,6 +494,12 @@ Restored restored(const Latent& from, int channels, int width) {
 
 cudaError_t fixed(View in, const Selection& of, int channels, fx::Values out, cudaStream_t stream) {
     return write(selected(in, of, channels), out.data, out.channel_step == 1, channels, in.height, in.width, stream);
+}
+
+cudaError_t rounded(View in, const Selection& of, View out, cudaStream_t stream) {
+    const Rounded source{selected(in, of, out.channels), 1.0F / static_cast<float>(1 << of.shift)};
+    if (out.stride % lanes == 0) return run(source, out, stream);
+    return write(source, static_cast<__half*>(const_cast<void*>(out.data)), false, out.channels, out.height, out.width, stream);
 }
 
 cudaError_t index(View in, const Selection& of, const Edges& edges, int channels, fx::Values out, cudaStream_t stream) {

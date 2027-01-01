@@ -96,6 +96,7 @@ struct Plan final {
     const Fp16Program* program{nullptr};
     std::vector<GivenExtent> given;
     std::vector<std::size_t> wanted;
+    std::vector<std::size_t> halves;  // integers that the caller keeps as halves
 
     std::vector<std::size_t> steps;
     std::vector<Extent> extents;
@@ -107,7 +108,8 @@ struct Plan final {
 };
 
 Result<Plan> make_plan(
-    const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted) {
+    const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted,
+    std::vector<std::size_t> halves) {
     Plan plan;
     plan.program = &program;
     std::vector<std::size_t> given_ids;
@@ -139,16 +141,28 @@ Result<Plan> make_plan(
         for (const auto id : step.inputs) ++uses[id];
         if (step.scaled || step.op == Fp16Step::Op::scale) factors[step.inputs.back()] = true;
     }
-    // A tensor that only feeds a concat is computed in place there.
     plan.owner.resize(tensors);
     std::iota(plan.owner.begin(), plan.owner.end(), std::size_t{0});
+    for (const auto index : plan.steps) {
+        const auto& step = program.steps[index];
+        const auto kept = [&](std::size_t id) { return std::find(halves.begin(), halves.end(), id) != halves.end(); };
+        const bool reads = std::any_of(step.inputs.begin(), step.inputs.end(), kept);
+        if ((reads && step.op != Fp16Step::Op::real) || (kept(step.output) && step.op != Fp16Step::Op::fixed)) {
+            return unusable(program.name + " needs integers, not halves");
+        }
+        // There is nothing to convert: the numbers are used where they are.
+        if (reads && !external[step.output] && columns(plan.extents[step.output]) % column_multiple == 0) {
+            plan.owner[step.output] = step.inputs[0];
+        }
+    }
+    // A tensor that only feeds a concat is computed in place there.
     plan.first_channel.assign(tensors, 0);
     for (auto index = plan.steps.rbegin(); index != plan.steps.rend(); ++index) {
         const auto& step = program.steps[*index];
         if (step.op != Fp16Step::Op::concat) continue;
         int channel = plan.first_channel[step.output];
         for (const auto id : step.inputs) {
-            if (!external[id] && uses[id] == 1 && plan.extents[id] == plan.extents[step.output]) {
+            if (!external[id] && plan.owner[id] == id && uses[id] == 1 && plan.extents[id] == plan.extents[step.output]) {
                 plan.owner[id] = plan.owner[step.output];
                 plan.first_channel[id] = channel;
             }
@@ -192,6 +206,7 @@ Result<Plan> make_plan(
     plan.workspace_bytes = place(buffers);
     plan.given = std::move(given);
     plan.wanted = std::move(wanted);
+    plan.halves = std::move(halves);
     return plan;
 }
 
@@ -333,14 +348,15 @@ struct Fp16Executor::Impl final {
     }
 
     Result<const Plan*> plan_for(
-        const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted) {
+        const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted,
+        std::vector<std::size_t> halves = {}) {
         for (auto plan = plans.begin(); plan != plans.end(); ++plan) {
-            if (plan->program == &program && plan->given == given && plan->wanted == wanted) {
+            if (plan->program == &program && plan->given == given && plan->wanted == wanted && plan->halves == halves) {
                 plans.splice(plans.begin(), plans, plan);
                 return &plans.front();
             }
         }
-        auto made = make_plan(program, std::move(given), std::move(wanted));
+        auto made = make_plan(program, std::move(given), std::move(wanted), std::move(halves));
         if (!made) return made.error();
         take_from_file_cache(0);  // CUDA itself allocates when kernels run for the first time
         if (made.value().workspace_bytes > workspace_bytes) {
@@ -389,19 +405,21 @@ struct Fp16Executor::Impl final {
         std::vector<const Fp16Tensor*> callers(tensors, nullptr);
         std::vector<GivenExtent> given;
         std::vector<std::size_t> wanted;
+        std::vector<std::size_t> halves;
         for (const auto group : {inputs, outputs}) {
             for (const auto& tensor : group) {
                 const auto id = program.find(tensor.name);
                 if (id == tensors || tensor.data == nullptr || tensor.channels != program.channels[id] ||
-                    (tensor.interleaved && program.types[id] != Fp16Type::int32)) {
+                    ((tensor.interleaved || tensor.halves) && program.types[id] != Fp16Type::int32)) {
                     return unusable(program.name + ": missing or misshapen tensor " + std::string(tensor.name));
                 }
                 callers[id] = &tensor;
+                if (tensor.halves) halves.push_back(id);
                 if (group.data() == inputs.data()) given.emplace_back(id, tensor.extent);
                 else wanted.push_back(id);
             }
         }
-        auto found = plan_for(program, std::move(given), std::move(wanted));
+        auto found = plan_for(program, std::move(given), std::move(wanted), std::move(halves));
         if (!found) return found.error();
         const auto& plan = *found.value();
         for (const auto id : plan.wanted) {
@@ -493,7 +511,9 @@ struct Fp16Executor::Impl final {
                                             step.centered, view(step.output), stream), "picture");
                 break;
             case Fp16Step::Op::real:
-                status = check(ops::real(integers(input), step.shift, view(step.output), stream), "real");
+                if (plan.owner[step.output] == input) break;
+                status = check(callers[input]->halves ? ops::copy_cropped(dense(input), view(step.output), stream)
+                                                      : ops::real(integers(input), step.shift, view(step.output), stream), "real");
                 break;
             case Fp16Step::Op::bytes:
                 status = check(program.types[input] == Fp16Type::int32
@@ -519,8 +539,10 @@ struct Fp16Executor::Impl final {
                 status = check(ops::rows(integers(input), integers(step.inputs[1]), dense(step.output), stream), "rows");
                 break;
             case Fp16Step::Op::fixed:
-                status = check(ops::fixed(view(input), selection(step), program.channels[step.output], integers(step.output),
-                                          stream), "fixed");
+                status = check(callers[step.output]->halves
+                                   ? ops::rounded(view(input), selection(step), dense(step.output), stream)
+                                   : ops::fixed(view(input), selection(step), program.channels[step.output],
+                                                integers(step.output), stream), "fixed");
                 break;
             case Fp16Step::Op::index:
                 status = check(ops::index(view(input), selection(step),
