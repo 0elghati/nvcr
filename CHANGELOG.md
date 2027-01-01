@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.14.2](https://github.com/0elghati/nvcr/compare/v1.14.1...v1.14.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **ci:** give release-please more time to connect to GitHub ([#376](https://github.com/0elghati/nvcr/issues/376)) ([68bc4e7](https://github.com/0elghati/nvcr/commit/68bc4e7e20d62319b4af884e2929f927073e7d96))
+
+
+### Performance Improvements
+
+* **dcvcrt:** keep the two entropy decoders on separate cache lines ([#375](https://github.com/0elghati/nvcr/issues/375)) ([f0ac64d](https://github.com/0elghati/nvcr/commit/f0ac64d116e068847d390bbfe358ed6b5291f700))
+
 ## [1.14.1](https://github.com/0elghati/nvcr/compare/v1.14.0...v1.14.1) (2027-01-01)
 
 
