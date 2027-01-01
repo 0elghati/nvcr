@@ -177,7 +177,8 @@ void programs(int height, int width) {
     step(Fp16Step::Op::concat, {4, 2}, 5);
     step(Fp16Step::Op::shuffle, {5}, 6);
     pack.programs.push_back(program);
-    pack.data.resize(64);
+    const std::vector<std::byte> weights(64);
+    pack.data = weights;
     cudaStream_t stream{};
     require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
     auto created = Fp16Executor::create(std::move(pack), stream);
@@ -242,7 +243,8 @@ void halves(int height, int width) {
     }
     Fp16Pack pack;
     pack.programs.push_back(program);
-    pack.data.resize(64);
+    const std::vector<std::byte> weights(64);
+    pack.data = weights;
     cudaStream_t stream{};
     require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
     auto created = Fp16Executor::create(std::move(pack), stream);
@@ -426,8 +428,9 @@ void edges(int height, int width, bool interleaved) {
     program.steps.back().groups = quarters[1];
     step(Fp16Step::Op::crop, {y, like}, corner, 1, 0, 0);
     pack.programs.push_back(program);
-    pack.data.resize(64);
-    std::memcpy(pack.data.data(), bounds.data(), sizeof(bounds));
+    std::vector<std::byte> weights(64);
+    std::memcpy(weights.data(), bounds.data(), sizeof(bounds));
+    pack.data = weights;
     cudaStream_t stream{};
     require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
     auto created = Fp16Executor::create(std::move(pack), stream);

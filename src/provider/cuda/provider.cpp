@@ -5,6 +5,7 @@
 #include "nvcr/runtime/registry.hpp"
 #include "session.hpp"
 
+#include <future>
 #include <new>
 
 namespace nvcr::cuda {
@@ -28,10 +29,13 @@ public:
         auto files = provider::program_files(bundle_root_, configuration.artifacts.model_id,
                                              native ? std::string(numerics::fx_v1) : profile, subsystem);
         if (!files) return files.error();
-        if (auto verified = provider::verify_files(bundle_root_, files.value(), subsystem); !verified) return verified;
+        // Both take a tenth of a second or more. Nothing reads the files before they are verified.
+        auto verifying = std::async([&] { return provider::verify_files(bundle_root_, files.value(), subsystem); });
+        const auto opened = open(configuration.provider.device_id);
+        if (auto verified = verifying.get(); !verified) return verified;
+        if (!opened) return opened;
         bundle_files_ = std::move(files.value());
         profiler_ = BackendProfiler(configuration.provider.enable_profiling);
-        if (auto opened = open(configuration.provider.device_id); !opened) return opened;
         if (native) scratch_arena_.expect(configuration.provider.device_arena_bytes);
         return {};
     }

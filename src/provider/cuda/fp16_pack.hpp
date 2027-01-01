@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -89,7 +90,8 @@ struct Fp16Pack final {
 
     std::vector<Fp16Kernel> kernels;
     std::vector<Fp16Program> programs;
-    std::vector<std::byte> data;  // weights and kernels
+    std::span<const std::byte> data;  // weights and kernels
+    std::shared_ptr<const void> file;  // what load() keeps them in
 };
 
 using GivenExtent = std::pair<std::size_t, Extent>;
