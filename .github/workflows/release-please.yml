@@ -18,6 +18,9 @@ jobs:
     steps:
       - id: release
         uses: googleapis/release-please-action@v4
+        env:
+          # Node gives up on an address after 0.25 s, which a slow network needs at times: "release-please failed: ".
+          NODE_OPTIONS: --network-family-autoselection-attempt-timeout=10000
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN != '' && secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
