@@ -755,7 +755,8 @@ protected:
     // The program for a component in one of the bundle's FP16 packs, or null.
     [[nodiscard]] Result<session_api::ExecutableStage> find_program(
         const session_api::ExecutableStageDescriptor& descriptor);
-    [[nodiscard]] Result<void> wait_for(std::span<const session_api::ExecutionDependency> dependencies);
+    // Stages run in the order they are submitted; `copies`: also wait until the host has the outputs of these.
+    [[nodiscard]] Result<void> wait_for(std::span<const session_api::ExecutionDependency> dependencies, bool copies = true);
     // Device memory of at least that size which stands in for a stage's tensor in host memory or in another order.
     [[nodiscard]] Result<std::byte*> staging(const std::string& key, std::size_t bytes);
     // The int32 values of a device tensor that lies in one of the exact kernels' own ways, in planes or interleaved.
@@ -784,7 +785,11 @@ private:
     std::optional<std::map<std::string, session_api::ExecutableStage, std::less<>>> pack_programs_;  // see find_program()
     std::deque<std::string> unread_packs_;
     std::vector<std::shared_ptr<std::uint32_t>> fx_reports_;  // pinned: whether a stage failed; free when only listed here
-    std::map<std::string, CudaAllocation> staging_;  // see staging(), per stage and tensor
+    // Large ones are copied on copies_ while stream_ goes on with other stages. `turn` is recorded by the stream that
+    // used the memory last, and the other one waits for it.
+    struct Staging final { CudaAllocation memory; CudaEvent turn; };
+    std::map<std::string, Staging> staging_;  // see staging(), per stage and tensor
+    CudaStreamOwner copies_;
 };
 
 class SessionExecutionScope final {
