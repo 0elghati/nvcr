@@ -1,6 +1,6 @@
 # NVCR roadmap
 
-Last reviewed: 2026-12-25
+Last reviewed: 2027-01-01
 
 ## Product direction
 
@@ -11,13 +11,17 @@ validation. It is codec-extensible, but the current supported
 end-to-end integration is DCVC-RT through TensorRT FP16 on Linux/NVIDIA targets.
 MLVC is an experimental second codec through the ONNX Runtime providers (C10).
 
-The active priority is the [NVCR v2 program (#290)](https://github.com/0elghati/nvcr/issues/290):
+The active priority is [less energy per picture (#364)](https://github.com/0elghati/nvcr/issues/364),
+encoding and decoding, by user direction on 2027-01-01; see
+[Active priority](#active-priority-energy-efficiency). It goes ahead of the work below.
+
+Next is the [NVCR v2 program (#290)](https://github.com/0elghati/nvcr/issues/290):
 install once, run offline, accelerate when available. By user direction on
 2026-11-23, its portable codec-pack and offline-product epic (#261) goes ahead
-of C12 phase 3 and C13; see [Active priority](#active-priority-nvcr-v2-program).
+of C12 phase 3 and C13; see [Next priority](#next-priority-nvcr-v2-program).
 By user direction on 2026-12-23, closing DCVC-RT's gap to upstream (C16) goes
 ahead of #261. By user direction on 2026-12-24, making NVCR fit to stream live (C17)
-follows C16, with speed and bit rate first and energy left out. By user direction on
+follows C16, with speed and bit rate first. By user direction on
 2026-12-25, sending the units is not part of NVCR but of a streaming layer above it
 ([Where NVCR ends](docs/architecture.md#where-nvcr-ends)).
 
@@ -74,7 +78,27 @@ not count as additional production codecs/providers or performance baselines.
 | v2 version and identity contracts | Inventory complete in issue #278 | Use the [contract inventory](docs/version-contract-inventory.md) before changing public APIs, stream bytes, codec payloads, model identity, numerics, or artifact schemas. The follow-up design must replace defaults and duplicate fields with contracts declared and enforced at their owning boundaries. |
 | v2 capability admission | Vocabulary and non-production prototype complete in issue #279 | Keep [codec requirements, provider capabilities, artifact validation, workload requirements, and conformance evidence](docs/spec/capability-vocabulary-v1.md) separate. Production admission remains unchanged until the examples and structured incompatibility contract are accepted. |
 
-## Active priority: NVCR v2 program
+## Active priority: energy efficiency
+
+[#364](https://github.com/0elghati/nvcr/issues/364) lowers the energy per picture of
+DCVC-RT and DCVC-UF. Starting point, NVCR 1.14.0 at 1080p on an RTX 4070, GPU board
+and CPU package: 2.31 J to encode and 2.56 J to decode a picture with DCVC-RT, 1.07 J
+and 1.54 J with DCVC-UF ([data](https://doi.org/10.5281/zenodo.25797376)).
+
+| Issue | Scope | Status |
+|---|---|---|
+| #365 | Energy per stage, power limits, pacing, the two speeds at QP 63 | Started 2027-01-01. It decides the order of the rest |
+| #366 | GPU energy of the networks | Open |
+| #367 | Copies between CPU and GPU | Open |
+| #368 | Entropy coding, same bytes | Open |
+| #369 | Start-up energy | Open |
+| #370 | Parallel bitstream, for a later version that may break compatibility | Waits for #367 and #368 |
+
+Until #370, streams stay byte-identical and decoded pictures do not change. Each change
+has its energy per picture and speed measured against the build before it. The
+milestone is complete when #365 to #369 meet their own conditions.
+
+## Next priority: NVCR v2 program
 
 The [v2 program (#290)](https://github.com/0elghati/nvcr/issues/290) turns the
 v1 runtime into a product a new user can install, run offline, and accelerate
@@ -362,7 +386,7 @@ architecture. All compatible gates pass. Two 1080p TensorRT cases were omitted
 by user direction because the active training process left insufficient VRAM;
 that process was not interrupted.
 
-Energy measurement remains optional downstream evidence, not a release gate.
+Energy is measured for the work in #364. It is not a release gate.
 
 ## Later codec integrations
 
