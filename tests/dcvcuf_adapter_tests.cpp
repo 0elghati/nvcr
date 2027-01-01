@@ -61,12 +61,19 @@ public:
         resets.push_back(reset);
         return dcvcuf::Encoded{{std::byte{2}}, 1};
     }
-    Result<std::vector<Frame>> decode_predicted(
+    std::size_t copied{};  // decoded pictures of groups that were handed out
+
+    Result<std::vector<dcvcuf::Picture>> decode_predicted(
         std::span<const std::byte>, std::uint8_t, std::uint32_t, std::uint32_t, std::uint32_t,
         std::span<const Timestamp> timestamps, bool) override {
-        std::vector<Frame> frames;
-        for (const auto timestamp : timestamps) frames.push_back(picture(timestamp.count()));
-        return frames;
+        std::vector<dcvcuf::Picture> pictures;
+        for (const auto timestamp : timestamps) {
+            pictures.push_back([this, timestamp]() -> Result<Frame> {
+                ++copied;
+                return picture(timestamp.count());
+            });
+        }
+        return pictures;
     }
     Result<void> rewind_encoder(std::size_t units) override {
         rewound.push_back(units);
@@ -363,8 +370,25 @@ void recovery() {
 
 }  // namespace
 
+// A group's pictures are copied out when they are taken, not before.
+void late_copies() {
+    const auto packets = run(32, 9).packets;
+    auto engine = std::make_shared<StandInSession>();
+    auto sessions = open(32, engine);
+    check(static_cast<bool>(sessions.decoder->send_access_unit(packets.at(0))) &&
+              static_cast<bool>(sessions.decoder->receive_frame()) &&
+              static_cast<bool>(sessions.decoder->send_access_unit(packets.at(1))), "a keyframe and a group decode");
+    check(engine->copied == 0U, "no picture of the group is copied yet");
+    for (std::size_t taken = 1; taken <= 8U; ++taken) {
+        const auto frame = sessions.decoder->receive_frame();
+        check(frame && frame.value().timestamp().count() == static_cast<std::int64_t>(taken) * 10, "pictures come in order");
+        check(engine->copied == taken, "one copy for each picture taken");
+    }
+}
+
 int main() {
     native_picture_sizes();
+    late_copies();
     compact_units();
     recovery();
 

@@ -181,16 +181,16 @@ public:
             return encode_p(frames, qp, reset_feature_memory);
         });
     }
-    Result<std::vector<Frame>> decode_predicted(
+    Result<std::vector<Picture>> decode_predicted(
         std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
         std::uint32_t width, std::uint32_t height, std::span<const Timestamp> timestamps,
         bool reset_feature_memory) override {
         if (timestamps.empty() || timestamps.size() > 8)
             return failure(ErrorCode::invalid_argument, "HT-S timestamp count must be in [1, 8]");
-        return guarded<std::vector<Frame>>([&]() -> Result<std::vector<Frame>> {
+        return as_pictures(guarded<std::vector<Frame>>([&]() -> Result<std::vector<Frame>> {
             return decode_p(bitstream, parallel, qp, width, height, timestamps,
                             reset_feature_memory);
-        });
+        }));
     }
 
 private:

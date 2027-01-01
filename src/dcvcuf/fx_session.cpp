@@ -8,12 +8,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -248,25 +250,25 @@ public:
 
     Result<Encoded> encode_intra(const Frame& frame, std::uint32_t qp) override {
         if (!encodes_) return encodes_.error();
-        return guarded<Encoded>([&] { return encode_i(frame, qp); });
+        return guarded<Encoded>("encode", true, [&] { return encode_i(frame, qp); });
     }
     Result<Frame> decode_intra(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
                                std::uint32_t width, std::uint32_t height, Timestamp timestamp) override {
-        return guarded<Frame>([&] { return decode_i(bitstream, parallel, qp, width, height, timestamp); });
+        return guarded<Frame>("decode", true, [&] { return decode_i(bitstream, parallel, qp, width, height, timestamp); });
     }
     Result<Encoded> encode_predicted(std::span<const Frame> frames, std::uint32_t qp, bool reset) override {
         if (frames.size() != group) return Error(ErrorCode::invalid_argument, "HT-S encoding requires eight frames", std::string(subsystem));
         if (!encodes_) return encodes_.error();
-        return guarded<Encoded>([&] { return encode_p(frames, qp, reset); });
+        return guarded<Encoded>("encode", false, [&] { return encode_p(frames, qp, reset); });
     }
-    Result<std::vector<Frame>> decode_predicted(std::span<const std::byte> bitstream, std::uint8_t parallel,
+    Result<std::vector<Picture>> decode_predicted(std::span<const std::byte> bitstream, std::uint8_t parallel,
                                                 std::uint32_t qp, std::uint32_t width, std::uint32_t height,
                                                 std::span<const Timestamp> timestamps, bool reset) override {
         if (timestamps.empty() || timestamps.size() > group) {
             return Error(ErrorCode::invalid_argument, "HT-S timestamp count must be in [1, 8]", std::string(subsystem));
         }
-        return guarded<std::vector<Frame>>(
-            [&] { return decode_p(bitstream, parallel, qp, width, height, timestamps, reset); });
+        return guarded<std::vector<Picture>>(
+            "decode", false, [&] { return decode_p(bitstream, parallel, qp, width, height, timestamps, reset); });
     }
 
 private:
@@ -276,8 +278,14 @@ private:
         Error error;
     };
     template <class T, class F>
-    Result<T> guarded(F&& f) {
+    Result<T> guarded(std::string_view operation, bool intra, F&& f) {
+        struct Unit final {
+            api::IProviderSession& session;
+            ~Unit() { session.end_unit(); }
+        };
         try {
+            session_->begin_unit(operation, intra, units_++);
+            const Unit unit{*session_};
             return f();
         } catch (const Failure& failure) {
             return failure.error;
@@ -293,6 +301,16 @@ private:
     static T check(Result<T> made) {
         if (!made) throw Failure(made.error());
         return std::move(made.value());
+    }
+
+    // Runs f and reports its time on the host to a provider that profiles.
+    template <class F>
+    auto timed(std::string_view name, F&& f) {
+        const auto start = std::chrono::steady_clock::now();
+        auto made = f();
+        session_->record_host_time(
+            name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        return made;
     }
 
     Buffer take(Shape shape, bool host, api::TensorDataType type = api::TensorDataType::int32) {
@@ -462,6 +480,7 @@ private:
     // Decodes a step's symbols: those whose index is not skipped, 0 for the others.
     void decode(UfRansCodec& codec, const Buffer& indexes, const Buffer& symbols) const {
         const std::span<const std::uint8_t> index = indexes.as<std::uint8_t>();
+        const auto start = std::chrono::steady_clock::now();
         auto decoded = check(codec.decode_y(coded(index, decoder_lowest_), 1));
         decoded.push_back(0);  // read, but not used, for elements skipped after the last coded one
         const auto out = symbols.as<std::int8_t>();
@@ -471,6 +490,8 @@ private:
             out[i] = static_cast<std::int8_t>(decoded[next] * kept);
             next += static_cast<std::size_t>(kept);
         }
+        session_->record_host_time(
+            "entropy_decode", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 
     // The encoder's symbol round(y_scaled - mean) of one element, clamped like upstream; skipped elements are 0.
@@ -559,7 +580,7 @@ private:
         check(queue_.wait(unit.chosen));
         // This does not depend on the stages still running, which prepare the next unit. Should one of them fail, the next
         // call says so, or reset_encoder_state().
-        return entropy_encode(image, unit.rows, z, g, qp);
+        return timed("entropy_encode", [&] { return entropy_encode(image, unit.rows, z, g, qp); });
     }
 
     // ---- I-frame ------------------------------------------------------------------------------------------------
@@ -647,7 +668,7 @@ private:
 
     Result<Encoded> encode_i(const Frame& frame, std::uint32_t qp) {
         const auto g = Geometry::of(frame.width(), frame.height());
-        const auto [luma, chroma] = planes(std::span(&frame, 1), g);
+        const auto [luma, chroma] = timed("frame_copy", [&] { return planes(std::span(&frame, 1), g); });
         const auto q = q_row(image_, "q_scale_enc", qp);
         const auto q_y = q_row(image_, "q_scale_y_enc", qp);
         Coded unit;
@@ -680,17 +701,17 @@ private:
                            std::uint32_t width, std::uint32_t height, Timestamp timestamp) {
         const auto g = Geometry::of(width, height);
         auto& codec = coder(true, false, parallel);
-        const auto z = decode_z(codec, bitstream, g, qp);
+        const auto z = timed("entropy_decode", [&] { return decode_z(codec, bitstream, g, qp); });
         auto unit = intra(g, qp, z_fixed(z, g), nullptr, nullptr, &codec);
         auto shown_frame = [&] {
             if (!whole_units_) {
                 check(queue_.wait(unit.done));
-                return show(unit.reference, g, timestamp);
+                return timed("frame_copy", [&] { return show(unit.reference, g, timestamp); });
             }
             auto luma = take({1, 1, g.ph, g.pw}, true, api::TensorDataType::uint8);
             auto chroma = take({1, 2, g.ph / 2, g.pw / 2}, true, api::TensorDataType::uint8);
             run("i_display", {{"frame", &unit.reference}}, {{"luma", &luma}, {"chroma", &chroma}});
-            return shown(luma, chroma, 0, g, timestamp);
+            return timed("frame_copy", [&] { return shown(luma, chroma, 0, g, timestamp); });
         }();
         decoder_ = {};
         decoder_before_.clear();
@@ -854,7 +875,7 @@ private:
     Result<Encoded> encode_p(std::span<const Frame> frames, std::uint32_t qp, bool reset) {
         const auto g = Geometry::of(frames.front().width(), frames.front().height());
         refer(encoder_, g, true);
-        const auto [luma, chroma] = planes(frames, g);
+        const auto [luma, chroma] = timed("frame_copy", [&] { return planes(frames, g); });
         const auto q = q_row(video_, "q_encoder", qp);
         const std::vector<Bind> in{{"luma", &luma}, {"chroma", &chroma}, {"context", &*encoder_.context}, {"q_encoder", &q}};
         if (whole_units_) {
@@ -873,13 +894,13 @@ private:
         return finish(false, unit, z, g, qp);
     }
 
-    Result<std::vector<Frame>> decode_p(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
+    Result<std::vector<Picture>> decode_p(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
                                         std::uint32_t width, std::uint32_t height, std::span<const Timestamp> timestamps,
                                         bool reset) {
         const auto g = Geometry::of(width, height);
         refer(decoder_, g, false);
         auto& codec = coder(false, false, parallel);
-        const auto z = decode_z(codec, bitstream, g, qp);
+        const auto z = timed("entropy_decode", [&] { return decode_z(codec, bitstream, g, qp); });
         const auto unit = chunk(decoder_, g, qp, z_fixed(z, g), nullptr, &codec);
         auto luma = take({1, static_cast<std::int64_t>(group), g.ph, g.pw}, true, api::TensorDataType::uint8);
         auto chroma = take({1, 2 * static_cast<std::int64_t>(group), g.ph / 2, g.pw / 2}, true, api::TensorDataType::uint8);
@@ -887,9 +908,17 @@ private:
         keep(decoder_, decoder_before_);
         advance(decoder_, decoder_cadence_, unit.reference, reset, g, false);
         check(queue_.wait(done));
-        std::vector<Frame> frames;
-        for (std::size_t f = 0; f < timestamps.size(); ++f) frames.push_back(shown(luma, chroma, f, g, timestamps[f]));
-        return frames;
+        std::vector<Picture> pictures;  // each keeps the planes from being reused until it is taken
+        for (std::size_t f = 0; f < timestamps.size(); ++f) {
+            pictures.push_back([luma, chroma, f, g, time = timestamps[f]]() -> Result<Frame> {
+                try {
+                    return shown(luma, chroma, f, g, time);
+                } catch (const std::exception& exception) {
+                    return fail(exception.what());
+                }
+            });
+        }
+        return pictures;
     }
 
     // Every binary16 value as a double, by bit pattern.
@@ -925,6 +954,7 @@ private:
     Reference decoder_;
     codec::EarlierStates<Reference> encoder_before_;
     codec::EarlierStates<Reference> decoder_before_;
+    std::uint64_t units_{0};  // begun, of both directions: only for profiles
     Cadence encoder_cadence_;
     Cadence decoder_cadence_;
     int decoder_lowest_{0};  // the entropy index from which on the decoded sequence codes its elements

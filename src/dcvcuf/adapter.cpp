@@ -470,7 +470,7 @@ public:
                 access_unit.value().qp, access_unit.value().width,
                 access_unit.value().height, payload.value().timestamps.front());
             if (!decoded) return decoded.error();
-            outputs_.push_back(std::move(decoded.value()));
+            outputs_.push_back([frame = std::move(decoded.value())]() mutable -> Result<Frame> { return std::move(frame); });
             reference_valid_ = true;
             decoded_.intra();
         } else {
@@ -500,8 +500,8 @@ public:
                     decoded.error().code() == ErrorCode::malformed_bitstream;
                 return decoded.error();
             }
-            for (auto& frame : decoded.value())
-                outputs_.push_back(std::move(frame));
+            for (auto& picture : decoded.value())
+                outputs_.push_back(std::move(picture));
             reference_valid_ = true;
             decoded_.predicted(access_unit.value(), compact);
         }
@@ -515,7 +515,7 @@ public:
 
     Result<Frame> receive_frame() override {
         if (!outputs_.empty()) {
-            Frame output = std::move(outputs_.front());
+            auto output = outputs_.front()();
             outputs_.pop_front();
             return output;
         }
@@ -544,7 +544,7 @@ private:
     std::shared_ptr<ExecutionSession> provider_;
     std::shared_ptr<Statistics> statistics_;
     codec::StreamNumerics numerics_;
-    std::deque<Frame> outputs_;
+    std::deque<Picture> outputs_;
     std::optional<AccessUnit> sequence_;  // what compact units inherit from the last intra unit
     codec::DecodedUnits decoded_;
     bool flushed_{};
