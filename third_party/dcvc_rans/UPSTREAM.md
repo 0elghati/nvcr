@@ -17,6 +17,10 @@ table per CDF that is made when the CDF is first used, instead of at the first s
 the CDF. The coding rules and bitstream are unchanged, and the wide-CDF and golden-vector
 conformance tests cover the modified path.
 
+`RansDecoderLib` is also aligned to 128 bytes, so that the two decoders of a split stream
+never share a cache line. Without it, decoding took up to 1.8 times the processor time in
+some runs.
+
 NVCR also carries a memory-safety hardening (issue #216) in `rans.cpp` and
 `rans.h`. It does not change the coding rules or any valid stream; the
 golden vectors and the pinned Python/native golden pass unchanged:

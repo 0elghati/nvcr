@@ -138,7 +138,9 @@ private:
     std::list<PendingTask> m_pending;
 };
 
-class RansDecoderLib {
+// NVCR: on cache lines of its own. Two decoders work at the same time and change their state with every symbol; next to
+// each other in memory, they took the line from each other, in some runs and not in others.
+class alignas(128) RansDecoderLib {
 public:
     RansDecoderLib() {}
     virtual ~RansDecoderLib() = default;
