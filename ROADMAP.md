@@ -91,7 +91,7 @@ and 1.54 J with DCVC-UF ([data](https://doi.org/10.5281/zenodo.25797376)).
 | #366 | GPU energy of the networks | Open |
 | #367 | Copies between CPU and GPU | Started 2027-01-01. DCVC-UF copies a decoded picture only when it is taken: 141 to 160 frames/s at 1080p on an RTX 4070, same pictures. Large copies then run beside the kernels, on any GPU that can do both at once: another 4 % for DCVC-UF and 2 % for DCVC-RT decoding. Native DCVC-UF keeps its features as halves between stages. Energy per frame against 1.14.0, quick check (one clip, 1080p, QP 42, start-up included): DCVC-UF decoding -14 % native and -2.5 % exact, encoding -7.5 % and -2 %; DCVC-RT decoding about -2 % and -1 %, native encoding -6 %: its input pictures come from pinned memory, so the processor no longer spins until the GPU reads them. Left: the symbols of the DCVC-RT decoder |
 | #368 | Entropy coding, same bytes | Open |
-| #369 | Start-up energy | Open |
+| #369 | Start-up energy | Started 2027-01-01: the model files are verified while CUDA starts, and uploaded from the file cache without a copy. A run of 9 frames, native 1080p on an RTX 4070, takes 0.39 instead of 0.57 to 0.68 s and, with the savings of #367, 17 to 32 % less energy than 1.14.0 (quick check). Damaged, cut and missing files are still refused. Left: loading only what the operation needs |
 | #370 | Parallel bitstream, for a later version that may break compatibility | Waits for #367 and #368 |
 
 Until #370, streams stay byte-identical and decoded pictures do not change. Each change
