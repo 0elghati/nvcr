@@ -62,6 +62,8 @@ void* upload(const Picture& p, int stride) {
     void* pointer = nullptr;
     require(cudaMalloc(&pointer, data.size() * 2U) == cudaSuccess, "cudaMalloc");
     require(cudaMemcpy(pointer, data.data(), data.size() * 2U, cudaMemcpyHostToDevice) == cudaSuccess, "upload");
+    // cudaMemcpy can return earlier, and the streams of the tests do not wait for it.
+    require(cudaStreamSynchronize(nullptr) == cudaSuccess, "upload");
     return pointer;
 }
 
@@ -315,6 +317,7 @@ void edges(int height, int width, bool interleaved) {
         void* pointer = nullptr;
         require(cudaMalloc(&pointer, data.size() * sizeof(T)) == cudaSuccess, "cudaMalloc");
         require(cudaMemcpy(pointer, data.data(), data.size() * sizeof(T), cudaMemcpyHostToDevice) == cudaSuccess, "upload");
+        require(cudaStreamSynchronize(nullptr) == cudaSuccess, "upload");
         return pointer;
     };
     const auto same = [&]<class T>(const void* device, const std::vector<int>& planar, int channels, T, bool together,
