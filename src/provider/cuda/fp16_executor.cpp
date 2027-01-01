@@ -294,6 +294,7 @@ struct Fp16Executor::Impl final {
         }
         if (auto status = check(cudaStreamSynchronize(stream), "cannot upload the weights"); !status) return status;
         pack.data = {};  // everything is on the device now
+        pack.file.reset();
         return {};
     }
 

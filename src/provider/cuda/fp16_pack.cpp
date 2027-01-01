@@ -2,10 +2,14 @@
 
 #include "../../common/json.hpp"
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -380,26 +384,29 @@ std::size_t Fp16Program::find(std::string_view tensor) const noexcept {
 }
 
 Result<Fp16Pack> Fp16Pack::load(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return Error(ErrorCode::missing_artifact, "cannot open " + path.string(), std::string(subsystem));
-    std::array<char, 16> prefix{};
-    file.read(prefix.data(), prefix.size());
+    // Mapped, because reading hundreds of megabytes into new memory takes longer than uploading them.
+    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) return Error(ErrorCode::missing_artifact, "cannot open " + path.string(), std::string(subsystem));
+    struct stat status{};
+    const bool sized = ::fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode);
+    const auto file_bytes = sized ? static_cast<std::size_t>(status.st_size) : 0U;
+    void* mapped = file_bytes >= 16U ? ::mmap(nullptr, file_bytes, PROT_READ, MAP_PRIVATE | MAP_POPULATE, descriptor, 0) : MAP_FAILED;
+    ::close(descriptor);
+    if (mapped == MAP_FAILED) return invalid("cannot read " + path.string());
+    Fp16Pack pack;
+    pack.file = std::shared_ptr<const void>(mapped, [file_bytes](const void* memory) {
+        ::munmap(const_cast<void*>(memory), file_bytes);
+    });
+    const std::string_view text(static_cast<const char*>(mapped), file_bytes);
     std::uint64_t header_bytes = 0;
-    std::memcpy(&header_bytes, prefix.data() + 8, sizeof(header_bytes));
-    if (!file || std::string_view(prefix.data(), 8) != magic || header_bytes == 0 || header_bytes > max_header_bytes) {
+    std::memcpy(&header_bytes, text.data() + 8, sizeof(header_bytes));
+    if (text.substr(0, 8) != magic || header_bytes == 0 || header_bytes > max_header_bytes) {
         return invalid(path.string() + " is not a pack");
     }
-    std::error_code status;
-    const auto file_bytes = std::filesystem::file_size(path, status);
-    const auto data_begin = (16U + header_bytes + 63U) / 64U * 64U;
-    if (status || file_bytes < data_begin) return invalid(path.string() + " is truncated");
-    std::string header(static_cast<std::size_t>(header_bytes), '\0');
-    file.read(header.data(), static_cast<std::streamsize>(header.size()));
-    Fp16Pack pack;
-    pack.data.resize(static_cast<std::size_t>(file_bytes - data_begin));
-    file.seekg(static_cast<std::streamoff>(data_begin));
-    file.read(reinterpret_cast<char*>(pack.data.data()), static_cast<std::streamsize>(pack.data.size()));
-    if (!file) return invalid("cannot read " + path.string());
+    const auto data_begin = (16U + static_cast<std::size_t>(header_bytes) + 63U) / 64U * 64U;
+    if (file_bytes < data_begin) return invalid(path.string() + " is truncated");
+    const auto header = text.substr(16, static_cast<std::size_t>(header_bytes));
+    pack.data = std::as_bytes(std::span(text.data() + data_begin, file_bytes - data_begin));
 
     auto json = detail::json::parse(header, subsystem);
     if (!json) return json.error();
