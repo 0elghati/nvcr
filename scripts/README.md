@@ -25,6 +25,8 @@ The runtime does not depend on Python. These scripts prepare artifacts, package 
 | `benchmark_docker.sh` | Pull an NVCR runtime image and run the same diagnostic matrix with `docker run` |
 | `consolidate_portability_results.py` | Validate and consolidate the ten-repetition NVCR-only Docker portability dataset |
 | `profile_energy.py` | Capture optional Jetson energy measurements |
+| `measure_energy.py` | Measure the energy of any command on a PC: GPU board and CPU package |
+| `compare_energy.py` | Compare the energy of NVCR builds after checking that their output is equal, or list the time of every stage |
 
 ## Prepare and validate
 

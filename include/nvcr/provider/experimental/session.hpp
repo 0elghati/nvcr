@@ -183,6 +183,20 @@ public:
         std::span<const TensorView> tensors,
         std::span<const ExecutionDependency> dependencies) = 0;
 
+    // For profiling only. Between these two calls, which come from one thread, a codec codes
+    // one unit, and a provider that profiles reports what it does in between together.
+    virtual void begin_unit(std::string_view operation, bool intra, std::uint64_t index) {
+        static_cast<void>(operation);
+        static_cast<void>(intra);
+        static_cast<void>(index);
+    }
+    virtual void end_unit() noexcept {}
+    // Time the codec itself spent on the host within the unit.
+    virtual void record_host_time(std::string_view name, double milliseconds) {
+        static_cast<void>(name);
+        static_cast<void>(milliseconds);
+    }
+
     // Wait for this session's outstanding work and clear transient execution
     // state. Loaded stages and retained buffers remain valid. Destruction has
     // the same wait-for-owned-work rule but cannot report completion errors.

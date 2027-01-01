@@ -718,6 +718,20 @@ public:
     [[nodiscard]] bool supports_numerics_profile(std::string_view profile) const noexcept override;
     [[nodiscard]] bool splits_stages() const noexcept override { return true; }
 
+    void begin_unit(std::string_view operation, bool intra, std::uint64_t index) override {
+        if (!profiler_.enabled()) return;
+        profiler_.begin(std::string(operation), intra ? FrameType::intra : FrameType::predicted, index);
+        active_profiler = &profiler_;
+    }
+    void end_unit() noexcept override {
+        if (!profiler_.enabled()) return;
+        active_profiler = nullptr;
+        profiler_.finish();
+    }
+    void record_host_time(std::string_view name, double milliseconds) override {
+        profiler_.record_cpu_stage(std::string(name), milliseconds);
+    }
+
     [[nodiscard]] Result<session_api::Completion> submit(
         const session_api::ExecutableStage& stage,
         std::span<const session_api::TensorView> tensors,

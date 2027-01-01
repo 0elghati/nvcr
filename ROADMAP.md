@@ -87,7 +87,7 @@ and 1.54 J with DCVC-UF ([data](https://doi.org/10.5281/zenodo.25797376)).
 
 | Issue | Scope | Status |
 |---|---|---|
-| #365 | Energy per stage, power limits, pacing, the two speeds at QP 63 | Started 2027-01-01. It decides the order of the rest |
+| #365 | Energy per stage, power limits, pacing, the two speeds at QP 63 | Started 2027-01-01: tools written, nothing measured yet. It decides the order of the rest |
 | #366 | GPU energy of the networks | Open |
 | #367 | Copies between CPU and GPU | Open |
 | #368 | Entropy coding, same bytes | Open |

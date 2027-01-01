@@ -151,6 +151,7 @@ Result<void> synchronize_stream(cudaStream_t stream, std::string_view operation)
 
 Result<void> synchronize_event(cudaEvent_t event, std::string_view operation) {
     if (active_profiler != nullptr) active_profiler->record_synchronization();
+    const CpuProfileScope waiting("gpu_wait");
     const auto synchronized = cudaEventSynchronize(event);
     if (synchronized != cudaSuccess) return cuda_error(operation, synchronized);
     return {};

@@ -337,6 +337,7 @@ Result<Frame> ycbcr_device_to_yuv420p8(
     }
     auto synchronized = synchronize_event(complete.data, "cudaEventSynchronize decoded YUV420P8 frame");
     if (!synchronized) return synchronized.error();
+    const CpuProfileScope copying("frame_copy");
     return Frame::copy_from(
         width, height, PixelFormat::yuv420p8,
         std::span<const std::byte>(host_buffer.data, byte_count), timestamp);
@@ -648,7 +649,10 @@ Result<CodecEncodeResult> encode_intra(
     if (!frame_device_result) return frame_device_result.error();
     auto frame_device = std::move(frame_device_result.value());
 
-    status = cudaEventSynchronize(entropy_ready.data);
+    {
+        const CpuProfileScope waiting("gpu_wait");
+        status = cudaEventSynchronize(entropy_ready.data);
+    }
     if (status != cudaSuccess) return cuda_error("cudaEventSynchronize I entropy", status);
 
     const bool two_coders =
@@ -1252,7 +1256,10 @@ Result<CodecEncodeResult> encode_predicted(
         next_features = take_if_present(prepared.value(), "features");
         next_context = take_if_present(prepared.value(), "context");
     }
-    status = cudaEventSynchronize(entropy_ready.data);
+    {
+        const CpuProfileScope waiting("gpu_wait");
+        status = cudaEventSynchronize(entropy_ready.data);
+    }
     if (status != cudaSuccess) return cuda_error("cudaEventSynchronize entropy", status);
 
     const auto entropy_start = std::chrono::steady_clock::now();
