@@ -493,6 +493,14 @@ Result<void> pass(cudaEvent_t turn, cudaStream_t from, cudaStream_t to) {
 
 }  // namespace
 
+Result<void> ProgramSession::copy_out(void* host, const void* device, std::size_t bytes, cudaEvent_t done) {
+    if (auto passed = pass(done, stream_, copies_.stream); !passed) return passed;
+    if (auto copied = copy_async(host, device, bytes, cudaMemcpyDeviceToHost, copies_.stream, "copy to the host"); !copied) {
+        return copied;
+    }
+    return record_cuda_event(done, copies_.stream, "cudaEventRecord copy to the host");
+}
+
 Result<std::byte*> ProgramSession::staging(const std::string& key, std::size_t bytes) {
     auto& [memory, turn] = staging_[key];
     if (memory.bytes < bytes) {
@@ -759,18 +767,10 @@ Result<session_api::Completion> ProgramSession::submit(
     bool overlapped = false;
     for (const auto& output : downloads) {
         const bool apart = output.turn != nullptr;
-        if (apart) {
-            if (auto passed = pass(output.turn, stream_, copies_.stream); !passed) return passed.error();
-            overlapped = true;
-        }
-        auto copied = copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost,
-                                 apart ? copies_.stream : stream_, "stage output");
+        overlapped = overlapped || apart;
+        auto copied = apart ? copy_out(output.host, output.device, output.bytes, output.turn)
+                            : copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost, stream_, "stage output");
         if (!copied) return copied.error();
-        if (apart) {
-            if (const auto status = cudaEventRecord(output.turn, copies_.stream); status != cudaSuccess) {
-                return cuda_error("cudaEventRecord staging", status);
-            }
-        }
     }
 
     std::function<Result<void>()> verify;

@@ -695,6 +695,9 @@ public:
         return bundle_files_;
     }
     [[nodiscard]] cudaStream_t stream() const noexcept { return stream_; }
+    // Copies the result of the stages so far to the host while later ones run. Before the device memory is freed or
+    // used again, the caller waits for `done`.
+    [[nodiscard]] Result<void> copy_out(void* host, const void* device, std::size_t bytes, cudaEvent_t done);
     // Routes CUDA allocations made outside a submission to this session.
     [[nodiscard]] CudaAllocationScope allocation_scope() {
         return CudaAllocationScope(

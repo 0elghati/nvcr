@@ -291,7 +291,7 @@ Result<Frame> ycbcr_device_to_yuv420p8(
     std::uint32_t height,
     Timestamp timestamp,
     PinnedHostBuffer<std::byte>& host_buffer,
-    cudaStream_t stream,
+    ProgramSession& engines,
     const std::function<Result<void>()>& meanwhile = {}) {
     if ((width & 1U) != 0U || (height & 1U) != 0U) {
         return Error(
@@ -315,27 +315,21 @@ Result<Frame> ycbcr_device_to_yuv420p8(
         cuda_ops::Shape4D{1, 3, static_cast<std::int32_t>(tensor.shape.d[2]),
                           static_cast<std::int32_t>(tensor.shape.d[3])},
         static_cast<std::int32_t>(width), static_cast<std::int32_t>(height),
-        static_cast<std::uint8_t*>(output_device.value().data), stream);
+        static_cast<std::uint8_t*>(output_device.value().data), engines.stream());
     if (converted != cudaSuccess) {
         return cuda_error("cuda_ops::ycbcr_padded_to_yuv420p8", converted);
     }
     auto ready = host_buffer.ensure(byte_count, "decoded_yuv420p8_frame");
     if (!ready) return ready.error();
-    auto copied = copy_async(
-        host_buffer.data, output_device.value().data, byte_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync decoded YUV420P8 frame");
-    if (!copied) return copied.error();
     // `meanwhile` queues work the GPU can do while this picture is copied out.
     CudaEvent complete;
     const auto created = cudaEventCreateWithFlags(&complete.data, cuda::waited_event_flags);
     if (created != cudaSuccess) return cuda_error("cudaEventCreateWithFlags decoded frame", created);
-    auto recorded = record_cuda_event(complete.data, stream, "cudaEventRecord decoded frame");
-    if (!recorded) return recorded.error();
-    if (meanwhile) {
-        auto queued = meanwhile();
-        if (!queued) return queued.error();
-    }
+    auto copied = engines.copy_out(host_buffer.data, output_device.value().data, byte_count, complete.data);
+    if (!copied) return copied.error();
+    const auto queued = meanwhile ? meanwhile() : Result<void>{};
     auto synchronized = synchronize_event(complete.data, "cudaEventSynchronize decoded YUV420P8 frame");
+    if (!queued) return queued.error();
     if (!synchronized) return synchronized.error();
     const CpuProfileScope copying("frame_copy");
     return Frame::copy_from(
@@ -675,7 +669,7 @@ Result<CodecEncodeResult> encode_intra(
     if (!payload) return payload.error();
 
     auto reconstructed = ycbcr_device_to_yuv420p8(
-        frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
+        frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, engines);
     if (!reconstructed) return reconstructed.error();
 
     frame_device.name = "reference_frame";
@@ -896,7 +890,7 @@ Result<CodecDecodeResult> decode_intra(
     if (!frame_device_result) return frame_device_result.error();
     auto frame_device = std::move(frame_device_result.value());
     auto frame = ycbcr_device_to_yuv420p8(
-        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream);
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, engines);
     if (!frame) return frame.error();
     frame_device.name = "reference_frame";
     device_dpb.clear();
@@ -1286,7 +1280,7 @@ Result<CodecEncodeResult> encode_predicted(
     if (verify_reconstruction) {
         if (!frame_device) return backend_error("the synthesis stage returned no picture");
         auto reconstructed = ycbcr_device_to_yuv420p8(
-            *frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
+            *frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, engines);
         if (!reconstructed) return reconstructed.error();
         reconstructed_frame = std::move(reconstructed.value());
     }
@@ -1404,17 +1398,13 @@ Result<CodecDecodeResult> decode_predicted(
         reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes0 = decode_staging.indexes[0];
-    auto copied = copy_async(
-        indexes0.data, indexes0_device.value().data, reduced_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync indexes0");
+    auto copied = engines.copy_out(
+        indexes0.data, indexes0_device.value().data, reduced_count, decode_staging.indexes_ready[0].data);
     if (!copied) return copied.error();
-    auto recorded = record_cuda_event(
-        decode_staging.indexes_ready[0].data, stream, "cudaEventRecord indexes0");
-    if (!recorded) return recorded.error();
     auto continued = continue_extraction("context_half");
-    if (!continued) return continued.error();
     auto synchronized = synchronize_event(
         decode_staging.indexes_ready[0].data, "cudaEventSynchronize indexes0");
+    if (!continued) return continued.error();
     if (!synchronized) return synchronized.error();
     auto decoded0 = [&]() -> Result<std::vector<std::int8_t>> {
         CpuProfileScope entropy_scope("p_entropy_decode_y0");
@@ -1476,17 +1466,13 @@ Result<CodecDecodeResult> decode_predicted(
         reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes1 = decode_staging.indexes[1];
-    copied = copy_async(
-        indexes1.data, indexes1_device.value().data, reduced_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync indexes1");
+    copied = engines.copy_out(
+        indexes1.data, indexes1_device.value().data, reduced_count, decode_staging.indexes_ready[1].data);
     if (!copied) return copied.error();
-    recorded = record_cuda_event(
-        decode_staging.indexes_ready[1].data, stream, "cudaEventRecord indexes1");
-    if (!recorded) return recorded.error();
     continued = continue_extraction("context");
-    if (!continued) return continued.error();
     synchronized = synchronize_event(
         decode_staging.indexes_ready[1].data, "cudaEventSynchronize indexes1");
+    if (!continued) return continued.error();
     if (!synchronized) return synchronized.error();
     auto decoded1 = [&]() -> Result<std::vector<std::int8_t>> {
         CpuProfileScope entropy_scope("p_entropy_decode_y1");
@@ -1546,7 +1532,7 @@ Result<CodecDecodeResult> decode_predicted(
         return {};
     };
     auto frame = ycbcr_device_to_yuv420p8(
-        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream, prepare_next);
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, engines, prepare_next);
     if (!frame) return frame.error();
     device_dpb.frame = std::move(frame_device);
     device_dpb.feature = std::move(feature_device);
