@@ -223,6 +223,7 @@ ProgramSession::ProgramSession(std::string provider) : provider_(std::move(provi
 ProgramSession::~ProgramSession() {
     if (stream_ != nullptr) {
         static_cast<void>(cudaStreamSynchronize(stream_));
+        static_cast<void>(cudaStreamSynchronize(copies_.stream));
     }
     // These use the stream until they are gone.
     pack_programs_.reset();
@@ -242,6 +243,9 @@ Result<void> ProgramSession::open(std::int32_t device_id) {
     if (stream_status != cudaSuccess) {
         stream_owner_.reset();
         return cuda_error("cudaStreamCreateWithFlags", stream_status);
+    }
+    if (const auto status = cudaStreamCreateWithFlags(&copies_.stream, cudaStreamNonBlocking); status != cudaSuccess) {
+        return cuda_error("cudaStreamCreateWithFlags copies", status);
     }
     stream_ = stream_owner_->stream;
     return {};
@@ -445,11 +449,12 @@ Result<session_api::ExecutableStage> ProgramSession::load_stage(
 
 Result<void> ProgramSession::reset() {
     auto synchronized = synchronize_stream(stream_, "cudaStreamSynchronize session reset");
+    if (synchronized) synchronized = synchronize_stream(copies_.stream, "cudaStreamSynchronize copies reset");
     if (synchronized) scratch_arena_.reset();
     return synchronized;
 }
 
-Result<void> ProgramSession::wait_for(std::span<const session_api::ExecutionDependency> dependencies) {
+Result<void> ProgramSession::wait_for(std::span<const session_api::ExecutionDependency> dependencies, bool copies) {
     for (const auto& dependency : dependencies) {
         if (!dependency.completion || dependency.completion->owner_id() != owner_id_) {
             return Error(
@@ -465,6 +470,7 @@ Result<void> ProgramSession::wait_for(std::span<const session_api::ExecutionDepe
                 "the dependency has an incompatible completion handle",
                 provider_);
         }
+        if (!copies) continue;
         const auto waited = cudaStreamWaitEvent(stream_, concrete_completion->event(), 0);
         if (waited != cudaSuccess) {
             return cuda_error("cudaStreamWaitEvent dependency", waited);
@@ -473,12 +479,51 @@ Result<void> ProgramSession::wait_for(std::span<const session_api::ExecutionDepe
     return {};
 }
 
+namespace {
+
+constexpr std::size_t overlapped_bytes = 256 * 1024;  // smaller copies take less time than handing them over
+
+// What `to` does from now on waits for what `from` has done so far.
+Result<void> pass(cudaEvent_t turn, cudaStream_t from, cudaStream_t to) {
+    auto status = cudaEventRecord(turn, from);
+    if (status == cudaSuccess) status = cudaStreamWaitEvent(to, turn, 0);
+    if (status != cudaSuccess) return cuda_error("handing memory to another stream", status);
+    return {};
+}
+
+}  // namespace
+
+Result<void> ProgramSession::copy_out(void* host, const void* device, std::size_t bytes, cudaEvent_t done) {
+    if (auto passed = pass(done, stream_, copies_.stream); !passed) return passed;
+    if (auto copied = copy_async(host, device, bytes, cudaMemcpyDeviceToHost, copies_.stream, "copy to the host"); !copied) {
+        return copied;
+    }
+    return record_cuda_event(done, copies_.stream, "cudaEventRecord copy to the host");
+}
+
+Result<void> ProgramSession::copy_in(void* device, const void* host, std::size_t bytes, cudaEvent_t turn) {
+    if (const auto status = cudaStreamWaitEvent(copies_.stream, turn, 0); status != cudaSuccess) {
+        return cuda_error("cudaStreamWaitEvent copy to the device", status);
+    }
+    auto copied = copy_async(device, host, bytes, cudaMemcpyHostToDevice, copies_.stream, "copy to the device");
+    return copied ? pass(turn, copies_.stream, stream_) : copied;
+}
+
 Result<std::byte*> ProgramSession::staging(const std::string& key, std::size_t bytes) {
-    auto& memory = staging_[key];
+    auto& [memory, turn] = staging_[key];
     if (memory.bytes < bytes) {
         auto allocated = allocate_cuda(bytes);
         if (!allocated) return allocated.error();
+        if (turn.data == nullptr) {
+            const auto status = cudaEventCreateWithFlags(&turn.data, cudaEventDisableTiming);
+            if (status != cudaSuccess) return cuda_error("cudaEventCreateWithFlags staging", status);
+        }
+        // The old memory is freed, and the new one allocated, in the order of stream_.
+        if (auto waited = pass(turn.data, copies_.stream, stream_); !waited) return waited.error();
         memory = std::move(allocated.value());
+        if (const auto status = cudaEventRecord(turn.data, stream_); status != cudaSuccess) {
+            return cuda_error("cudaEventRecord staging", status);
+        }
     }
     return static_cast<std::byte*>(memory.data);
 }
@@ -569,13 +614,18 @@ Result<session_api::Completion> ProgramSession::submit(
         return Error(ErrorCode::invalid_argument,
                      stage_id + ", " + std::string(tensor.name) + ": " + std::string(problem), provider_);
     };
-    if (auto waited = wait_for(dependencies); !waited) return waited.error();
+    const bool reads_host = std::any_of(tensors.begin(), tensors.end(), [](const session_api::TensorView& tensor) {
+        return tensor.access == session_api::TensorAccess::read && tensor.storage.buffer != nullptr &&
+            tensor.storage.buffer->domain() == session_api::MemoryDomain::pinned_host;
+    });
+    if (auto waited = wait_for(dependencies, reads_host); !waited) return waited.error();
     std::vector<Fp16Tensor> inputs;
     std::vector<Fp16Tensor> outputs;
     std::map<const void*, FxTensor::Type> special;  // the tensors of an exact program that are not int32
     std::vector<session_api::BufferHandle> retained;
-    struct Download final { void* host; const void* device; std::size_t bytes; };
+    struct Download final { void* host; const void* device; std::size_t bytes; cudaEvent_t turn; };
     std::vector<Download> downloads;
+    std::vector<cudaEvent_t> uploaded;  // on copies_
     struct Bytes final { int channels; Extent extent; std::int32_t* numbers; std::uint8_t* bytes; };
     std::vector<Bytes> narrowed;  // the outputs of a program of halves that the host takes as bytes
     for (const auto& tensor : tensors) {
@@ -594,7 +644,8 @@ Result<session_api::Completion> ProgramSession::submit(
             buffer->domain() == session_api::MemoryDomain::pinned_host &&
             (tensor.data_type == session_api::TensorDataType::int8 || tensor.data_type == session_api::TensorDataType::uint8);
         // A stage that is not normative can exchange FP16 numbers with others.
-        const bool halves = exact != nullptr && stage->descriptor().numerics_profile.empty() &&
+        const bool halves = (half != nullptr ? expected == session_api::TensorDataType::int32
+                                             : stage->descriptor().numerics_profile.empty()) &&
             tensor.data_type == session_api::TensorDataType::float16;
         if ((tensor.data_type != expected && !bytes_only && !halves) || tensor.shape.size() != 4U || tensor.shape[0] != 1 ||
             !std::all_of(tensor.shape.begin(), tensor.shape.end(),
@@ -638,13 +689,24 @@ Result<session_api::Completion> ProgramSession::submit(
                 }
             }
         } else if (elements > 1U || half != nullptr || bytes_only || halves) {  // the exact executor reads single values, such as a QP, from the host
-            auto device = staging(stage_id + "/" + std::string(tensor.name), bytes);
+            // By size alone, so that copies into and out of the same host buffer keep their order.
+            const bool apart = bytes >= overlapped_bytes;
+            const auto key = stage_id + "/" + std::string(tensor.name) + (apart ? "/copies" : "");
+            auto device = staging(key, bytes);
             if (!device) return device.error();
+            const auto turn = apart ? staging_.at(key).turn.data : nullptr;
+            if (turn != nullptr && !reads) {
+                const auto status = cudaStreamWaitEvent(stream_, turn, 0);
+                if (status != cudaSuccess) return cuda_error("cudaStreamWaitEvent staging", status);
+            }
             if (reads) {
-                auto copied = copy_async(device.value(), address, bytes, cudaMemcpyHostToDevice, stream_, "stage input");
+                auto copied = turn != nullptr
+                    ? copy_in(device.value(), address, bytes, turn)
+                    : copy_async(device.value(), address, bytes, cudaMemcpyHostToDevice, stream_, "stage input");
                 if (!copied) return copied.error();
+                if (turn != nullptr) uploaded.push_back(turn);
             } else {
-                downloads.push_back({address, device.value(), bytes});
+                downloads.push_back({address, device.value(), bytes, turn});
             }
             address = device.value();
             if (half != nullptr && bytes_only) {
@@ -667,7 +729,7 @@ Result<session_api::Completion> ProgramSession::submit(
             special[address] = tensor.data_type == session_api::TensorDataType::int8 ? FxTensor::Type::int8
                                                                                      : FxTensor::Type::uint8;
         }
-        (reads ? inputs : outputs).push_back({tensor.name, channels, extent, address, interleaved});
+        (reads ? inputs : outputs).push_back({tensor.name, channels, extent, address, interleaved, half != nullptr && halves});
         retained.push_back(tensor.storage.buffer);
     }
 
@@ -698,14 +760,23 @@ Result<session_api::Completion> ProgramSession::submit(
         static_cast<void>(cudaEventRecord(events.second, stream_));
         active_profiler->record_cuda_stage(stage_id, events.first, events.second);
     }
+    for (const auto turn : uploaded) {
+        if (const auto status = cudaEventRecord(turn, stream_); status != cudaSuccess) {
+            return cuda_error("cudaEventRecord staging", status);
+        }
+    }
     if (!ran) return ran.error();
     for (const auto& [channels, extent, numbers, bytes] : narrowed) {
         const auto status = ops::narrow({numbers, 1, extent.height * extent.width}, channels, extent.height, extent.width,
                                         bytes, stream_);
         if (status != cudaSuccess) return cuda_error("bytes of a stage output", status);
     }
+    bool overlapped = false;
     for (const auto& output : downloads) {
-        auto copied = copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost, stream_, "stage output");
+        const bool apart = output.turn != nullptr;
+        overlapped = overlapped || apart;
+        auto copied = apart ? copy_out(output.host, output.device, output.bytes, output.turn)
+                            : copy_async(output.host, output.device, output.bytes, cudaMemcpyDeviceToHost, stream_, "stage output");
         if (!copied) return copied.error();
     }
 
@@ -736,7 +807,12 @@ Result<session_api::Completion> ProgramSession::submit(
     if (const auto status = cudaEventCreateWithFlags(&finished, waited_event_flags); status != cudaSuccess) {
         return cuda_error("cudaEventCreateWithFlags completion", status);
     }
-    if (const auto status = cudaEventRecord(finished, stream_); status != cudaSuccess) {
+    auto status = cudaEventRecord(finished, stream_);
+    if (status == cudaSuccess && overlapped) {  // the stage is done when both streams are
+        status = cudaStreamWaitEvent(copies_.stream, finished, 0);
+        if (status == cudaSuccess) status = cudaEventRecord(finished, copies_.stream);
+    }
+    if (status != cudaSuccess) {
         static_cast<void>(cudaEventDestroy(finished));
         return cuda_error("cudaEventRecord completion", status);
     }

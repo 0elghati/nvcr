@@ -20,6 +20,7 @@ struct Fp16Tensor final {
     Extent extent;
     void* data{nullptr};
     bool interleaved{false};  // 32-bit integers only: [row][column][channel], see FxTensor
+    bool halves{false};       // 32-bit integers that only `fixed` makes and `real` reads: kept as the numbers they stand for
 };
 
 class Fp16Executor final {

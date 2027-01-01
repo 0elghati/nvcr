@@ -62,6 +62,8 @@ void* upload(const Picture& p, int stride) {
     void* pointer = nullptr;
     require(cudaMalloc(&pointer, data.size() * 2U) == cudaSuccess, "cudaMalloc");
     require(cudaMemcpy(pointer, data.data(), data.size() * 2U, cudaMemcpyHostToDevice) == cudaSuccess, "upload");
+    // cudaMemcpy can return earlier, and the streams of the tests do not wait for it.
+    require(cudaStreamSynchronize(nullptr) == cudaSuccess, "upload");
     return pointer;
 }
 
@@ -218,6 +220,75 @@ void programs(int height, int width) {
     cudaStreamDestroy(stream);
 }
 
+// Integers that the caller keeps as halves: the same numbers, bit for bit, whether a program makes, reads or passes them on.
+void halves(int height, int width) {
+    const auto size = " " + std::to_string(height) + "x" + std::to_string(width);
+    Fp16Program program;
+    program.name = "test";
+    program.tensor_names = {"y", "copy", "fixed", "numbers", "out"};  // the copy is rounded in place
+    program.channels = {4, 4, 4, 4, 4};
+    program.types = {Fp16Type::half, Fp16Type::half, Fp16Type::int32, Fp16Type::half, Fp16Type::half};
+    program.inputs = {0, 2};
+    program.outputs = {2, 4};
+    for (std::size_t n = 0; n < 4; ++n) {
+        Fp16Step step;
+        step.op = std::array{Fp16Step::Op::pad, Fp16Step::Op::fixed, Fp16Step::Op::real, Fp16Step::Op::pad}[n];
+        step.inputs = {n};
+        step.output = n + 1;
+        step.shift = 14;
+        step.least = -(1 << 13);  // some values are beyond it
+        step.most = 1 << 30;
+        program.steps.push_back(step);
+    }
+    Fp16Pack pack;
+    pack.programs.push_back(program);
+    pack.data.resize(64);
+    cudaStream_t stream{};
+    require(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream");
+    auto created = Fp16Executor::create(std::move(pack), stream);
+    require(static_cast<bool>(created), created ? "" : created.error().describe());
+    const auto& loaded = created.value()->programs()[0];
+
+    auto y = random(4, height, width);
+    for (std::size_t n = 0; n < y.values.size(); n += 2) y.values[n] *= 0.01F;  // finer than the integers
+    const auto count = y.values.size();
+    const Extent extent{height, width};
+    std::vector<void*> memory{upload(y, height * width)};
+    const auto tensor = [&](std::string_view name, bool kept = false) {
+        void* data = nullptr;
+        require(cudaMalloc(&data, count * 4U) == cudaSuccess, "cudaMalloc");
+        memory.push_back(data);
+        return Fp16Tensor{name, 4, extent, data, false, kept};
+    };
+    const Fp16Tensor input{"y", 4, extent, memory[0]};
+    const auto integers = tensor("fixed"), kept = tensor("fixed", true);
+    const std::array out{tensor("out"), tensor("out"), tensor("out")};
+    const auto run = [&](std::vector<Fp16Tensor> inputs, std::vector<Fp16Tensor> outputs) {
+        auto status = created.value()->run(loaded, inputs, outputs);
+        require(static_cast<bool>(status), (status ? "" : status.error().describe()) + size);
+    };
+    run({input}, {integers, out[0]});
+    run({input}, {kept, out[1]});
+    run({kept}, {out[2]});
+    require(cudaStreamSynchronize(stream) == cudaSuccess, "halves" + size);
+    const auto read = [&](const Fp16Tensor& from) {
+        std::vector<std::uint16_t> bits(count);
+        require(cudaMemcpy(bits.data(), from.data, count * 2U, cudaMemcpyDeviceToHost) == cudaSuccess, "download");
+        return bits;
+    };
+    const auto expected = read(out[0]);
+    require(read(kept) == expected, "kept halves" + size);
+    require(read(out[1]) == expected, "made and read halves" + size);
+    require(read(out[2]) == expected, "read halves" + size);
+
+    auto wrong = input;
+    wrong.halves = true;
+    require(!created.value()->run(loaded, std::vector{wrong}, std::vector{out[0]}), "kept halves as halves");
+    for (void* pointer : memory) cudaFree(pointer);
+    created.value().reset();
+    cudaStreamDestroy(stream);
+}
+
 // The steps at the edges of a program: pictures in 8 bits, integers that count 2^-14 in both memory orders, symbols.
 void edges(int height, int width, bool interleaved) {
     const auto size = " " + std::to_string(height) + "x" + std::to_string(width) + (interleaved ? ", interleaved" : "");
@@ -246,6 +317,7 @@ void edges(int height, int width, bool interleaved) {
         void* pointer = nullptr;
         require(cudaMalloc(&pointer, data.size() * sizeof(T)) == cudaSuccess, "cudaMalloc");
         require(cudaMemcpy(pointer, data.data(), data.size() * sizeof(T), cudaMemcpyHostToDevice) == cudaSuccess, "upload");
+        require(cudaStreamSynchronize(nullptr) == cudaSuccess, "upload");
         return pointer;
     };
     const auto same = [&]<class T>(const void* device, const std::vector<int>& planar, int channels, T, bool together,
@@ -571,6 +643,9 @@ int main() {
     steps(34, 40);
     programs(8, 16);
     programs(7, 5);
+    halves(8, 16);
+    halves(7, 5);
+    halves(34, 46);
     edges(8, 16, false);
     edges(34, 46, false);
     edges(34, 46, true);

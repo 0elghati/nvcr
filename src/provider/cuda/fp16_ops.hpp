@@ -37,6 +37,9 @@ struct View final {
 // Any number of pictures, each of one luma and two chroma planes; [0, 1] or, centered, [-1/2, 1/2].
 [[nodiscard]] cudaError_t picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out,
                                   cudaStream_t stream);
+// The same and then `unshuffle`.
+[[nodiscard]] cudaError_t unshuffle_picture(const std::uint8_t* luma, const std::uint8_t* chroma, bool centered, View out,
+                                            int factor, cudaStream_t stream);
 [[nodiscard]] cudaError_t real(fx::Values in, int shift, View out, cudaStream_t stream);
 // The channels of each picture from `first` on, or the means of their 2x2 cells, rounded to the nearest.
 struct Bytes final {
@@ -72,6 +75,8 @@ struct Selection final {
     int most{0};
 };
 [[nodiscard]] cudaError_t fixed(View in, const Selection& of, int channels, fx::Values out, cudaStream_t stream);
+// The same as `fixed` and then `real`: halves, in dense planes or, where the size is a multiple of 8, in the place of `in`.
+[[nodiscard]] cudaError_t rounded(View in, const Selection& of, View out, cudaStream_t stream);
 // How many of the `count` ascending edges are not above each scale, or `skipped` for scales up to the threshold.
 struct Edges final {
     const std::int32_t* values{nullptr};

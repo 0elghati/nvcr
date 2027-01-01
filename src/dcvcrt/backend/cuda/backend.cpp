@@ -285,13 +285,38 @@ std::int32_t round_up(std::int32_t value, std::int32_t multiple) {
     return ((value + multiple - 1) / multiple) * multiple;
 }
 
+// The bytes of the picture to encode. From memory that is not pinned, CUDA would copy them while the processor waits for
+// the GPU to get there.
+struct InputStaging final {
+    PinnedHostBuffer<std::byte> host;
+    CudaAllocation device;
+    CudaEvent turn;  // recorded on the stream once the picture is converted
+};
+
+Result<void> upload_frame(const Frame& frame, InputStaging& input, ProgramSession& engines) {
+    const auto bytes = frame.data();
+    if (auto ready = input.host.ensure(bytes.size(), "input_frame"); !ready) return ready;
+    if (input.device.bytes < bytes.size()) {
+        void* memory = nullptr;
+        const auto status = cuda::device_malloc(&memory, bytes.size());
+        if (status != cudaSuccess) return cuda_error("cannot allocate the input picture", status);
+        input.device = CudaAllocation(memory, bytes.size(), nullptr);
+    }
+    if (input.turn.data == nullptr) {
+        const auto status = cudaEventCreateWithFlags(&input.turn.data, cudaEventDisableTiming);
+        if (status != cudaSuccess) return cuda_error("cudaEventCreateWithFlags input picture", status);
+    }
+    std::copy(bytes.begin(), bytes.end(), input.host.data);
+    return engines.copy_in(input.device.data, input.host.data, bytes.size(), input.turn.data);
+}
+
 Result<Frame> ycbcr_device_to_yuv420p8(
     const DeviceTensor& tensor,
     std::uint32_t width,
     std::uint32_t height,
     Timestamp timestamp,
     PinnedHostBuffer<std::byte>& host_buffer,
-    cudaStream_t stream,
+    ProgramSession& engines,
     const std::function<Result<void>()>& meanwhile = {}) {
     if ((width & 1U) != 0U || (height & 1U) != 0U) {
         return Error(
@@ -315,27 +340,21 @@ Result<Frame> ycbcr_device_to_yuv420p8(
         cuda_ops::Shape4D{1, 3, static_cast<std::int32_t>(tensor.shape.d[2]),
                           static_cast<std::int32_t>(tensor.shape.d[3])},
         static_cast<std::int32_t>(width), static_cast<std::int32_t>(height),
-        static_cast<std::uint8_t*>(output_device.value().data), stream);
+        static_cast<std::uint8_t*>(output_device.value().data), engines.stream());
     if (converted != cudaSuccess) {
         return cuda_error("cuda_ops::ycbcr_padded_to_yuv420p8", converted);
     }
     auto ready = host_buffer.ensure(byte_count, "decoded_yuv420p8_frame");
     if (!ready) return ready.error();
-    auto copied = copy_async(
-        host_buffer.data, output_device.value().data, byte_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync decoded YUV420P8 frame");
-    if (!copied) return copied.error();
     // `meanwhile` queues work the GPU can do while this picture is copied out.
     CudaEvent complete;
     const auto created = cudaEventCreateWithFlags(&complete.data, cuda::waited_event_flags);
     if (created != cudaSuccess) return cuda_error("cudaEventCreateWithFlags decoded frame", created);
-    auto recorded = record_cuda_event(complete.data, stream, "cudaEventRecord decoded frame");
-    if (!recorded) return recorded.error();
-    if (meanwhile) {
-        auto queued = meanwhile();
-        if (!queued) return queued.error();
-    }
+    auto copied = engines.copy_out(host_buffer.data, output_device.value().data, byte_count, complete.data);
+    if (!copied) return copied.error();
+    const auto queued = meanwhile ? meanwhile() : Result<void>{};
     auto synchronized = synchronize_event(complete.data, "cudaEventSynchronize decoded YUV420P8 frame");
+    if (!queued) return queued.error();
     if (!synchronized) return synchronized.error();
     const CpuProfileScope copying("frame_copy");
     return Frame::copy_from(
@@ -388,6 +407,7 @@ Result<CodecEncodeResult> encode_intra(
     IntraOrchestration& orchestration,
     ImageQuantDeviceCache& image_quant_cache,
     ImageDecodeStaging& image_decode_staging,
+    InputStaging& input,
     PinnedHostBuffer<std::int8_t>& image_z_symbols_buffer,
     PinnedHostBuffer<std::int16_t>& image_indexes0_buffer,
     PinnedHostBuffer<std::int16_t>& image_indexes1_buffer,
@@ -409,27 +429,25 @@ Result<CodecEncodeResult> encode_intra(
     const auto padded_width = round_up(static_cast<std::int32_t>(frame.width()), 16);
     auto input_frame = allocate_device_tensor_scratch("frame", make_dims(3, padded_height, padded_width));
     if (!input_frame) return input_frame.error();
-    auto input_bytes_device = allocate_cuda_scratch(frame.data().size());
-    if (!input_bytes_device) return input_bytes_device.error();
-    auto copied = copy_async(
-        input_bytes_device.value().data, frame.data().data(), frame.data().size(),
-        cudaMemcpyHostToDevice, stream, "cudaMemcpyAsync I-frame input bytes");
+    auto copied = upload_frame(frame, input, engines);
     if (!copied) return copied.error();
     {
         CpuProfileScope stage("i_input_color_convert_gpu");
         cudaError_t converted = cudaSuccess;
         if (frame.pixel_format() == PixelFormat::yuv420p8) {
             converted = cuda_ops::yuv420p8_to_ycbcr_padded(
-                input_bytes_device.value().data, static_cast<std::int32_t>(frame.width()),
+                input.device.data, static_cast<std::int32_t>(frame.width()),
                 static_cast<std::int32_t>(frame.height()), input_frame.value().storage.data,
                 padded_height, padded_width, stream);
         } else {
             converted = cuda_ops::rgb24_to_ycbcr_padded(
-                input_bytes_device.value().data, static_cast<std::int32_t>(frame.width()),
+                input.device.data, static_cast<std::int32_t>(frame.width()),
                 static_cast<std::int32_t>(frame.height()), input_frame.value().storage.data,
                 padded_height, padded_width, stream);
         }
         if (converted != cudaSuccess) return cuda_error("cuda_ops I-frame input color convert", converted);
+        auto recorded = record_cuda_event(input.turn.data, stream, "cudaEventRecord I-frame input");
+        if (!recorded) return recorded.error();
     }
 
     auto& q_enc_opt = image_quant_cache.q_enc[qp];
@@ -675,7 +693,7 @@ Result<CodecEncodeResult> encode_intra(
     if (!payload) return payload.error();
 
     auto reconstructed = ycbcr_device_to_yuv420p8(
-        frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
+        frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, engines);
     if (!reconstructed) return reconstructed.error();
 
     frame_device.name = "reference_frame";
@@ -896,7 +914,7 @@ Result<CodecDecodeResult> decode_intra(
     if (!frame_device_result) return frame_device_result.error();
     auto frame_device = std::move(frame_device_result.value());
     auto frame = ycbcr_device_to_yuv420p8(
-        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream);
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, engines);
     if (!frame) return frame.error();
     frame_device.name = "reference_frame";
     device_dpb.clear();
@@ -951,6 +969,7 @@ Result<CodecEncodeResult> encode_predicted(
     DeviceDpb& device_dpb,
     ProgramSession& engines, PredictedOrchestration& orchestration,
     VideoQuantDeviceCache& quant_cache,
+    InputStaging& input,
     PinnedHostBuffer<std::int8_t>& z_symbols_buffer,
     PinnedHostBuffer<std::int16_t>& indexes0_buffer,
     PinnedHostBuffer<std::int16_t>& indexes1_buffer,
@@ -1001,18 +1020,14 @@ Result<CodecEncodeResult> encode_predicted(
     auto input_frame = allocate_device_tensor_scratch(
         "frame", make_dims(3, padded_height, padded_width));
     if (!input_frame) return input_frame.error();
-    auto input_bytes_device = allocate_cuda_scratch(frame.data().size());
-    if (!input_bytes_device) return input_bytes_device.error();
-    auto input_bytes_copied = copy_async(
-        input_bytes_device.value().data, frame.data().data(), frame.data().size(),
-        cudaMemcpyHostToDevice, stream, "cudaMemcpyAsync frame input bytes");
-    if (!input_bytes_copied) return input_bytes_copied.error();
+    auto input_copied = upload_frame(frame, input, engines);
+    if (!input_copied) return input_copied.error();
     {
         CpuProfileScope stage("p_input_color_convert_gpu");
         cudaError_t converted = cudaSuccess;
         if (frame.pixel_format() == PixelFormat::yuv420p8) {
             converted = cuda_ops::yuv420p8_to_ycbcr_padded(
-                input_bytes_device.value().data,
+                input.device.data,
                 static_cast<std::int32_t>(frame.width()),
                 static_cast<std::int32_t>(frame.height()),
                 input_frame.value().storage.data,
@@ -1021,7 +1036,7 @@ Result<CodecEncodeResult> encode_predicted(
                 stream);
         } else {
             converted = cuda_ops::rgb24_to_ycbcr_padded(
-                input_bytes_device.value().data,
+                input.device.data,
                 static_cast<std::int32_t>(frame.width()),
                 static_cast<std::int32_t>(frame.height()),
                 input_frame.value().storage.data,
@@ -1032,6 +1047,8 @@ Result<CodecEncodeResult> encode_predicted(
         if (converted != cudaSuccess) {
             return cuda_error("cuda_ops input color convert", converted);
         }
+        auto recorded = record_cuda_event(input.turn.data, stream, "cudaEventRecord frame input");
+        if (!recorded) return recorded.error();
     }
     auto& q_encoder_opt = quant_cache.q_encoder[qp];
     if (!q_encoder_opt.has_value()) return backend_error("missing cached q_encoder tensor");
@@ -1286,7 +1303,7 @@ Result<CodecEncodeResult> encode_predicted(
     if (verify_reconstruction) {
         if (!frame_device) return backend_error("the synthesis stage returned no picture");
         auto reconstructed = ycbcr_device_to_yuv420p8(
-            *frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, stream);
+            *frame_device, frame.width(), frame.height(), frame.timestamp(), output_frame_buffer, engines);
         if (!reconstructed) return reconstructed.error();
         reconstructed_frame = std::move(reconstructed.value());
     }
@@ -1404,17 +1421,13 @@ Result<CodecDecodeResult> decode_predicted(
         reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes0 = decode_staging.indexes[0];
-    auto copied = copy_async(
-        indexes0.data, indexes0_device.value().data, reduced_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync indexes0");
+    auto copied = engines.copy_out(
+        indexes0.data, indexes0_device.value().data, reduced_count, decode_staging.indexes_ready[0].data);
     if (!copied) return copied.error();
-    auto recorded = record_cuda_event(
-        decode_staging.indexes_ready[0].data, stream, "cudaEventRecord indexes0");
-    if (!recorded) return recorded.error();
     auto continued = continue_extraction("context_half");
-    if (!continued) return continued.error();
     auto synchronized = synchronize_event(
         decode_staging.indexes_ready[0].data, "cudaEventSynchronize indexes0");
+    if (!continued) return continued.error();
     if (!synchronized) return synchronized.error();
     auto decoded0 = [&]() -> Result<std::vector<std::int8_t>> {
         CpuProfileScope entropy_scope("p_entropy_decode_y0");
@@ -1476,17 +1489,13 @@ Result<CodecDecodeResult> decode_predicted(
         reduced_count, skip_threshold, stream, orchestration.exact_indexes());
     if (status != cudaSuccess) return cuda_error("cuda_ops::build_decode_indexes", status);
     auto& indexes1 = decode_staging.indexes[1];
-    copied = copy_async(
-        indexes1.data, indexes1_device.value().data, reduced_count,
-        cudaMemcpyDeviceToHost, stream, "cudaMemcpyAsync indexes1");
+    copied = engines.copy_out(
+        indexes1.data, indexes1_device.value().data, reduced_count, decode_staging.indexes_ready[1].data);
     if (!copied) return copied.error();
-    recorded = record_cuda_event(
-        decode_staging.indexes_ready[1].data, stream, "cudaEventRecord indexes1");
-    if (!recorded) return recorded.error();
     continued = continue_extraction("context");
-    if (!continued) return continued.error();
     synchronized = synchronize_event(
         decode_staging.indexes_ready[1].data, "cudaEventSynchronize indexes1");
+    if (!continued) return continued.error();
     if (!synchronized) return synchronized.error();
     auto decoded1 = [&]() -> Result<std::vector<std::int8_t>> {
         CpuProfileScope entropy_scope("p_entropy_decode_y1");
@@ -1546,7 +1555,7 @@ Result<CodecDecodeResult> decode_predicted(
         return {};
     };
     auto frame = ycbcr_device_to_yuv420p8(
-        frame_device, info.width, info.height, timestamp, output_frame_buffer, stream, prepare_next);
+        frame_device, info.width, info.height, timestamp, output_frame_buffer, engines, prepare_next);
     if (!frame) return frame.error();
     device_dpb.frame = std::move(frame_device);
     device_dpb.feature = std::move(feature_device);
@@ -1563,6 +1572,7 @@ struct DcvcrtDeviceState final {
     VideoQuantDeviceCache video_quant_cache;
     ImageDecodeStaging image_decode_staging;
     VideoDecodeStaging video_decode_staging;
+    InputStaging input;
     PinnedHostBuffer<std::int8_t> z_symbols;
     PinnedHostBuffer<std::int8_t> image_z_symbols;
     PinnedHostBuffer<std::int16_t> image_indexes0;
@@ -1691,7 +1701,7 @@ public:
                     frame, intra_qp_, state, encoder_dpb_, *session_,
                     intra_orchestration_,
                     state_.image_quant_cache, state_.image_decode_staging,
-                    state_.image_z_symbols, state_.image_indexes0,
+                    state_.input, state_.image_z_symbols, state_.image_indexes0,
                     state_.image_indexes1, state_.image_indexes2,
                     state_.image_indexes3, state_.decoded_frame, verify_encoder_reconstruction_,
                     stream) :
@@ -1700,7 +1710,7 @@ public:
                     gop_size_ == 0U || (state.frame_index + 1U) % gop_size_ != 0U,
                     encoder_dpb_, *session_,
                     predicted_orchestration_,
-                    state_.video_quant_cache, state_.z_symbols,
+                    state_.video_quant_cache, state_.input, state_.z_symbols,
                     state_.indexes0, state_.indexes1, state_.decoded_frame,
                     verify_encoder_reconstruction_, stream);
             execution.finish();

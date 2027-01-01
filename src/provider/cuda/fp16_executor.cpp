@@ -96,6 +96,7 @@ struct Plan final {
     const Fp16Program* program{nullptr};
     std::vector<GivenExtent> given;
     std::vector<std::size_t> wanted;
+    std::vector<std::size_t> halves;  // integers that the caller keeps as halves
 
     std::vector<std::size_t> steps;
     std::vector<Extent> extents;
@@ -103,11 +104,13 @@ struct Plan final {
     std::vector<int> first_channel;    // its place in there
     std::vector<std::size_t> offsets;  // in the workspace, or in_caller_memory
     std::vector<std::size_t> scratch;  // one per step: a block's temporary tensors
+    std::vector<const Fp16Step*> next;  // per tensor: the step that is done together with the one that makes it
     std::size_t workspace_bytes{0};
 };
 
 Result<Plan> make_plan(
-    const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted) {
+    const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted,
+    std::vector<std::size_t> halves) {
     Plan plan;
     plan.program = &program;
     std::vector<std::size_t> given_ids;
@@ -139,16 +142,48 @@ Result<Plan> make_plan(
         for (const auto id : step.inputs) ++uses[id];
         if (step.scaled || step.op == Fp16Step::Op::scale) factors[step.inputs.back()] = true;
     }
-    // A tensor that only feeds a concat is computed in place there.
     plan.owner.resize(tensors);
     std::iota(plan.owner.begin(), plan.owner.end(), std::size_t{0});
+    plan.next.assign(tensors, nullptr);
+    for (const auto index : plan.steps) {
+        const auto& step = program.steps[index];
+        const auto kept = [&](std::size_t id) { return std::find(halves.begin(), halves.end(), id) != halves.end(); };
+        const bool reads = std::any_of(step.inputs.begin(), step.inputs.end(), kept);
+        if ((reads && step.op != Fp16Step::Op::real) || (kept(step.output) && step.op != Fp16Step::Op::fixed)) {
+            return unusable(program.name + " needs integers, not halves");
+        }
+        // Rounded in place.
+        if (kept(step.output) && !external[step.inputs[0]] && uses[step.inputs[0]] == 1 && step.first == 0 &&
+            step.groups == std::array<int, 4>{} && columns(plan.extents[step.output]) % column_multiple == 0 &&
+            program.channels[step.inputs[0]] == program.channels[step.output]) {
+            plan.owner[step.inputs[0]] = step.output;
+            plan.next[step.inputs[0]] = &step;
+        }
+        // There is nothing to convert: the numbers are used where they are.
+        if (reads && !external[step.output] && columns(plan.extents[step.output]) % column_multiple == 0) {
+            plan.owner[step.output] = step.inputs[0];
+        }
+    }
+    // A picture that is only unshuffled does not need memory.
+    for (const auto index : plan.steps) {
+        const auto& step = program.steps[index];
+        if (step.op != Fp16Step::Op::unshuffle || external[step.inputs[0]] || uses[step.inputs[0]] != 1) continue;
+        const auto made = std::find_if(program.steps.begin(), program.steps.end(), [&](const Fp16Step& other) {
+            return other.op == Fp16Step::Op::picture && other.output == step.inputs[0];
+        });
+        const auto extent = plan.extents[step.inputs[0]];
+        if (made != program.steps.end() && extent.height % step.factor == 0 && extent.width % step.factor == 0) {
+            plan.next[made->output] = &step;
+        }
+    }
+    // A tensor that only feeds a concat is computed in place there.
     plan.first_channel.assign(tensors, 0);
     for (auto index = plan.steps.rbegin(); index != plan.steps.rend(); ++index) {
         const auto& step = program.steps[*index];
         if (step.op != Fp16Step::Op::concat) continue;
         int channel = plan.first_channel[step.output];
         for (const auto id : step.inputs) {
-            if (!external[id] && uses[id] == 1 && plan.extents[id] == plan.extents[step.output]) {
+            if (!external[id] && plan.owner[id] == id && uses[id] == 1 && plan.extents[id] == plan.extents[step.output]) {
                 plan.owner[id] = plan.owner[step.output];
                 plan.first_channel[id] = channel;
             }
@@ -167,8 +202,10 @@ Result<Plan> make_plan(
     std::vector<Buffer> buffers;
     for (std::size_t position = 0; position < plan.steps.size(); ++position) {
         const auto& step = program.steps[plan.steps[position]];
+        if (step.op == Fp16Step::Op::unshuffle && plan.next[step.inputs[0]] != nullptr) continue;
+        const bool unshuffled = step.op == Fp16Step::Op::picture && plan.next[step.output] != nullptr;
         for (const auto id : step.inputs) alive(id, position);
-        alive(step.output, position);
+        alive(unshuffled ? plan.next[step.output]->output : step.output, position);
         if (step.op == Fp16Step::Op::block) {
             const auto strips = strips_for(program.channels[step.output], plan.extents[step.output]);
             buffers.push_back({tensor_bytes(std::max(2 * step.inner, step.hidden), strips.stride), position, position,
@@ -192,6 +229,7 @@ Result<Plan> make_plan(
     plan.workspace_bytes = place(buffers);
     plan.given = std::move(given);
     plan.wanted = std::move(wanted);
+    plan.halves = std::move(halves);
     return plan;
 }
 
@@ -293,8 +331,10 @@ struct Fp16Executor::Impl final {
 
     // DepthConvBlock: 1x1 + activation, depthwise, 1x1 + input; then 1x1 + activation, summed in groups,
     // 1x1 + its input. The strips are independent of each other.
+    // `done` gets every strip of the result while the cache still has it.
+    template <class Done>
     Result<void> block(const Fp16Step& step, int channels, Extent extent, Place x, Place out, char* scratch,
-                       void* factors) {
+                       void* factors, Done&& done) {
         const auto strips = strips_for(channels, extent);
         const int width = extent.width;
         const Place expanded{scratch, strips.stride};
@@ -328,19 +368,21 @@ struct Fp16Executor::Impl final {
                 !status) {
                 return status;
             }
+            if (auto status = done(ops::View{to.data, channels, rows, width, to.stride}); !status) return status;
         }
         return {};
     }
 
     Result<const Plan*> plan_for(
-        const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted) {
+        const Fp16Program& program, std::vector<GivenExtent> given, std::vector<std::size_t> wanted,
+        std::vector<std::size_t> halves = {}) {
         for (auto plan = plans.begin(); plan != plans.end(); ++plan) {
-            if (plan->program == &program && plan->given == given && plan->wanted == wanted) {
+            if (plan->program == &program && plan->given == given && plan->wanted == wanted && plan->halves == halves) {
                 plans.splice(plans.begin(), plans, plan);
                 return &plans.front();
             }
         }
-        auto made = make_plan(program, std::move(given), std::move(wanted));
+        auto made = make_plan(program, std::move(given), std::move(wanted), std::move(halves));
         if (!made) return made.error();
         take_from_file_cache(0);  // CUDA itself allocates when kernels run for the first time
         if (made.value().workspace_bytes > workspace_bytes) {
@@ -389,19 +431,21 @@ struct Fp16Executor::Impl final {
         std::vector<const Fp16Tensor*> callers(tensors, nullptr);
         std::vector<GivenExtent> given;
         std::vector<std::size_t> wanted;
+        std::vector<std::size_t> halves;
         for (const auto group : {inputs, outputs}) {
             for (const auto& tensor : group) {
                 const auto id = program.find(tensor.name);
                 if (id == tensors || tensor.data == nullptr || tensor.channels != program.channels[id] ||
-                    (tensor.interleaved && program.types[id] != Fp16Type::int32)) {
+                    ((tensor.interleaved || tensor.halves) && program.types[id] != Fp16Type::int32)) {
                     return unusable(program.name + ": missing or misshapen tensor " + std::string(tensor.name));
                 }
                 callers[id] = &tensor;
+                if (tensor.halves) halves.push_back(id);
                 if (group.data() == inputs.data()) given.emplace_back(id, tensor.extent);
                 else wanted.push_back(id);
             }
         }
-        auto found = plan_for(program, std::move(given), std::move(wanted));
+        auto found = plan_for(program, std::move(given), std::move(wanted), std::move(halves));
         if (!found) return found.error();
         const auto& plan = *found.value();
         for (const auto id : plan.wanted) {
@@ -444,6 +488,9 @@ struct Fp16Executor::Impl final {
             constexpr int limit = std::numeric_limits<int>::max();
             return {step.first, step.groups, step.shift, -limit, limit};
         };
+        const auto round_in_place = [&](const Fp16Step& step, const ops::View& part) {
+            return check(ops::rounded(part, selection(step), part, stream), "fixed");
+        };
         const auto through_copy = [&](std::size_t id) {
             return callers[id] != nullptr && plan.owner[id] == id && plan.offsets[id] != in_caller_memory;
         };
@@ -472,7 +519,11 @@ struct Fp16Executor::Impl final {
             }
             case Fp16Step::Op::block:
                 status = block(step, program.channels[step.output], plan.extents[input], locate(input),
-                               locate(step.output), workspace + plan.scratch[position], factors);
+                               locate(step.output), workspace + plan.scratch[position], factors,
+                               [&](const ops::View& strip) -> Result<void> {
+                                   const auto* fixed = plan.next[step.output];
+                                   return fixed != nullptr ? round_in_place(*fixed, strip) : Result<void>{};
+                               });
                 break;
             case Fp16Step::Op::unfold:
                 status = check(ops::unfold(view(input), view(step.output), step.kernel, step.stride, step.padding, stream),
@@ -482,18 +533,28 @@ struct Fp16Executor::Impl final {
                 status = check(ops::shuffle(view(input), view(step.output), step.factor, step.clamped, stream), "shuffle");
                 break;
             case Fp16Step::Op::unshuffle:
+                if (plan.next[input] != nullptr) break;
                 status = check(ops::unshuffle(view(input), view(step.output), step.factor, stream), "unshuffle");
                 break;
             case Fp16Step::Op::scale:
                 status = check(ops::scale(view(input), factors, view(step.output), stream), "scale");
                 break;
             case Fp16Step::Op::picture:
+                if (const auto* unshuffle = plan.next[step.output]; unshuffle != nullptr) {
+                    status = check(ops::unshuffle_picture(static_cast<const std::uint8_t*>(callers[input]->data),
+                                                          static_cast<const std::uint8_t*>(callers[step.inputs[1]]->data),
+                                                          step.centered, view(unshuffle->output), unshuffle->factor, stream),
+                                   "picture");
+                    break;
+                }
                 status = check(ops::picture(static_cast<const std::uint8_t*>(callers[input]->data),
                                             static_cast<const std::uint8_t*>(callers[step.inputs[1]]->data),
                                             step.centered, view(step.output), stream), "picture");
                 break;
             case Fp16Step::Op::real:
-                status = check(ops::real(integers(input), step.shift, view(step.output), stream), "real");
+                if (plan.owner[step.output] == input) break;
+                status = check(callers[input]->halves ? ops::copy_cropped(dense(input), view(step.output), stream)
+                                                      : ops::real(integers(input), step.shift, view(step.output), stream), "real");
                 break;
             case Fp16Step::Op::bytes:
                 status = check(program.types[input] == Fp16Type::int32
@@ -519,8 +580,16 @@ struct Fp16Executor::Impl final {
                 status = check(ops::rows(integers(input), integers(step.inputs[1]), dense(step.output), stream), "rows");
                 break;
             case Fp16Step::Op::fixed:
-                status = check(ops::fixed(view(input), selection(step), program.channels[step.output], integers(step.output),
-                                          stream), "fixed");
+                if (plan.next[input] != nullptr) {
+                    const auto made = std::find_if(program.steps.begin(), program.steps.end(),
+                                                   [&](const Fp16Step& other) { return other.output == input; });
+                    if (made->op != Fp16Step::Op::block) status = round_in_place(step, dense(step.output));
+                    break;
+                }
+                status = check(callers[step.output]->halves
+                                   ? ops::rounded(view(input), selection(step), dense(step.output), stream)
+                                   : ops::fixed(view(input), selection(step), program.channels[step.output],
+                                                integers(step.output), stream), "fixed");
                 break;
             case Fp16Step::Op::index:
                 status = check(ops::index(view(input), selection(step),
