@@ -295,14 +295,14 @@ public:
         });
     }
 
-    Result<std::vector<Frame>> decode_predicted(
+    Result<std::vector<Picture>> decode_predicted(
         std::span<const std::byte> bitstream, std::uint8_t entropy_parallel,
         std::uint32_t qp, std::uint32_t width, std::uint32_t height,
         std::span<const Timestamp> timestamps, bool reset_feature_memory) override {
         if (timestamps.empty() || timestamps.size() > 8)
             return failure(ErrorCode::invalid_argument,
                            "DCVC-UF predicted timestamp count must be in [1, 8]");
-        return protect<std::vector<Frame>>([&] {
+        return as_pictures(protect<std::vector<Frame>>([&] {
             // decompress is one upstream call, so a failed group records only
             // its step here; its tensors are reported after it returns.
             observe_step(diag::Direction::decoder, diag::StepKind::predicted, reset_feature_memory);
@@ -323,7 +323,7 @@ public:
                 sink->frames(diag::Direction::decoder, output);
             }
             return output;
-        });
+        }));
     }
 
     // Upstream keeps its fused models for the whole sequence: an intra frame

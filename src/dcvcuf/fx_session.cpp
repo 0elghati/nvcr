@@ -261,13 +261,13 @@ public:
         if (!encodes_) return encodes_.error();
         return guarded<Encoded>("encode", false, [&] { return encode_p(frames, qp, reset); });
     }
-    Result<std::vector<Frame>> decode_predicted(std::span<const std::byte> bitstream, std::uint8_t parallel,
+    Result<std::vector<Picture>> decode_predicted(std::span<const std::byte> bitstream, std::uint8_t parallel,
                                                 std::uint32_t qp, std::uint32_t width, std::uint32_t height,
                                                 std::span<const Timestamp> timestamps, bool reset) override {
         if (timestamps.empty() || timestamps.size() > group) {
             return Error(ErrorCode::invalid_argument, "HT-S timestamp count must be in [1, 8]", std::string(subsystem));
         }
-        return guarded<std::vector<Frame>>(
+        return guarded<std::vector<Picture>>(
             "decode", false, [&] { return decode_p(bitstream, parallel, qp, width, height, timestamps, reset); });
     }
 
@@ -894,7 +894,7 @@ private:
         return finish(false, unit, z, g, qp);
     }
 
-    Result<std::vector<Frame>> decode_p(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
+    Result<std::vector<Picture>> decode_p(std::span<const std::byte> bitstream, std::uint8_t parallel, std::uint32_t qp,
                                         std::uint32_t width, std::uint32_t height, std::span<const Timestamp> timestamps,
                                         bool reset) {
         const auto g = Geometry::of(width, height);
@@ -908,11 +908,17 @@ private:
         keep(decoder_, decoder_before_);
         advance(decoder_, decoder_cadence_, unit.reference, reset, g, false);
         check(queue_.wait(done));
-        return timed("frame_copy", [&] {
-            std::vector<Frame> frames;
-            for (std::size_t f = 0; f < timestamps.size(); ++f) frames.push_back(shown(luma, chroma, f, g, timestamps[f]));
-            return frames;
-        });
+        std::vector<Picture> pictures;  // each keeps the planes from being reused until it is taken
+        for (std::size_t f = 0; f < timestamps.size(); ++f) {
+            pictures.push_back([luma, chroma, f, g, time = timestamps[f]]() -> Result<Frame> {
+                try {
+                    return shown(luma, chroma, f, g, time);
+                } catch (const std::exception& exception) {
+                    return fail(exception.what());
+                }
+            });
+        }
+        return pictures;
     }
 
     // Every binary16 value as a double, by bit pattern.
